@@ -5,10 +5,14 @@
   "type": "module",
   "scripts": {
     "kev": "node tests/live/build-kev.mjs",
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "dev": "npm run desktop",
+    "build": "npm run build:desktop",
+    "dev:webview": "vite",
+    "build:webview": "tsc --noEmit && vite build",
     "tauri": "tauri",
-    "desktop": "tauri dev",
+    "desktop": "pwsh -NoProfile -File desktop/build.ps1 -Run",
+    "build:desktop": "pwsh -NoProfile -File desktop/build.ps1",
+    "webview": "tauri dev --features webview",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml"
   },
   "dependencies": {

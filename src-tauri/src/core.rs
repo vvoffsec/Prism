@@ -11,6 +11,7 @@ use std::{
     sync::{atomic::Ordering, Arc, Mutex},
     thread,
 };
+#[cfg(feature = "webview")]
 use tauri::Emitter;
 
 pub struct Core {

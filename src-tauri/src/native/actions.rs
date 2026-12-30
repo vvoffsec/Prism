@@ -1,0 +1,356 @@
+use super::*;
+use commands::apply;
+
+impl Desk {
+    pub(super) fn rules(&self) -> Result<Rules> {
+        self.draft
+            .as_ref()
+            .map(|(_, _, r)| r.clone())
+            .ok_or("Open Routing Rules first.".into())
+    }
+    fn rule_action(&mut self, op: &str, arg: &str, db: &Db, core: &Host) -> Result<()> {
+        let p = db.project(&self.project)?;
+        let (id, revision, mut rules) = self.draft.clone().ok_or("Missing rule draft")?;
+        if p.id != id || p.routing.revision != revision {
+            return Err("Rules changed. Reopen the rule editor.".into());
+        }
+        let index = || arg.parse::<usize>().map_err(err);
+        match op {
+            "save-rules" => {
+                apply(
+                    core.clone(),
+                    Action::SaveRules {
+                        id,
+                        revision,
+                        rules,
+                    },
+                )?;
+                self.panel.clear();
+                self.draft = None;
+                self.proposal = None;
+                return Ok(());
+            }
+            "propose" => {
+                let text = self.value("request", "");
+                let raw = apply(
+                    core.clone(),
+                    Action::ProposeRules {
+                        id,
+                        revision,
+                        rules,
+                        text,
+                    },
+                )?;
+                self.proposal = Some(serde_json::from_str(&raw).map_err(err)?);
+                return Ok(());
+            }
+            "use-proposal" => rules.rows = self.proposal.take().ok_or("No proposed rules")?.rows,
+            "discard" => self.proposal = None,
+            "restore" => rules = p.routing.previous.clone().ok_or("No previous rules")?,
+            "defaults" => {
+                rules.rows = Rules::default().rows;
+            }
+            "test-kev" => {
+                let items = vec![Item {
+                    title: "Preview".into(),
+                    prompt: self.value("test", ""),
+                    after: vec![],
+                }];
+                apply(
+                    core.clone(),
+                    Action::AskKev {
+                        project: id,
+                        parent: None,
+                        items,
+                        draft: Some(rules),
+                    },
+                )?;
+                return Ok(());
+            }
+            "test" => {}
+            "ai" => rules.ai_project = !rules.ai_project,
+            "local-policy" => {
+                rules.local_workers = match rules.local_workers {
+                    LocalWorkers::Off => LocalWorkers::Manual,
+                    LocalWorkers::Manual => LocalWorkers::Rules,
+                    LocalWorkers::Rules => LocalWorkers::Off,
+                }
+            }
+            "add-rule" if rules.rows.len() < 32 => rules.rows.push(Rule {
+                enabled: true,
+                mode: "coordinator".into(),
+                phrases: String::new(),
+            }),
+            "rule-mode" => {
+                let (i, dest) = arg.split_once(':').ok_or("Missing lane")?;
+                let n = i.parse::<usize>().map_err(err)?;
+                rules.rows.get_mut(n).ok_or("Missing rule")?.mode = dest.into();
+                self.picker.clear();
+            }
+            _ => {
+                let n = index()?;
+                if n >= rules.rows.len() {
+                    return Err("Missing rule".into());
+                }
+                match op {
+                    "up" if n > 0 => rules.rows.swap(n - 1, n),
+                    "down" if n + 1 < rules.rows.len() => rules.rows.swap(n, n + 1),
+                    "delete-rule" => {
+                        rules.rows.remove(n);
+                    }
+                    "enabled" => rules.rows[n].enabled = !rules.rows[n].enabled,
+                    _ => return Err("Unknown rule operation".into()),
+                }
+            }
+        }
+        self.draft = Some((id, revision, rules));
+        Ok(())
+    }
+    pub(super) fn act(&mut self, core: &Host, f: &Frame, key: &str) -> Result<()> {
+        let db = core.db.lock().map_err(err)?.clone();
+        let (op, arg) = key.split_once(':').unwrap_or((key, ""));
+        let id = self.thread.clone();
+        let pid = self.project.clone();
+        let run = |a| apply(core.clone(), a);
+        let confirm = std::mem::take(&mut self.confirm);
+        if op != "pick" {
+            self.picker.clear()
+        }
+        match op {
+            "home" => self.open("", ""),
+            "add" | "project" | "jump" => {
+                let (p, j) = match op {
+                    "add" => (run(Action::Add)?, String::new()),
+                    "jump" => (db.job(arg)?.project.clone(), arg.into()),
+                    _ => (arg.into(), String::new()),
+                };
+                if !p.is_empty() {
+                    run(Action::Open { id: p.clone() })?;
+                    self.open(&p, &j);
+                }
+            }
+            "thread" => self.open(&pid, arg),
+            "archived" => {
+                self.open(&pid, "");
+                self.archive = !self.archive;
+            }
+            "theme" => {
+                run(Action::Theme {
+                    dark: db.theme != "dark",
+                })?;
+            }
+            "panel" => {
+                if arg == "rules" && self.draft.is_none() {
+                    let p = db.project(&pid)?;
+                    self.draft = Some((pid, p.routing.revision, p.routing.current.clone()));
+                }
+                self.panel = arg.into();
+            }
+            "reload-rules" => {
+                let p = db.project(&pid)?;
+                self.draft = Some((pid, p.routing.revision, p.routing.current.clone()));
+                self.proposal = None;
+            }
+            "models" => self.model = arg.into(),
+            "pick" => {
+                self.picker = if self.picker == arg {
+                    String::new()
+                } else {
+                    arg.into()
+                }
+            }
+            "expand" => self.toggle(arg),
+            "older" => self.page += 1,
+            "newer" => self.page = self.page.saturating_sub(1),
+            "plan" => {
+                let k = format!("goal-{pid}");
+                let prompt = self.value(&k, "");
+                let project = db.project(&pid)?;
+                let j = run(Action::Plan {
+                    id: pid.clone(),
+                    model: self.model.clone(),
+                    base: project.head.clone(),
+                    prompt,
+                })?;
+                self.fields.remove(&k);
+                self.open(&pid, &j);
+            }
+            "restore-message" => {
+                let k = format!("reply-{id}");
+                if !self.value(&k, "").trim().is_empty() {
+                    return Err("Clear your draft before restoring the unsent message.".into());
+                }
+                self.fields
+                    .insert(k, db.job(&id)?.followup.clone().ok_or("No unsent message")?);
+            }
+            "reply" => {
+                let k = format!("reply-{id}");
+                let j = run(Action::Reply {
+                    id: id.clone(),
+                    text: self.value(&k, ""),
+                })?;
+                self.fields.remove(&k);
+                self.open(&pid, if j.is_empty() { &id } else { &j });
+            }
+            "choose" => {
+                let (n, dest) = arg.split_once(':').ok_or("Missing destination")?;
+                let k = format!("{id}-{n}");
+                if dest == "auto" {
+                    self.choices.remove(&k);
+                } else {
+                    self.choices.insert(k, dest.into());
+                }
+            }
+            "preview" | "dismiss" => {}
+            "ask" => {
+                let (items, _) = self.items(db.job(&id)?)?;
+                run(Action::AskKev {
+                    project: pid,
+                    parent: Some(id),
+                    items,
+                    draft: None,
+                })?;
+            }
+            "approve" | "risk" => {
+                let (items, choices) = self.items(db.job(&id)?)?;
+                let expected = f.decisions.clone();
+                if choices.len() != expected.len() || expected.is_empty() {
+                    return Err("Refresh the route preview".into());
+                }
+                if expected.iter().any(|d| d.risk_level == "high")
+                    && (op != "risk" || confirm != format!("risk:{arg}"))
+                {
+                    self.confirm = format!("risk:{arg}");
+                    return Ok(());
+                }
+                let selections = choices
+                    .into_iter()
+                    .zip(expected)
+                    .map(|(choice, expected)| Selection { choice, expected })
+                    .collect();
+                run(Action::Approve {
+                    id: id.clone(),
+                    items,
+                    selections,
+                    confirm_risk: op == "risk",
+                })?;
+                self.fields.retain(|k, _| !k.contains(&id));
+                self.choices.retain(|k, _| !k.starts_with(&id));
+            }
+            "decide" => {
+                let (a, token) = arg.split_once(':').ok_or("Expired decision")?;
+                run(Action::Decide {
+                    id,
+                    token: token.into(),
+                    allow: a == "once",
+                })?;
+            }
+            "stop" => {
+                run(Action::Stop { id })?;
+            }
+            "pause" => {
+                run(Action::Pause { id: arg.into() })?;
+            }
+            "retry" => {
+                run(Action::Retry { id: arg.into() })?;
+            }
+            "archive" => {
+                run(Action::Archive { id })?;
+                self.open(&pid, "");
+            }
+            "inspect" => {
+                run(Action::Inspect { id })?;
+            }
+            "accept" => {
+                run(Action::Accept { id })?;
+            }
+            "remove" => self.confirm = "remove".into(),
+            "remove-now" if confirm == "remove" => {
+                run(Action::Remove { id })?;
+            }
+            "usage" => {
+                if arg == "codex" {
+                    run(Action::Usage)?;
+                } else {
+                    run(Action::ProviderUsage { cli: arg.into() })?;
+                }
+            }
+            "resume" => {
+                run(Action::AutoResume {
+                    enabled: !db.auto_resume,
+                })?;
+            }
+            "claude" => {
+                run(Action::EnableClaude {
+                    enabled: !db.claude_enabled,
+                })?;
+                if db.claude_enabled && self.model == crate::quota::CLAUDE {
+                    self.model = "gpt-6-luna".into();
+                }
+            }
+            "updates" => {
+                run(Action::Updates)?;
+            }
+            "later" => {
+                run(Action::Later { name: arg.into() })?;
+            }
+            "settings" => {
+                let p = db.project(&pid)?;
+                let limit = self
+                    .value(&format!("limit-{pid}"), &p.limit.to_string())
+                    .parse()
+                    .map_err(|_| "Use a worker limit of 1 to 4")?;
+                let notes = self.value(&format!("notes-{pid}"), &p.notes);
+                run(Action::Settings {
+                    id: pid,
+                    notes,
+                    limit,
+                })?;
+                self.panel.clear();
+            }
+            "engine" => {
+                run(Action::Engine)?;
+                self.trusted = false;
+            }
+            "weights" => {
+                run(Action::Weights)?;
+                self.trusted = false;
+            }
+            "download" => {
+                run(Action::DownloadEngine {
+                    backend: arg.into(),
+                })?;
+                self.trusted = false;
+            }
+            "profile" => {
+                let n = arg.parse::<usize>().map_err(err)?;
+                run(Action::SelectProfile {
+                    name: db.profiles.get(n).ok_or("Unknown profile")?.name.clone(),
+                })?;
+                self.trusted = false;
+            }
+            "trust" => self.trusted = !self.trusted,
+            "save-profile" => {
+                run(Action::SaveProfile {
+                    name: self.value("profile-name", ""),
+                    approved: self.trusted,
+                })?;
+                self.trusted = false;
+                self.fields.remove("profile-name");
+            }
+            "install" => {
+                run(Action::InstallKev {
+                    download: arg == "get",
+                })?;
+            }
+            "automatic" => {
+                run(Action::AutoKev {
+                    enabled: !db.auto_kev,
+                })?;
+            }
+            _ if self.panel == "rules" => self.rule_action(op, arg, &db, core)?,
+            _ => return Err("Action is no longer available".into()),
+        }
+        Ok(())
+    }
+}

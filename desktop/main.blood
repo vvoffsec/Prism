@@ -1,0 +1,305 @@
+namespace prism
+
+extern service Wire {
+    fn poll(mut target: [u8]) -> i32 = "prism_poll"
+    fn send(data: [u8]) -> bool = "prism_send"
+    fn editor(text: [u8], mut out: [u8], light: bool, newline: bool) -> i32 = "prism_editor"
+    fn copy(data: [u8]) -> bool = "prism_copy"
+}
+
+enum Msg {
+    Click(str)
+    Edit(u64, str)
+    Copy(u64)
+    Expand(u64, bool)
+}
+
+@derive(Copy)
+struct Palette {
+    paper: u32 = 0x211F1C
+    rail: u32 = 0x191816
+    label: u32 = 0xF3EBDC
+    soft: u32 = 0xC3B4A3
+    line: u32 = 0x49413A
+    accent: u32 = 0xFFA188
+    ink: u32 = 0x191816
+    positive: u32 = 0x90DBBF
+    warn: u32 = 0xFFBF82
+    hover: u32 = 0x3D3630
+    field: u32 = 0x302C27
+}
+fn palette(light: bool) -> Palette {
+    if !light { return Palette {} }
+    Palette { paper: 0xFAF7F0, rail: 0xF0ECE3, label: 0x27231F, soft: 0x675A50,
+        line: 0xD8CFC2, accent: 0xA33924, ink: 0xFFFFFF, positive: 0x21664B,
+        warn: 0x944C13, hover: 0xE5DCCF, field: 0xEDE7DB }
+}
+
+struct Desktop {
+    rows: Vec<str>
+    pending: bool = false
+    action: str = ""
+    copy: u64 = 0
+    expand: u64 = 0
+    newline: bool = false
+    hint: str = ""
+    testing: bool = false
+}
+fn field(kind: str) -> bool { kind == "field" || kind == "compose" }
+fn split(data: [u8], delim: u8) -> Vec<str> {
+    let result = Vec.with_capacity<str>(8)
+    let pos = 0u64
+    while pos < data.len() {
+        let end = std.bytes.find_byte(data, pos, data.len(), delim)
+        result.push(std.text.from_utf8_lossy(data[pos..end]))
+        pos = end + 1
+    }
+    result
+}
+fn receive(mut s: Desktop, data: [u8]) -> bool {
+    let rows = split(data, 0)
+    if rows.len() < 4 || rows.len() % 4 != 0 || rows[0] != "meta" { return false }
+    // Chat and usage refreshes must not destroy a partially typed message.
+    if s.rows.len() > 0 && rows[1] == s.rows[1] {
+        let i = 4u64
+        while i < rows.len() {
+            if field(rows[i+1]) {
+                let j = 4u64
+                while j < s.rows.len() {
+                    if field(s.rows[j+1]) && rows[i+2] == s.rows[j+2] {
+                        rows[i+3] = s.rows[j+3].clone()
+                        break
+                    }
+                    j += 4
+                }
+            }
+            i += 4
+        }
+    } else {
+        s.pending = false
+        s.hint = ""
+    }
+    s.testing = rows.len() >= 8 && rows[4] == "fixture"
+    s.rows = move rows
+    true
+}
+fn request(s: Desktop, action: str) -> std.bytes.Bytes {
+    let packet = std.bytes.Bytes.with_capacity(256)
+    packet.push_str(s.rows[1])
+    packet.push_byte(0)
+    packet.push_str(action)
+    packet.push_byte(0)
+    let i = 4u64
+    while i < s.rows.len() {
+        if field(s.rows[i+1]) {
+            packet.push_str(s.rows[i+2])
+            packet.push_byte(0)
+            packet.push_str(s.rows[i+3])
+            packet.push_byte(0)
+        }
+        i += 4
+    }
+    move packet
+}
+fn on(mut s: Desktop, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if !s.pending {
+        match move msg {
+            .Click(key) => s.action = move key
+            .Edit(i, text) => { if i < s.rows.len() { s.rows[i] = move text } }
+            .Copy(i) => s.copy = i
+            .Expand(i,n) => { s.expand = i; s.newline = n }
+        }
+    }
+    move cmds
+}
+
+fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+fn fixed(n: f32) -> ui.Sizing { ui.Sizing.fixed(n) }
+fn face(size: f32, rgb: u32, weight: u8) -> ui.Style {
+    ui.Style { color: .Some(color(rgb)), font: ui.Font { size_pt: size, face: weight, explicit_face: true } }
+}
+fn text(mut v: ui.View<Msg>, value: str, size: f32, rgb: u32, weight: u8) {
+    let st = v.style(face(size, rgb, weight))
+    v.label_styled(value, st)
+}
+fn surface(mut v: ui.View<Msg>, rgb: u32) -> ui.StyleId { v.style(ui.Style { bg: .Some(color(rgb)) }) }
+fn button(mut v: ui.View<Msg>, p: Palette, k: str, value: str, move m: Msg, primary: bool) {
+    let base = face(13.0, if primary { p.ink } else { p.label }, ui.FACE_SEMIBOLD)
+    let st = v.style(ui.Style { radius: 5.0, bg: .Some(color(if primary { p.accent } else { p.field })),
+        hover_bg: .Some(color(if primary { p.warn } else { p.hover })), pad: ui.Insets.xy(11.0,6.0), ..base })
+    v.button_box(k,value,.Hug,fixed(31.0),st,move m)
+}
+fn actions(mut v: ui.View<Msg>, p: Palette, keys: str, values: str) {
+    let ops = split(keys,31)
+    let labels = split(values,31)
+    if ops.len() != labels.len() { return }
+    for n in 0u64..ops.len() {
+        let raw: [u8] = ops[n]
+        let accent = raw.len() > 0 && raw[0] == 42
+        let name = if accent { std.text.from_utf8_lossy(raw[1..]) } else { ops[n].clone() }
+        button(mut v,p,"b${n}",labels[n],.Click(move name),accent)
+    }
+}
+fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
+    let kind = s.rows[i+1]
+    let key = s.rows[i+2]
+    let value = s.rows[i+3]
+    if kind == "buttons" {
+        v.row("controls${i}",ui.Box { h: fixed(32.0), align: .Center, gap: 8.0 }) { mut v =>
+            actions(mut v,p,key,value)
+        }
+    } else if kind == "link" || kind == "picked" {
+        let parts = split(value,31)
+        let st = v.style(ui.Style { radius: 5.0, hover_bg: .Some(color(p.hover)), bg: if kind == "picked" { .Some(color(p.hover)) } else { .None } })
+        v.col_ix(i,ui.Box { style: st, gap: 5.0, pad: ui.Insets.xy(8.0,7.0) }) { mut v =>
+            v.on_click(.Click(key.clone()))
+            if parts.len() > 0 { text(mut v,parts[0],14.5,if kind == "picked" { p.accent } else { p.label },ui.FACE_SEMIBOLD) }
+            if parts.len() > 1 { text(mut v,parts[1],13.0,p.soft,ui.FACE_REGULAR) }
+        }
+    } else if field(kind) {
+        let base = face(14.0,p.label,ui.FACE_REGULAR)
+        let st = v.style(ui.Style { bg: .Some(color(p.field)), radius: 5.0, pad: ui.Insets.xy(10.0,6.0), ..base })
+        if s.rows[i-1] == "Project notes" {
+            text(mut v,"${value.len()} of 24,576 bytes    /    Local to Prism",13.0,if value.len() > 24576 { p.warn } else { p.soft },ui.FACE_REGULAR)
+        }
+        let raw: [u8] = value
+        let end = std.bytes.find_byte(raw,0,raw.len(),10)
+        if kind == "compose" && end < raw.len() {
+            let bound = if end > 100 { 100u64 } else { end }
+            let first = std.text.from_utf8_lossy(raw[0..bound])
+            text(mut v,"${first} …",14.0,p.label,ui.FACE_REGULAR)
+            button(mut v,p,"edit${key}","Edit full text",.Expand(i+3,false),false)
+        } else {
+            v.row("input${key}",ui.Box { align: .Center, h: fixed(38.0), gap: 8.0 }) { mut v =>
+                v.field(key, if s.rows[i-1]=="Message coordinator" { "Describe the work…" } else if s.rows[i-1]=="Message worker" { "Continue this conversation…" } else { "" }, value, ui.FieldSpec { h: fixed(36.0), style: st }, { move t => .Edit(i+3, move t) })
+                if kind == "compose" {
+                    if s.rows[i] == "bottom" {
+                        if s.rows[i-1] == "Message worker" { v.on_key(.Enter,ui.Mods {},.Click("reply")) }
+                        if s.rows[i-1] == "Message coordinator" { v.on_key(.Enter,ui.Mods { ctrl: true },.Click("plan")) }
+                    }
+                    v.on_key(.Enter,ui.Mods { shift: true },.Expand(i+3,true))
+                    button(mut v,p,"expand","Expand",.Expand(i+3,false),false)
+                }
+            }
+        }
+    } else if kind == "line" {
+        let st = surface(mut v,p.line)
+        v.rect("line${i}",ui.Box { h: fixed(1.0), style: st })
+    } else if kind == "speaker" {
+        v.row("message${i}",ui.Box { h: fixed(32.0), align: .Center, gap: 12.0 }) { mut v =>
+            text(mut v,value,13.0,p.accent,ui.FACE_SEMIBOLD)
+            button(mut v,p,"copy","Copy",.Copy(i+2),false)
+        }
+    } else if kind == "copy" {
+        text(mut v,value,12.5,p.soft,ui.FACE_MONO)
+        button(mut v,p,"copy${i}","Copy",.Copy(i+3),false)
+    } else if kind == "meter" {
+        text(mut v,value,13.0,p.label,ui.FACE_REGULAR)
+        let digits: [u8] = key
+        let used = 0u64
+        for c in digits { if c >= 48 && c <= 57 && used < 100 { used = used*10 + (c-48).to_u64() } }
+        let track = surface(mut v,p.line)
+        let fill = surface(mut v,if used >= 90 { p.warn } else { p.positive })
+        v.row("meter${i}",ui.Box { w: fixed(360.0), h: fixed(4.0), style: track }) { mut v =>
+            if used > 0 { v.rect("used",ui.Box { w: fixed(used.to_f32()*3.6), h: .Fill, style: fill }) }
+        }
+    } else if kind == "title" { text(mut v,value,25.0,p.label,ui.FACE_SEMIBOLD) }
+    else if kind == "head" { text(mut v,value,17.0,p.label,ui.FACE_SEMIBOLD) }
+    else if kind == "label" { text(mut v,value,13.0,p.accent,ui.FACE_SEMIBOLD) }
+    else if kind == "good" { text(mut v,value,13.0,p.positive,ui.FACE_SEMIBOLD) }
+    else if kind == "warn" { text(mut v,value,13.0,p.warn,ui.FACE_SEMIBOLD) }
+    else if kind == "mono" { text(mut v,value,12.5,p.label,ui.FACE_MONO) }
+    else if kind == "note" { text(mut v,value,13.0,p.soft,ui.FACE_REGULAR) }
+    else { text(mut v,value,14.0,p.label,ui.FACE_REGULAR) }
+}
+fn zone(mut v: ui.View<Msg>, s: Desktop, p: Palette, name: str) {
+    let i = 4u64
+    while i < s.rows.len() {
+        if s.rows[i] == name { entry(mut v,p,s,i) }
+        i += 4
+    }
+}
+fn draw(s: Desktop, mut v: ui.View<Msg>) {
+    if s.rows.len() == 0 { return }
+    let p = palette(s.rows[2] == "light")
+    let paper = surface(mut v,p.paper)
+    let rail = surface(mut v,p.rail)
+    let rule = surface(mut v,p.line)
+    v.col("root",ui.Box { h: .Fill, style: paper }) { mut v =>
+        v.row("bar",ui.Box { h: fixed(50.0), style: rail, gap: 12.0, align: .Center, pad: ui.Insets.xy(22.0,0.0) }) { mut v =>
+            text(mut v,"Prism",20.0,p.accent,ui.FACE_BOLD)
+            let i = 4u64
+            while i < s.rows.len() {
+                if s.rows[i] == "bar" { actions(mut v,p,s.rows[i+2],s.rows[i+3]) }
+                i += 4
+            }
+            v.spacer("gap",.Fill,fixed(1.0))
+            if s.pending { text(mut v,"Working…",13.0,p.soft,ui.FACE_REGULAR) }
+            else if s.hint != "" { text(mut v,s.hint,13.0,p.positive,ui.FACE_REGULAR) }
+        }
+        v.rect("edge",ui.Box { h: fixed(1.0),style: rule })
+        v.row("panes",ui.Box { h: .Fill }) { mut v =>
+            v.col("document",ui.Box { h: .Fill, pad: ui.Insets.xy(32.0,22.0),gap: 12.0 }) { mut v =>
+                v.scroll("feed${s.rows[3]}",ui.Box { h: .Fill, gap: 12.0 }) { mut v => zone(mut v,s,p,"feed") }
+                zone(mut v,s,p,"bottom")
+            }
+            v.col("side",ui.Box { w: fixed(296.0), h: .Fill, style: rail, pad: ui.Insets.xy(20.0,24.0) }) { mut v =>
+                v.scroll("rail",ui.Box { h: .Fill, gap: 11.0 }) { mut v => zone(mut v,s,p,"rail") }
+            }
+        }
+    }
+}
+pub fn main() -> u8 {
+    provide { Wire, ui.WindowHost } {
+        let s = Desktop { rows: Vec.with_capacity<str>(0) }
+        let data = std.bytes.Bytes.zeroed(4_194_304)
+        let win = ui.Window.open(1160.0,720.0,"Prism",.Dark,.Standard { min_w_pt: 990.0,min_h_pt: 620.0 })
+        defer win.close()
+        if !win.is_open() { return 2 }
+        let scene = ui.Scene.open<Msg>(512,1160.0,720.0)
+        let events = std.buf.filled<ui.engine.HostEvent>(32,ui.engine.HostEvent { kind: 0,mods: 0,a: 0,b: 0,t_ns: 0 })
+        loop {
+            if s.expand > 0 {
+                if s.expand < s.rows.len() {
+                    let edited = std.bytes.Bytes.zeroed(65536)
+                    let n = Wire.editor(s.rows[s.expand],mut edited.slice_mut(0,65536),s.rows[2]=="light",s.newline)
+                    if n >= 0 { s.rows[s.expand] = std.text.from_utf8_lossy(edited.view_range(0,n.to_u64())) }
+                    if n == -2 { s.hint = "Draft unavailable or too long" }
+                }
+                s.expand = 0
+                scene.invalidate()
+            }
+            if s.copy > 0 {
+                if s.copy < s.rows.len() { s.hint = if Wire.copy(s.rows[s.copy]) { "Copied" } else { "Clipboard unavailable" } }
+                s.copy = 0
+                scene.invalidate()
+            }
+            let count = Wire.poll(mut data.slice_mut(0,4_194_304))
+            if count == -2 { continue }
+            if count < 0 { return 3 }
+            if count > 0 {
+                if !receive(mut s,data.view_range(0,count.to_u64())) { return 4 }
+                scene.invalidate()
+            }
+            // Optional desktop validation hooks are inserted only into a fixture build.
+            // FIXTURE_DRIVER
+            if s.action != "" {
+                let bytes = request(s,s.action)
+                if !Wire.send(bytes.view_of()) { return 5 }
+                s.action = ""
+                s.pending = true
+                scene.invalidate()
+            }
+            if s.rows.len() > 0 {
+                let kind = scene.step_host_with(s,mut win,draw)
+                if !(kind is ui.engine.FrameKind.Idle) || win.has_pending_submit() {
+                    let _ = win.present(mut scene,kind,scene.wants_frame())
+                    if s.testing && count > 0 && !Wire.send("@seen") { return 6 }
+                }
+            }
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,32)
+            if !win.poll_inputs_with(80,mut into,mut scene,mut s,ui.OutlineText {},draw,on) { break }
+        }
+        0
+    }
+}

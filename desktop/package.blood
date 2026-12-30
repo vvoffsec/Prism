@@ -1,0 +1,13 @@
+Package {
+    name: "prism"
+    entry: "prism.main"
+    version: "0.1.0"
+    ffi: .Some { value: Ffi {
+        symbols: ["prism_poll", "prism_send", "prism_copy", "prism_editor"]
+        windows: Link { c_sources: ["pipe.c"], c_flags: ["-std=c23"], libs: ["user32", "gdi32"] }
+    } }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

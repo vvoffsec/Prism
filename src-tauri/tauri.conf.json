@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "identifier": "dev.prism.workspace",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm run dev:webview",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build:webview",
     "frontendDist": "../dist"
   },
   "app": {

@@ -8,15 +8,29 @@ import { createServer } from "node:net";
 import { setTimeout as wait } from "node:timers/promises";
 import assert from "node:assert/strict";
 
+const native = process.argv.includes("--native");
+const seed = native && process.argv.includes("--seed");
 const blood = process.argv.includes("--blood");
 const dir = join(
   process.env.LOCALAPPDATA,
-  blood ? "dev.prism.bloodtest" : "dev.prism.phaseonetest",
+  native
+    ? seed
+      ? "dev.prism.nativeseed"
+      : "dev.prism.nativebatch"
+    : blood
+      ? "dev.prism.bloodtest"
+      : "dev.prism.phaseonetest",
 );
 const state = join(dir, "state.json");
 const base = join(
   process.env.LOCALAPPDATA,
-  blood ? "PrismBloodTest" : "PrismPhase1Test",
+  native
+    ? seed
+      ? "PrismNativeSeed"
+      : "PrismNativeBatch"
+    : blood
+      ? "PrismBloodTest"
+      : "PrismPhase1Test",
 );
 const nonce = () => randomUUID().replaceAll("-", "");
 const app = resolve("src-tauri/target/release/phaseone.exe");
@@ -33,9 +47,14 @@ const log = (...msg) =>
   console.log(new Date().toISOString().slice(11, 19), ...msg);
 const mode = process.argv[2];
 assert(
-  process.argv.includes("--live"),
+  seed || process.argv.includes("--live"),
   "Use --live only for manual, quota-consuming fixture runs.",
 );
+if (native) {
+  assert(!blood && !process.argv.includes("--briefing"));
+  assert(["start", "verify"].includes(mode));
+  if (!seed && mode === "start") assert(process.argv.includes("--batch"));
+}
 if (blood) {
   assert(["start", "verify"].includes(mode));
   assert(
@@ -228,7 +247,10 @@ function verify() {
 }
 const start = Date.now();
 const endpoint = join(dir, "driver.json");
-if (mode === "verify" && (blood || process.argv.includes("--complete"))) {
+if (
+  mode === "verify" &&
+  (native || blood || process.argv.includes("--complete"))
+) {
   const jobs = db().jobs;
   const workers = jobs.filter((j) => !j.planner);
   assert.equal(jobs.length, 8);
@@ -285,22 +307,33 @@ if (mode === "verify" && (blood || process.argv.includes("--complete"))) {
   log("Eight distinct sessions and worktrees, six saved worker conversations");
   process.exit(0);
 }
-if (blood) {
-  const args = process.argv.includes("--batch")
-    ? ["--live", "--batch"]
-    : ["--live"];
+if (blood || native) {
+  const args = seed
+    ? ["--seed"]
+    : process.argv.includes("--batch")
+      ? ["--live", "--batch"]
+      : ["--live"];
   const { openSync, closeSync } = await import("node:fs");
   const fd = openSync(join(dir, "fixture.log"), "wx");
-  const child = spawn(resolve("blood.local/live/prism-fixture.exe"), args, {
-    windowsHide: true,
-    stdio: ["ignore", fd, fd],
-    detached: true,
-  });
+  const child = spawn(
+    resolve(
+      native
+        ? "src-tauri/target/fixture/prism.exe"
+        : "blood.local/live/prism-fixture.exe",
+    ),
+    args,
+    {
+      cwd: dir,
+      windowsHide: true,
+      stdio: ["ignore", fd, fd],
+      detached: true,
+    },
+  );
   await new Promise((ok, fail) => child.once("spawn", ok).once("error", fail));
   closeSync(fd);
   child.unref();
   writeFileSync(endpoint, JSON.stringify({ pid: child.pid }));
-  log("Blood worker host", child.pid);
+  log("Blood desktop host", child.pid);
   process.exit(0);
 }
 if (mode === "start" || mode === "restart") {

@@ -1,6 +1,40 @@
 # Opt-in desktop validation
 
-For the native Windows comparison, see [the Blood load fixture](../../experiments/blood-live/README.md). Both shells use this sampler and the same memory gates.
+## Blood and Rust desktop
+
+Run from the repository root in PowerShell 7 after installing the [desktop prerequisites](../../README.md#run-locally) and running `npm ci`. The fixture uses separate executable and data directories. It requires a fresh profile and disposable repositories. The automation code is compiled only into the fixture. The host never clicks through tool approval requests.
+
+```powershell
+./desktop/build.ps1 -Fixture
+node tests/live/desktop.mjs start --native --seed
+```
+
+This account-free walkthrough writes screenshots and a log under `%LOCALAPPDATA%\dev.prism.nativeseed`. Check for `Native navigation passed` in `fixture.log` and close the test window. For another pass, run the same fixture executable with `--seed` from the seed profile directory.
+
+### Live Luna run
+
+Use a standalone terminal where the official Codex CLI and its Windows sandbox work. This opt-in run spends real allowance on two plans, six workers and one follow-up. The harness enters prompts, reviews the number and independence of the proposed tasks, supplies fixed test instructions, checks for Luna routes and submits the test batch. Stop if a provider or approval is unavailable. Leave the window visible for at least 75 seconds after the last process exits.
+
+```powershell
+node tests/live/desktop.mjs start --native --batch --live
+./tests/live/sample.ps1 -Native -Seconds 300
+node tests/live/desktop.mjs verify --native --live
+$profileDir = "$env:LOCALAPPDATA/dev.prism.nativebatch"
+$rootId = (Get-Content "$profileDir/driver.json" -Raw | ConvertFrom-Json).pid
+node tests/live/report.mjs "$profileDir/load-$rootId.csv"
+```
+
+Check `fixture.log` and the verifier before interpreting memory results. Verify reads the files without sending prompts. After closing the fixture, the following command exercises the saved worker conversation and tool rows offline.
+
+```powershell
+$fixture = (Resolve-Path src-tauri/target/fixture/prism.exe).Path
+Push-Location "$env:LOCALAPPDATA/dev.prism.nativebatch"
+try { & $fixture --replay } finally { Pop-Location }
+```
+
+Keep the fixture profiles and matching `PrismNativeSeed` and `PrismNativeBatch` repositories together while reviewing results. They are local test artifacts. Never commit real transcripts. See the [earlier Blood benchmark](../../experiments/blood-live/README.md) for the prototype.
+
+## Tauri reference only
 
 Run only on a trusted Windows development machine. This suite interacts with a **dedicated test build**, creates six throwaway Git repositories and uses the official installed Codex. Planning and running workers consume real account allowance. Public CI never runs this suite. The test window temporarily exposes its own WebView2 debugging interface on loopback. Keep personal repositories and sign-in flows out of this window. Close it after the test.
 
@@ -13,7 +47,7 @@ Run from the repository root after `npm ci`. Use PowerShell 7 and a clean test p
 ```powershell
 '{"identifier":"dev.prism.phaseonetest","productName":"Prism Test"}' | Set-Content -Encoding utf8 measurement.local
 Copy-Item measurement.local src-tauri/measurement.local
-.\node_modules\.bin\tauri.cmd build --no-bundle --config measurement.local --features live-fixtures
+.\node_modules\.bin\tauri.cmd build --no-bundle --config measurement.local --features webview,live-fixtures
 if ($LASTEXITCODE -ne 0) { throw 'Test build failed' }
 Move-Item -LiteralPath src-tauri/target/release/prism.exe -Destination src-tauri/target/release/phaseone.exe
 node tests/live/desktop.mjs start --live
@@ -59,7 +93,7 @@ node tests/live/desktop.mjs switch --live
 node tests/live/desktop.mjs verify --live
 ```
 
-Workers release their slot at the end of each turn. Use `stop --live` during a running turn to exercise cancellation. The verifier checks all non-archived workers, including stopped threads. Archive any incomplete attempts explicitly. To resume the test after closing its window, use `restart --live`. Retain test data only as needed under `%LOCALAPPDATA%\dev.prism.phaseonetest` and `%LOCALAPPDATA%\PrismPhase1Test\repos`. Review these directories before cleanup. Rebuild the normal application with `npm run tauri -- build --no-bundle`.
+Workers release their slot at the end of each turn. Use `stop --live` during a running turn to exercise cancellation. The verifier checks all non-archived workers, including stopped threads. Archive any incomplete attempts explicitly. To resume the test after closing its window, use `restart --live`. Retain test data only as needed under `%LOCALAPPDATA%\dev.prism.phaseonetest` and `%LOCALAPPDATA%\PrismPhase1Test\repos`. Review these directories before cleanup. Rebuild the normal application with `npm run build`.
 
 ## Post-load memory check
 

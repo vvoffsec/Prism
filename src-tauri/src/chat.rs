@@ -22,6 +22,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[cfg(feature = "webview")]
 use tauri::Emitter;
 #[cfg(test)]
 mod tests;
@@ -44,15 +45,15 @@ pub struct Entry {
     pub(crate) text: String,
     pub(crate) detail: String,
     pub(crate) status: String,
-    at: u64,
+    pub(crate) at: u64,
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
-struct Request {
-    token: String,
-    kind: String,
-    action: String,
-    reason: String,
-    cwd: String,
+pub(crate) struct Request {
+    pub(crate) token: String,
+    pub(crate) kind: String,
+    pub(crate) action: String,
+    pub(crate) reason: String,
+    pub(crate) cwd: String,
     #[serde(skip)]
     rpc: Value,
 }
@@ -60,8 +61,8 @@ struct Request {
 pub struct Chat {
     pub entries: Vec<Entry>,
     #[serde(skip_deserializing)]
-    requests: Vec<Request>,
-    cut: bool,
+    pub(crate) requests: Vec<Request>,
+    pub(crate) cut: bool,
 }
 impl Chat {
     pub fn load(file: &Path) -> Result<Self> {

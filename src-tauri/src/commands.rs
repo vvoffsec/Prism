@@ -1,8 +1,14 @@
-use crate::routing::{Decision, Lane, Rules, Selection};
+#[cfg(feature = "webview")]
+use crate::routing::{Decision, Lane};
+use crate::routing::{Rules, Selection};
 use crate::{chat::Chat, core::Host, err, git, state::*, Result};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+#[cfg(feature = "webview")]
+use serde::Serialize;
+#[cfg(feature = "webview")]
 use tauri::State;
 
+#[cfg(feature = "webview")]
 #[derive(Serialize)]
 pub struct Snapshot {
     db: Db,
@@ -10,6 +16,7 @@ pub struct Snapshot {
     defaults: Rules,
     worktrees: std::path::PathBuf,
 }
+#[cfg(feature = "webview")]
 #[tauri::command]
 pub fn snapshot(host: State<Host>) -> Result<Snapshot> {
     Ok(Snapshot {
@@ -19,6 +26,7 @@ pub fn snapshot(host: State<Host>) -> Result<Snapshot> {
         worktrees: host.dir.join("wt"),
     })
 }
+#[cfg(feature = "webview")]
 #[tauri::command]
 pub fn preview(
     host: State<Host>,
@@ -36,6 +44,7 @@ pub fn preview(
         draft.as_ref(),
     )
 }
+#[cfg(feature = "webview")]
 #[tauri::command]
 pub fn conversation(host: State<Host>, id: String) -> Result<Chat> {
     read_chat(host.inner(), &id)
@@ -160,6 +169,7 @@ pub enum Action {
     Engine,
     Weights,
 }
+#[cfg(feature = "webview")]
 #[tauri::command]
 pub async fn act(host: State<'_, Host>, action: Action) -> Result<String> {
     let core = host.inner().clone();

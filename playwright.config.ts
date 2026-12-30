@@ -10,7 +10,7 @@ export default defineConfig({
     viewport: { width: 1240, height: 780 },
   },
   webServer: {
-    command: "npm run dev -- --port 1425",
+    command: "npm run dev:webview -- --port 1425",
     url: "http://127.0.0.1:1425",
     reuseExistingServer: false,
   },

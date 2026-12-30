@@ -1,10 +1,11 @@
-param([int] $Seconds = 600, [switch]$Blood)
+param([int] $Seconds = 600, [switch]$Blood, [switch]$Native)
 $ErrorActionPreference='Stop'
-$profileName = if($Blood){'dev.prism.bloodtest'}else{'dev.prism.phaseonetest'}
-$expected = if($Blood){'prism-fixture'}else{'phaseone'}
+$profileName = if($Native){"dev.prism.nativebatch"}elseif($Blood){'dev.prism.bloodtest'}else{'dev.prism.phaseonetest'}
+$expected = if($Native){"prism"}elseif($Blood){'prism-fixture'}else{'phaseone'}
 $dir = Join-Path $env:LOCALAPPDATA $profileName
 $rootId = [int](Get-Content -Raw -LiteralPath (Join-Path $dir 'driver.json') | ConvertFrom-Json).pid
 if ((Get-Process -Id $rootId).ProcessName -ne $expected) {throw 'Test build required'}
+if ($Native -and (Get-Process -Id $rootId).Path -ne (Resolve-Path "$PSScriptRoot/../../src-tauri/target/fixture/prism.exe").Path){throw 'Native fixture required'}
 $path = Join-Path $dir "load-$rootId.csv"
 $previous=@{}
 $clock=[Diagnostics.Stopwatch]::StartNew()

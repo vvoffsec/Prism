@@ -1,0 +1,347 @@
+//! The native window is a child of the Rust owner of the profile. No local
+//! HTTP listener, provider credentials, shell commands or paths from widgets.
+mod actions;
+#[cfg(feature = "live-fixtures")]
+mod fixture;
+mod view;
+use crate::{
+    commands::{self, Action},
+    core::{Core, Host},
+    err, git,
+    routing::*,
+    state::*,
+    Result,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::{Read, Write},
+    process::Stdio,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use view::Frame;
+
+#[derive(Default)]
+pub struct AppHandle {
+    dirty: AtomicBool,
+    fault: Mutex<Option<String>>,
+}
+impl AppHandle {
+    pub fn emit(&self, event: &str, value: impl serde::Serialize) -> Result<()> {
+        if event == "fault" {
+            *self.fault.lock().map_err(err)? = Some(serde_json::to_string(&value).map_err(err)?);
+        }
+        self.dirty.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Desk {
+    project: String,
+    thread: String,
+    panel: String,
+    archive: bool,
+    model: String,
+    fields: HashMap<String, String>,
+    choices: HashMap<String, String>,
+    draft: Option<(String, u64, Rules)>,
+    proposal: Option<Rules>,
+    picker: String,
+    expanded: HashSet<String>,
+    confirm: String,
+    message: String,
+    trusted: bool,
+    seq: u64,
+    page: usize,
+}
+impl Desk {
+    fn value(&self, key: &str, default: &str) -> String {
+        self.fields
+            .get(key)
+            .map(String::as_str)
+            .unwrap_or(default)
+            .into()
+    }
+    fn open(&mut self, project: &str, id: &str) {
+        if self.project != project {
+            self.archive = false;
+            self.draft = None;
+            self.proposal = None;
+            self.fields.remove("test");
+            self.fields.remove("request");
+        }
+        self.project = project.into();
+        self.thread = id.into();
+        self.panel.clear();
+        self.picker.clear();
+        self.expanded.clear();
+        self.confirm.clear();
+        self.page = 0;
+    }
+    fn toggle(&mut self, key: &str) {
+        if !self.expanded.remove(key) {
+            self.expanded.insert(key.into());
+        }
+    }
+    fn items(&self, j: &Job) -> Result<(Vec<Item>, Vec<Option<String>>)> {
+        let mut items = j.plan.as_ref().ok_or("Missing plan")?.tasks.clone();
+        let mut choices = vec![];
+        for (n, t) in items.iter_mut().enumerate() {
+            let k = format!("{}-{n}", j.id);
+            t.title = self.value(&format!("title-{k}"), &t.title);
+            t.prompt = self.value(&format!("task-{k}"), &t.prompt);
+            choices.push(self.choices.get(&k).cloned());
+        }
+        Ok((items, choices))
+    }
+}
+
+// Window messages are length-prefixed UTF-8. NUL separates fields. Only a
+// button and input keys in the current view can be submitted.
+fn read_request(input: &mut impl Read) -> Result<String> {
+    let mut n = [0; 4];
+    input.read_exact(&mut n).map_err(err)?;
+    let size = u32::from_le_bytes(n) as usize;
+    if !(1..=512 * 1024).contains(&size) {
+        return Err("Invalid window request length".into());
+    }
+    let mut b = vec![0; size];
+    input.read_exact(&mut b).map_err(err)?;
+    String::from_utf8(b).map_err(err)
+}
+fn send(out: &mut impl Write, data: &str) -> Result<()> {
+    if data.len() > 4 * 1024 * 1024 {
+        return Err("Window snapshot too large".into());
+    }
+    out.write_all(&(data.len() as u32).to_le_bytes())
+        .and_then(|_| out.write_all(data.as_bytes()))
+        .map_err(err)
+}
+fn handle(d: &mut Desk, f: &Frame, core: &Host, request: &str) -> Result<()> {
+    let mut it = request.split_terminator('\0');
+    let seq = it.next().and_then(|s| s.parse::<u64>().ok());
+    let op = it.next().ok_or("Missing action")?;
+    if seq != Some(d.seq) || !f.buttons.contains(op) {
+        return Err("This view changed. Review before continuing.".into());
+    }
+    #[cfg(feature = "live-fixtures")]
+    if fixture::offline()
+        && !matches!(
+            op.split(':').next(),
+            Some(
+                "home"
+                    | "panel"
+                    | "project"
+                    | "thread"
+                    | "test"
+                    | "settings"
+                    | "theme"
+                    | "expand"
+                    | "dismiss"
+            )
+        )
+    {
+        return Err("Read-only test walkthrough".into());
+    }
+    let mut edits = HashMap::new();
+    while let Some(k) = it.next() {
+        let v = it.next().ok_or("Missing text")?;
+        if !f.inputs.contains_key(k)
+            || v.len() > 65536
+            || edits.insert(k.to_owned(), v.to_owned()).is_some()
+        {
+            return Err("Invalid field".into());
+        }
+    }
+    if edits.len() != f.inputs.len() {
+        return Err("Incomplete form".into());
+    }
+    let changed = f.inputs != edits;
+    d.fields.extend(edits);
+    if let Some((_, _, r)) = &mut d.draft {
+        for (i, row) in r.rows.iter_mut().enumerate() {
+            if let Some(s) = d.fields.remove(&format!("phrase-{i}")) {
+                row.phrases = s;
+            }
+        }
+    }
+    if changed && (op.starts_with("approve:") || op.starts_with("risk:")) {
+        d.confirm.clear();
+        return Err("Updated routing below. Check each destination and approve again.".into());
+    }
+    d.act(core, f, op)
+}
+
+fn serve(core: &Host, child: &mut std::process::Child) -> Result<()> {
+    let mut input = child.stdout.take().ok_or("No window output")?;
+    let mut out = child.stdin.take().ok_or("No window input")?;
+    let (tx, rx) = mpsc::sync_channel(4);
+    thread::spawn(move || {
+        while let Ok(m) = read_request(&mut input) {
+            if tx.send(m).is_err() {
+                break;
+            }
+        }
+    });
+    let mut desk = Desk {
+        model: if cfg!(feature = "live-fixtures") {
+            "gpt-6-luna"
+        } else {
+            "gpt-6-sol"
+        }
+        .into(),
+        ..Default::default()
+    };
+    let mut f = Frame::default();
+    let mut refresh = true;
+    let mut due = Instant::now();
+    #[cfg(feature = "live-fixtures")]
+    let scheduler = !fixture::offline();
+    #[cfg(not(feature = "live-fixtures"))]
+    let scheduler = true;
+    #[cfg(feature = "live-fixtures")]
+    let mut driver = fixture::Driver::default();
+    loop {
+        if child.try_wait().map_err(err)?.is_some() {
+            break;
+        }
+        if scheduler && due <= Instant::now() {
+            due = Instant::now() + Duration::from_secs(5);
+            let at = now();
+            if core.db.lock().map_err(err)?.due(at) {
+                core.change(|db| {
+                    db.wake(at);
+                    Ok(())
+                })?;
+                core.pump()?;
+            }
+        }
+        let dirty = core.app.dirty.swap(false, Ordering::AcqRel);
+        if refresh || dirty {
+            if let Some(s) = core.app.fault.lock().map_err(err)?.take() {
+                desk.message = s
+            }
+            let db = core.db.lock().map_err(err)?.clone();
+            let next = desk.view(core, &db)?;
+            if next.data != f.data || refresh {
+                send(&mut out, &next.data)?;
+            }
+            f = next;
+            refresh = false;
+        }
+        match rx.recv_timeout(Duration::from_millis(80)) {
+            Ok(msg) => {
+                #[cfg(feature = "live-fixtures")]
+                if msg.starts_with("@seen") {
+                    driver.seen(&msg);
+                    continue;
+                }
+                desk.message.clear();
+                if let Err(e) = handle(&mut desk, &f, core, &msg) {
+                    desk.message = e
+                }
+                desk.seq += 1;
+                refresh = true;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                #[cfg(feature = "live-fixtures")]
+                driver.advance(core, &desk, &f, &mut out)?;
+            }
+            Err(_) => break,
+        }
+    }
+    Ok(())
+}
+fn close(core: &Host) -> Result<()> {
+    {
+        let _guard = core.queue.lock().map_err(err)?;
+        if core
+            .db
+            .lock()
+            .map_err(err)?
+            .jobs
+            .iter()
+            .any(|j| j.state == "Queued")
+        {
+            core.change(|db| {
+                for j in &mut db.jobs {
+                    if j.state == "Queued" {
+                        j.state = "Held".into();
+                        j.detail = "Paused on close".into()
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        for c in core.active.lock().map_err(err)?.values() {
+            c.stop.store(true, Ordering::Relaxed)
+        }
+    }
+    while !core.active.lock().map_err(err)?.is_empty() {
+        thread::sleep(Duration::from_millis(50))
+    }
+    Ok(())
+}
+pub fn run() -> Result<()> {
+    let local = std::path::PathBuf::from(
+        std::env::var_os("LOCALAPPDATA").ok_or("No local profile directory")?,
+    );
+    #[cfg(feature = "live-fixtures")]
+    let dir = fixture::profile(&local)?;
+    #[cfg(not(feature = "live-fixtures"))]
+    let dir = local.join("dev.prism.workspace");
+    let ui = std::env::current_exe()
+        .map_err(err)?
+        .with_file_name("Prism-UI.exe");
+    if !ui.is_file() {
+        return Err("Prism-UI.exe is missing. Build the Blood desktop alongside Prism.".into());
+    }
+    fs::create_dir_all(dir.join("wt")).map_err(err)?;
+    let dir = dunce::canonicalize(dir).map_err(err)?;
+    let _lock = crate::profile_lock(&dir)?;
+    let db = Db::open(&dir)?;
+    db.save(&dir)?;
+    let core = Arc::new(Core {
+        dir,
+        db: Mutex::new(db),
+        app: Default::default(),
+        active: Default::default(),
+        git: Default::default(),
+        queue: Default::default(),
+        checking: Default::default(),
+    });
+    #[cfg(not(feature = "live-fixtures"))]
+    core.releases();
+    loop {
+        let mut child = crate::runner::Managed(
+            git::hidden(&ui)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .map_err(err)?,
+        );
+        let result = serve(&core, &mut child.0);
+        if !core.active.lock().map_err(err)?.is_empty()
+            && rfd::MessageDialog::new()
+                .set_title("Quit Prism?")
+                .set_description(
+                    "Stop active threads and pause queued work? Choose No to reopen the window.",
+                )
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                != rfd::MessageDialogResult::Yes
+        {
+            continue;
+        }
+        close(&core)?;
+        return result;
+    }
+}
+#[cfg(test)]
+mod tests;

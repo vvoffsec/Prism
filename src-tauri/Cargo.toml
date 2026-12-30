@@ -5,6 +5,7 @@ edition = "2021"
 default-run = "prism"
 
 [features]
+webview = ["dep:tauri", "dep:tauri-plugin-single-instance", "dep:tauri-build", "dep:prism-webview-memory"]
 live-fixtures = []
 blood-host = ["live-fixtures"]
 
@@ -14,11 +15,11 @@ path = "src/blood_host.rs"
 required-features = ["blood-host"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", optional = true }
 
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-single-instance = "2"
+tauri = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
@@ -31,9 +32,12 @@ ureq = { version = "3", features = ["json"] }
 rfd = "0.15"
 
 [target.'cfg(windows)'.dependencies]
-prism-webview-memory = { path = "webview-memory" }
+prism-webview-memory = { path = "webview-memory", optional = true }
 
 [profile.dev]
 debug = 0
 [profile.release]
 strip = true
+
+[profile.fixture]
+inherits = "release"

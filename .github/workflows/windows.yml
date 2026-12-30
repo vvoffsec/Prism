@@ -23,8 +23,9 @@ jobs:
       - run: rustup show
       - run: npm ci
       - run: node --test tests/live/report.test.mjs
-      - run: npm run build
+      - run: npm run build:webview
       - run: npx playwright test
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
-      - run: npm run tauri -- build --debug --no-bundle
+      - run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin prism
+      - run: npm run tauri -- build --debug --no-bundle --features webview

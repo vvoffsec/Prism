@@ -2,7 +2,22 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
-## Phase 2 integration
+## Native Phase 2 desktop
+
+The default desktop now pairs Blood 0.0.27 with the existing Rust core. The release-optimized Windows fixture ran two GPT-6 Luna plans, six workers and one directed follow-up, all at low effort. The verifier checked eight distinct session IDs and branches, six worker logs, commands, file contents and markers, one steering file and all six original dirty repositories. No provider other than Codex received a live prompt in this run.
+
+| Simultaneous workers | Samples | Prism mean MiB | With subprocesses mean MiB | With subprocesses peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 27 | 63.4 | 145.4 | 195.7 |
+| 2 | 27 | 63.3 | 253.6 | 394.9 |
+| 4 | 26 | 64.0 | 495.9 | 776.0 |
+| Idle | 96 | 63.8 | 63.8 | 63.8 |
+
+The window stayed open. The 15–75 second interval after exit passed both gates, a 100 MiB mean and a peak below 200 MiB. These numbers cover private working set. Idle mean private commit was 132.7 MiB, peak GPU allocation was 55.8 MiB and mean CPU was 0.016% of the system. Local inference was off. These are measurements from a single Windows machine.
+
+One earlier driver attempt raced the incoming preview. Two workers then hit unavailable app runtime provisioning in a nested launch. Neither counted as a pass. The complete run used a standalone process with the normal workspace-write sandbox and on-request permissions. Subsequent chat presentation changes were checked by replaying the saved fixture offline. The offline walkthrough covers both themes, navigation, routing preview, Unicode notes, usage, updates and local settings. It dispatches window events programmatically and does not exercise physical mouse and keyboard input.
+
+## Earlier Tauri Phase 2 integration
 
 The Windows release fixture ran two plans, six workers in batches of two and four, and one worker follow-up through Codex 0.180.0. Hosted Codex testing used GPT-6 Luna at low effort throughout. All six workers passed their output checks. The follow-up touched only the original checkout. The sampler counted 15 readings with four concurrent workers. Active private working set including the CLIs peaked at 922.5 MiB.
 

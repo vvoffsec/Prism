@@ -1,3 +1,6 @@
+#[cfg(not(feature = "webview"))]
+fn main() {}
+#[cfg(feature = "webview")]
 fn main() {
     let manifest = tauri_build::AppManifest::new().commands(&[
         "snapshot",
