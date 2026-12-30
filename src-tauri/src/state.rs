@@ -68,6 +68,10 @@ pub struct Project {
     #[serde(default)]
     pub retention: crate::artifacts::cleanup::retention::Policy,
     #[serde(default)]
+    pub file_retention: crate::artifacts::cleanup::retention::Policy,
+    #[serde(default)]
+    pub expire_builds: bool,
+    #[serde(default)]
     pub auto_quarantine: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_files: Option<crate::artifacts::cleanup::project::automatic::Policy>,

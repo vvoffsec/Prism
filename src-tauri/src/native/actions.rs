@@ -349,6 +349,68 @@ impl Desk {
                 project.auto_quarantine = !project.auto_quarantine;
                 Ok(())
             })?,
+            "file-days" | "stop-file-expiry" | "enable-file-expiry" => {
+                let _queue = core.queue.lock().map_err(err)?;
+                core.change(|d| {
+                    let project = d
+                        .projects
+                        .iter_mut()
+                        .find(|p| p.id == pid)
+                        .ok_or("Unknown project.")?;
+                    let policy = &mut project.file_retention;
+                    match op {
+                        "file-days" => {
+                            policy.days = match arg {
+                                "0" => 0,
+                                "7" => 7,
+                                "30" => 30,
+                                "90" => 90,
+                                _ => return Err("Invalid retention period.".into()),
+                            };
+                            policy.automatic = None;
+                        }
+                        "stop-file-expiry" => policy.automatic = None,
+                        _ if matches!(policy.days, 7 | 30 | 90)
+                            && matches!(arg, "edits" | "builds")
+                            && policy.automatic.is_none()
+                            && confirm == format!("file-expiry:{pid}:{}", policy.days) =>
+                        {
+                            policy.automatic = Some(crate::state::id());
+                        }
+                        _ => return Err("Review project file retention again.".into()),
+                    }
+                    project.expire_builds = policy.automatic.is_some() && arg == "builds";
+                    Ok(())
+                })?;
+            }
+            "ask-file-expiry" => {
+                self.confirm = format!(
+                    "file-expiry:{pid}:{}",
+                    db.project(&pid)?.file_retention.days
+                )
+            }
+            "delete-file" | "delete-file-now" => {
+                use crate::artifacts::cleanup::project::expiry;
+                let j = db.job(&id)?;
+                let p = db.project(&j.project)?;
+                let choice = j
+                    .observations
+                    .iter()
+                    .find_map(|r| {
+                        r.outputs
+                            .iter()
+                            .find(|x| x.token == arg)
+                            .and_then(|x| expiry::confirmation(p, j, r, x))
+                    })
+                    .ok_or("Recovery file is still protected.")?;
+                if op == "delete-file" {
+                    self.confirm = choice;
+                } else if confirm == choice {
+                    expiry::delete_confirmed(core, &id, arg, &confirm)?;
+                } else {
+                    return Err("Review the recovery copy again.".into());
+                }
+            }
             "keep-days" | "stop-expiry" | "enable-expiry" => core.change(|d| {
                 let p = d
                     .projects

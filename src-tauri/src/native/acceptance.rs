@@ -177,6 +177,8 @@ impl Window {
             "accept" => "verified",
             op if op.starts_with("restore-scratch:") => "quarantine",
             "enable-expiry" => "retention",
+            op if op.starts_with("delete-file-now:") => "file-expiry",
+            "enable-file-expiry:builds" => "file-retention",
             "enable-auto-files:builds" => "automatic-settings",
             op if op.starts_with("hold-file-now:") => "project-move",
             op if op.starts_with("return-file:") => "project-recovery",
@@ -843,6 +845,17 @@ enum Scenario {
     Sources,
     Toolchains,
     Automatic,
+    FileExpiry,
+}
+#[test]
+#[ignore = "Four GPT-6 Luna builds followed by recovery and expiry"]
+fn file_expiry() {
+    run_observation(true, Scenario::FileExpiry)
+}
+#[test]
+#[ignore = "Four offline workers with recovery and expiry"]
+fn file_expiry_ui() {
+    run_observation(false, Scenario::FileExpiry)
 }
 #[test]
 #[ignore = "Four GPT-6 Luna builds followed by automatic recovery"]
@@ -883,7 +896,7 @@ fn run_observation(live: bool, scenario: Scenario) {
     let cleanup = scenario != Scenario::Observe;
     let expire = scenario == Scenario::Retention;
     let sources = scenario == Scenario::Sources;
-    let automatic = scenario == Scenario::Automatic;
+    let automatic = matches!(scenario, Scenario::Automatic | Scenario::FileExpiry);
     let toolchains = scenario == Scenario::Toolchains || automatic && live;
     let ownership = scenario == Scenario::Ownership || sources || toolchains || automatic;
     let models = if sources {
@@ -1430,11 +1443,135 @@ fn run_observation(live: bool, scenario: Scenario) {
             "staged"
         );
     }
+    if scenario == Scenario::FileExpiry {
+        expire_project_copies(&mut w, &saved, fruits);
+    }
     if live {
         w.idle();
     }
 }
 
+fn expire_project_copies(w: &mut Window, saved: &Db, fruits: [&str; 4]) {
+    use crate::artifacts::cleanup::{retention, Location};
+    let bin = w.core.dir.join("project-recovery");
+    let unknown = bin.join(id());
+    fs::write(&unknown, "unregistered").unwrap();
+    let mut bytes = 0;
+    for (i, j) in saved.jobs.iter().enumerate() {
+        let x = &j.observations[0].outputs[0];
+        let key = &x.token;
+        let copy = bin.join(key);
+        let automatic = i % 2 == 0;
+        w.click(&format!("project:{}", j.project));
+        w.click(&format!("thread:{}", j.id));
+        w.click("panel:settings");
+        w.click("file-days:7");
+        if automatic {
+            w.click("ask-file-expiry");
+            w.click("dismiss");
+            assert!(w
+                .db()
+                .project(&j.project)
+                .unwrap()
+                .file_retention
+                .automatic
+                .is_none());
+            w.click("ask-file-expiry");
+            w.click("enable-file-expiry:builds");
+        }
+        w.click("panel:");
+        if !w.desk.expanded.contains("observations") {
+            w.click("expand:observations");
+        }
+        w.click(&format!("hold-file:{key}"));
+        w.click(&format!("hold-file-now:{key}"));
+        assert_eq!(fs::metadata(&copy).unwrap().len(), x.bytes);
+        w.click("panel:settings");
+        w.click(&format!("inspect-storage:{}", j.id));
+        assert!(w.frame().buttons.contains(&format!("return-file:{key}")));
+        assert!(!w.frame().buttons.contains(&format!("delete-file:{key}")));
+        retention::maintain(&w.core).unwrap();
+        assert!(copy.exists());
+        // Only change timestamps in this isolated test profile.
+        w.core
+            .change(|db| {
+                let r = &mut db.jobs[i].observations[0];
+                r.at = now() - 8 * 86400;
+                r.outputs[0].recovery.as_mut().unwrap().moved = now() - 7 * 86400;
+                Ok(())
+            })
+            .unwrap();
+        retention::maintain(&w.core).unwrap();
+        if !automatic {
+            assert!(copy.exists());
+            w.click(&format!("delete-file:{key}"));
+            w.click("dismiss");
+            assert!(copy.exists());
+            w.click(&format!("delete-file:{key}"));
+            w.click(&format!("delete-file-now:{key}"));
+        }
+        let db = Db::open(&w.core.dir).unwrap();
+        let item = &db.job(&j.id).unwrap().observations[0].outputs[0];
+        assert_eq!(
+            item.location,
+            Location::Reclaimed,
+            "{}",
+            item.recovery.as_ref().unwrap().problem
+        );
+        assert!(!copy.exists());
+        assert!(w.frame().data.contains("Permanently deleted from recovery"));
+        assert!(!w.frame().buttons.contains(&format!("return-file:{key}")));
+        bytes += item.bytes;
+        for (n, other) in saved.jobs.iter().enumerate() {
+            let p = saved.project(&other.project).unwrap();
+            let root = if p.direct {
+                p.root.clone()
+            } else {
+                w.core.wt(&other.id).unwrap()
+            };
+            assert_eq!(
+                fs::read_to_string(root.join("fruit.txt")).unwrap().trim(),
+                fruits[n]
+            );
+            assert_eq!(
+                fs::read_to_string(root.join("probe.tmp.test.js"))
+                    .unwrap()
+                    .trim(),
+                format!("// {}", fruits[n])
+            );
+            assert_eq!(
+                root.join(&other.observations[0].outputs[0].relative)
+                    .exists(),
+                n > i
+            );
+            assert_eq!(
+                fs::read_to_string(
+                    other.observations[0]
+                        .scratch
+                        .as_ref()
+                        .unwrap()
+                        .join("probe.log")
+                )
+                .unwrap(),
+                fruits[n]
+            );
+            if p.direct {
+                assert_eq!(
+                    fs::read(root.join("target/existing.bin")).unwrap(),
+                    b"protected"
+                );
+            }
+        }
+        assert_eq!(fs::read(&unknown).unwrap(), b"unregistered");
+        println!("Reclaimed {} bytes · automatic={automatic}", item.bytes);
+    }
+    assert_eq!(fs::read(w.source.join("list.txt")).unwrap(), b"private\n");
+    assert_eq!(
+        git::run(&w.source, &["show", ":list.txt"]).unwrap().trim(),
+        "staged"
+    );
+    println!("Deleted {bytes} bytes of expired fixture files");
+}
 fn project_turn(w: &mut Window, j: &Job, p: &Project, fruit: &str, expected: Option<&[Vec<u8>]>) {
     use crate::artifacts::cleanup::Location;
     let root = if p.direct {

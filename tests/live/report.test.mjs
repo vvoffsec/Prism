@@ -72,7 +72,7 @@ test("UI-only mode labels samples and still enforces the mean", (t) => {
   assert.equal(check(t, () => 105, true).status, 1);
 });
 test("provider and GGUF profiles enforce the same idle gates", (t) => {
-  for (const mode of ["--hosted", "--local", "--observation", "--cleanup", "--retention", "--project_files", "--ownership", "--sources", "--toolchains", "--auto_files", "--verification"]) {
+  for (const mode of ["--hosted", "--local", "--observation", "--cleanup", "--retention", "--project_files", "--ownership", "--sources", "--toolchains", "--auto_files", "--file_expiry", "--verification"]) {
     const engine = mode === "--local" ? 4100 : 0;
     const result = check(t, () => 68, false, mode, engine);
     assert.equal(result.status, 0, result.stderr);

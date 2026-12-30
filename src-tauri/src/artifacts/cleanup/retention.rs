@@ -16,15 +16,17 @@ impl Policy {
             _ => "Forever".into(),
         }
     }
-    pub fn deadline(&self, r: &Report) -> Option<u64> {
-        if r.cleanup.location != Location::Quarantined || !matches!(self.days, 7 | 30 | 90) {
-            return None;
-        }
-        let moved = r.cleanup.moved?;
-        if moved == 0 || moved < r.at || r.cleanup.restored.is_some() {
+    pub(super) fn due(&self, moved: u64, at: u64) -> Option<u64> {
+        if moved == 0 || moved < at || !matches!(self.days, 7 | 30 | 90) {
             return None;
         }
         moved.checked_add(u64::from(self.days) * 86400)
+    }
+    pub fn deadline(&self, r: &Report) -> Option<u64> {
+        if r.cleanup.location != Location::Quarantined || r.cleanup.restored.is_some() {
+            return None;
+        }
+        self.due(r.cleanup.moved?, r.at)
     }
     fn enrolled(&self, r: &Report) -> bool {
         self.automatic
@@ -221,6 +223,8 @@ pub fn maintain(core: &Host) -> Result<()> {
                 Ok(())
             })?;
         }
+    } else {
+        project::expiry::maintain(core)?;
     }
     Ok(())
 }

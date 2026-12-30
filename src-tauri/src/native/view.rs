@@ -314,7 +314,11 @@ impl Frame {
                             .any(|name| std::path::Path::new(name) == x.relative)
                     });
                     let restore = x.location == Location::Quarantined;
+                    use crate::artifacts::cleanup::project::expiry;
+                    let due = policy.and_then(|p| expiry::deadline(p, r, x));
                     let status = match x.location {
+                        Location::Reclaimed => "Permanently deleted from recovery",
+                        Location::Quarantined if due.is_some() => "In recovery",
                         Location::Quarantined => "In recovery · No expiry",
                         Location::Restored => "Restored",
                         Location::Original if tracked => "Part of the approved patch · Keep",
@@ -332,10 +336,7 @@ impl Frame {
                             && j.state == "Review"
                             && policy.is_some_and(|p| automatic::includes(p, j, r, x)) =>
                         {
-                            self.text(
-                                "note",
-                                "Automatic recovery after verified acceptance · No expiry",
-                            )
+                            self.text("note", "Automatic recovery after verified acceptance")
                         }
                         _ => {}
                     }
@@ -343,6 +344,24 @@ impl Frame {
                         "note",
                         format!("{} · {} bytes · {status}", x.kind(), x.bytes),
                     );
+                    if let Some(record) = &x.recovery {
+                        if let Some(at) = record.reclaimed {
+                            self.text("note", format!("Deleted · {}", stamp(at)));
+                        } else if let Some(at) = due {
+                            let action = if policy.is_some_and(|p| record.enrolled(p)) {
+                                "Automatic deletion eligible"
+                            } else {
+                                "Manual deletion available"
+                            };
+                            self.text(
+                                "note",
+                                format!("Moved {} · {action} {}", stamp(record.moved), stamp(at)),
+                            );
+                        }
+                        if !record.problem.is_empty() {
+                            self.text("warn", &record.problem);
+                        }
+                    }
                     if x.held() {
                         self.text(
                             "copy",
@@ -352,6 +371,26 @@ impl Frame {
                                 .to_string_lossy(),
                         );
                     }
+                    if restore && gate.is_ok() {
+                        if let Some(choice) = policy.and_then(|p| expiry::confirmation(p, j, r, x))
+                        {
+                            if desk.confirm == choice {
+                                self.text("warn","Permanently delete this recovery copy? You will no longer be able to restore it.");
+                                self.row(&[
+                                    (
+                                        &format!("delete-file-now:{}", x.token),
+                                        "Delete permanently",
+                                    ),
+                                    ("dismiss", "Cancel"),
+                                ]);
+                            } else {
+                                self.button(
+                                    &format!("delete-file:{}", x.token),
+                                    "Review deletion…",
+                                );
+                            }
+                        }
+                    }
                     if restore
                         || (gate.is_ok()
                             && !tracked
@@ -359,7 +398,7 @@ impl Frame {
                     {
                         let op = if restore { "return-file" } else { "hold-file" };
                         if desk.confirm == format!("file:{}:{}:{restore}", j.id, x.token) {
-                            self.text("warn",if restore {"Return this file to its original path? Existing files stay in place."}else{"Move this file out of the project? Prism keeps a recoverable copy indefinitely. Check that no other tool needs it."});
+                            self.text("warn",if restore {"Return this file to its original path? Existing files stay in place."}else{"Move this file out of the project? Check the recovery period in Project settings first."});
                             self.row(&[
                                 (
                                     &format!("{op}-now:{}", x.token),
@@ -1520,10 +1559,7 @@ impl Desk {
                 f.text("copy", p.root.to_string_lossy());
                 f.text("label", "Project file recovery");
                 if let Some(policy) = &p.auto_files {
-                    f.text(
-                        "note",
-                        format!("Automatic · {} · No expiry", policy.label()),
-                    );
+                    f.text("note", format!("Automatic moves · {}", policy.label()));
                     f.button("stop-auto-files", "Turn off automatic moves");
                 } else if self.confirm == format!("auto-files:{}", p.id) {
                     f.text("warn","For future turns, move declared temporary files to recovery after verified acceptance? Exact edits must match the reported bytes. Build reports identify paths and cannot prove who wrote every byte.");
@@ -1535,7 +1571,38 @@ impl Desk {
                 } else {
                     f.button("ask-auto-files", "Set up automatic moves…");
                 }
-                f.text("note",if p.direct {"Requires Check folder and approval. Restore files from Cleanup preview. Project recovery never expires."}else{"Requires independent approval and an accepted revision. Only ignored, untracked files can move. Restore from Cleanup preview."});
+                f.text("note",if p.direct {"Requires Check folder and approval. Restore files from Cleanup preview."}else{"Requires independent approval and an accepted revision. Only ignored, untracked files can move. Restore from Cleanup preview."});
+                let files = &p.file_retention;
+                f.text("label", format!("Recovered files · {}", files.label()));
+                f.row(&[
+                    ("file-days:0", "Forever"),
+                    ("file-days:7", "7 days"),
+                    ("file-days:30", "30 days"),
+                    ("file-days:90", "90 days"),
+                ]);
+                f.text("note","Changing the period updates dated copies and turns off automatic deletion. Undated files stay protected.");
+                if files.days != 0 {
+                    if files.automatic.is_some() {
+                        f.text(
+                            "note",
+                            if p.expire_builds {
+                                "Automatic deletion · Exact edits and build reports"
+                            } else {
+                                "Automatic deletion · Exact edits only"
+                            },
+                        );
+                        f.button("stop-file-expiry", "Turn off automatic file deletion");
+                    } else if self.confirm == format!("file-expiry:{}:{}", p.id, files.days) {
+                        f.text("warn",format!("Permanently delete copies after {} while idle? Applies to future moves, including manual moves. Build reports identify paths but cannot prove authorship. Deletion cannot be undone.",files.label()));
+                        f.row(&[
+                            ("enable-file-expiry:edits", "Delete exact edits"),
+                            ("enable-file-expiry:builds", "Delete edits and builds"),
+                            ("dismiss", "Cancel"),
+                        ]);
+                    } else {
+                        f.button("ask-file-expiry", "Set up automatic file deletion…");
+                    }
+                }
                 f.text("label", "Quarantine and storage");
                 f.button(
                     "cleanup-policy",
@@ -1543,7 +1610,7 @@ impl Desk {
                 );
                 f.text("note",if p.direct {"Applies immediately to future folder approvals after Check folder. Manual acceptance keeps scratch."}else{"Applies immediately to future acceptances with independent approval. Restore from Cleanup preview."});
                 let policy = &p.retention;
-                f.text("label", format!("Retention · {}", policy.label()));
+                f.text("label", format!("Scratch retention · {}", policy.label()));
                 f.row(&[
                     ("keep-days:0", "Forever"),
                     ("keep-days:7", "7 days"),
@@ -1567,9 +1634,19 @@ impl Desk {
                 let mut held = 0;
                 let mut bytes = 0u64;
                 let mut recovery = 0;
+                let mut file_bytes = 0u64;
+                let mut deleted_bytes = 0u64;
                 for job in db.jobs.iter().filter(|j| j.project == p.id) {
                     for r in &job.observations {
                         recovery += r.outputs.iter().filter(|x| x.held()).count();
+                        for x in &r.outputs {
+                            if x.location == crate::artifacts::cleanup::Location::Quarantined {
+                                file_bytes = file_bytes.saturating_add(x.bytes);
+                            }
+                            if x.location == crate::artifacts::cleanup::Location::Reclaimed {
+                                deleted_bytes = deleted_bytes.saturating_add(x.bytes);
+                            }
+                        }
                         if r.cleanup.location == crate::artifacts::cleanup::Location::Quarantined {
                             held += 1;
                             bytes = bytes.saturating_add(r.scratch_bytes);
@@ -1583,7 +1660,13 @@ impl Desk {
                 if recovery > 0 {
                     f.text(
                         "note",
-                        format!("Project files in recovery · {recovery} · No expiry"),
+                        format!("Project files held · {recovery} · {file_bytes} bytes in recovery"),
+                    );
+                }
+                if deleted_bytes > 0 {
+                    f.text(
+                        "note",
+                        format!("Deleted from recovery · {deleted_bytes} bytes in task history"),
                     );
                 }
                 for j in db.jobs.iter().filter(|j| {

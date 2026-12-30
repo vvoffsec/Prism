@@ -315,7 +315,7 @@ fn transfer(home: &Path, r: &Report, restore: bool) -> Result<()> {
 pub fn recover(home: &Path, r: &mut Report) {
     use Location::*;
     for x in &mut r.outputs {
-        if matches!(x.location, Moving | Restoring) {
+        if matches!(x.location, Moving | Restoring | Reclaiming) {
             x.location = Conflict;
         }
     }

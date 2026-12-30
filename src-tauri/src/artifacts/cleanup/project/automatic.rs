@@ -23,19 +23,22 @@ impl Policy {
         }
     }
     fn matches(&self, r: &Report, x: &Output) -> bool {
-        if x.location != Location::Original || x.automatic.is_some() || self.enrollment.is_empty() {
-            return false;
-        }
-        let mut claims = r
-            .declarations
-            .iter()
-            .filter(|d| d.relative == x.relative || d.output.as_deref() == Some(&x.token));
-        let Some(d) = claims.next() else { return false };
-        claims.next().is_none()
-            && d.relative == x.relative
-            && d.output.as_deref() == Some(&x.token)
-            && (d.status.content_matched() || self.builds && d.status.build_report())
+        x.location == Location::Original
+            && x.automatic.is_none()
+            && !self.enrollment.is_empty()
+            && verified_claim(r, x, self.builds)
     }
+}
+pub(super) fn verified_claim(r: &Report, x: &Output, builds: bool) -> bool {
+    let mut claims = r
+        .declarations
+        .iter()
+        .filter(|d| d.relative == x.relative || d.output.as_deref() == Some(&x.token));
+    let Some(d) = claims.next() else { return false };
+    claims.next().is_none()
+        && d.relative == x.relative
+        && d.output.as_deref() == Some(&x.token)
+        && (d.status.content_matched() || builds && d.status.build_report())
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

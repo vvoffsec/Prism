@@ -1,9 +1,10 @@
-//! Explicit per-file recovery for new project outputs. A turn boundary is
-//! evidence of timing, never authorship. No automatic move or expiry.
+//! Per-file recovery. Moving a file and deleting its recovery copy require
+//! separate decisions. Neither is authorized by a workspace delta alone.
 use super::*;
 use crate::{artifacts::Inventory, git, state::id};
 use std::path::Component;
 pub mod automatic;
+pub mod expiry;
 pub mod ownership;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -14,6 +15,8 @@ pub struct Output {
     pub location: Location,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic: Option<automatic::Outcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<expiry::Receipt>,
     parents: Vec<(u64, u64)>,
     seal: String,
     #[serde(default)]
@@ -25,7 +28,11 @@ impl Output {
     pub fn held(&self) -> bool {
         matches!(
             self.location,
-            Location::Quarantined | Location::Moving | Location::Restoring | Location::Conflict
+            Location::Quarantined
+                | Location::Moving
+                | Location::Restoring
+                | Location::Reclaiming
+                | Location::Conflict
         )
     }
     pub fn kind(&self) -> &'static str {
@@ -261,6 +268,7 @@ pub(in crate::artifacts) fn observe(
             bytes: size,
             location: Location::Original,
             automatic: None,
+            recovery: None,
             parents,
             seal,
             approved: None,
@@ -359,6 +367,21 @@ fn item_mut<'a>(d: &'a mut Db, job: &str, attempt: &str, token: &str) -> Result<
 
 // Only opaque IDs cross the UI boundary. Recovery is outside the scratch
 // expiry namespace. Every move is journaled before the Windows rename.
+fn valid_token(token: &str) -> bool {
+    token.len() == 32
+        && token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+fn unique_token(db: &Db, token: &str) -> bool {
+    db.jobs
+        .iter()
+        .flat_map(|j| &j.observations)
+        .flat_map(|r| &r.outputs)
+        .filter(|x| x.token.eq_ignore_ascii_case(token))
+        .count()
+        == 1
+}
 pub fn transfer_one(core: &Host, job: &str, token: &str, restore: bool) -> Result<()> {
     transfer_checked(core, job, token, restore, None)
 }
@@ -371,10 +394,7 @@ fn transfer_checked(
 ) -> Result<()> {
     let _queue = core.queue.lock().map_err(err)?;
     let _git = core.git.lock().map_err(err)?;
-    if token.len() != 32
-        || !token.bytes().all(|b| b.is_ascii_hexdigit())
-        || core.active.lock().map_err(err)?.contains_key(job)
-    {
+    if !valid_token(token) || core.active.lock().map_err(err)?.contains_key(job) {
         return Err("Invalid file selection or active task.".into());
     }
     let (p, j, attempt, item, root) = {
@@ -387,15 +407,7 @@ fn transfer_checked(
         } else {
             core.wt(job)?
         };
-        if db
-            .jobs
-            .iter()
-            .flat_map(|j| &j.observations)
-            .flat_map(|r| &r.outputs)
-            .filter(|x| x.token == token)
-            .count()
-            != 1
-        {
+        if !unique_token(&db, token) {
             return Err("Ambiguous file owner.".into());
         }
         let (r, x) = j
@@ -452,7 +464,12 @@ fn transfer_checked(
         // Out-of-order returns may not have an intermediate fingerprint.
         // Hold further cleanup until the original set has been restored.
         // Never bless a fresh scan as a substitute for the user's approval.
-        next = if other_held.is_none() {
+        let previously_deleted = j
+            .observations
+            .iter()
+            .flat_map(|r| &r.outputs)
+            .any(|x| x.location == Location::Reclaimed);
+        next = if other_held.is_none() && !previously_deleted {
             item.approved.clone()
         } else if j.folder_check == item.after {
             item.before.clone()
@@ -518,6 +535,9 @@ fn transfer_checked(
         };
         if !restore {
             x.automatic = request.map(|_| automatic::Outcome::Moved);
+            x.recovery = Some(expiry::Receipt::new(&p, &j, &attempt, x));
+        } else {
+            x.recovery = None;
         }
         if p.direct {
             if !restore {
