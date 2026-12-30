@@ -115,8 +115,7 @@ fn verify_workspace(p: &Project, j: &Job, root: &Path, item: &Output) -> Result<
             return Err("Folder changed after approval. Recovery copy kept.".into());
         }
     } else {
-        check_git(p, j, root, &item.relative, true)?;
-        let name = git::path(&item.relative)?.replace('\\', "/");
+        let name = untracked(root, &item.relative)?;
         git::run(root, &["check-ignore", "-q", "--", &name])
             .map_err(|_| "File is no longer ignored. Recovery copy kept.")?;
         let e = crate::completion::inspect(p, j, root)?;

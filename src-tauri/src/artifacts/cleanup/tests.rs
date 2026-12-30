@@ -515,6 +515,17 @@ fn sibling_worktree(expire: bool, automatic: bool) {
         })
         .unwrap();
         project::transfer_one(&c, &task, build, false).unwrap();
+        expiry_tests::age(&c);
+        let consent = expiry_tests::confirmation(&c);
+        let tracked_result = owner.join("result.txt");
+        fs::write(&tracked_result, "late edit\n").unwrap();
+        assert!(project::expiry::delete_confirmed(&c, &task, build, &consent).is_err());
+        project::transfer_one(&c, &task, build, true).unwrap();
+        assert_eq!(fs::read(owner.join("build/out.obj")).unwrap(), b"build");
+        assert_eq!(fs::read(&tracked_result).unwrap(), b"late edit\n");
+
+        fs::write(&tracked_result, "good\n").unwrap();
+        project::transfer_one(&c, &task, build, false).unwrap();
         expiry_tests::expire_while_busy(&c, &task, build, b"build");
     }
     handle.write_all(b"active").unwrap();

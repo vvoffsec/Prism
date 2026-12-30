@@ -4,7 +4,7 @@ use project::{expiry, transfer_one};
 
 const DAY: u64 = 86400;
 
-fn age(c: &Host) -> String {
+pub(super) fn age(c: &Host) -> String {
     c.change(|d| {
         let r = &mut d.jobs[0].observations[0];
         // Keep the deadline identical across repeated moves of the same file.
@@ -36,7 +36,7 @@ fn expired(builds: bool) -> (Workspace, Host, String, String) {
     (f, c, task, token)
 }
 
-fn confirmation(c: &Host) -> String {
+pub(super) fn confirmation(c: &Host) -> String {
     let db = c.db.lock().unwrap();
     let j = &db.jobs[0];
     let r = &j.observations[0];
