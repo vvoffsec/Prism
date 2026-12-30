@@ -2,7 +2,17 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
-## Hosted execution
+## Worker chat
+
+The chat release was tested on Windows with a seeded plan and one hosted GPT-6 Luna worker at low effort. The worker changed a fixture file and ran a Node assertion. The resulting marker, original base and worker branch were independently checked. After a desktop restart, a follow-up resumed the same Codex thread and checkout. A more precise follow-up produced the expected eight-letter marker. All six source repositories retained their staged, unstaged and untracked files and private notes.
+
+The run exposed two issues. Windows could temporarily block an atomic log replacement, and abruptly stopping the subprocess could leave the Codex conversation busy. Prism now retries transient file replacement errors and requests thread unload before closing stdio. Two consecutive resume and unsubscribe cycles returned thread closure without starting additional turns.
+
+Offline checks cover four concurrent bounded chat logs, single-use and thread-scoped decisions, rejected incomplete actions, session and route validation, interrupted output, Windows file contention and duplicate sends. Edge tests simulate approvals, command output, edits, follow-ups, preserved drafts, both themes and compact layouts from 830 × 560 through 1440 × 900. At 1240 × 780 the top bar is 44 CSS pixels, the workspace heading 54, activity rows 30 and the empty reply composer 86.
+
+The full hosted parallel load test and local inference were not repeated for this chat release. All terminal measurements below describe earlier builds.
+
+## Historical terminal execution
 
 A read-only Codex coordinator proposed independent tasks. The harness reviewed their count and dependencies, replaced the proposed text with fixed test instructions and approved batches through the desktop UI. The live run used GPT-6 Sol. No provider API key, direct model endpoint or CLI login files were needed.
 
@@ -45,9 +55,9 @@ The table uses point samples from a single instrumented release session before t
 
 The four-worker interval reached 48 processes and 1,384 MiB of private committed bytes. GPU counters reported shared memory and zero dedicated bytes. With the test driver attached, returning to zero workers left seven Prism and WebView2 processes, averaging 272 MiB across 243 samples. No Codex process remained in the tree. This exceeded the 200 MiB cold-idle target during the warm session. Restarting the same profile without the driver averaged 130.7 MiB, peaking at 131.5 MiB, and 0.015% CPU over 69.6 seconds after 60 seconds of warm-up. Restart and instrumentation both changed, so the comparison cannot attribute the whole difference to the driver.
 
-Time to an interactive six-project list was 1.9 seconds on the first automated launch. It includes WebView2 driver attachment. The final frontend loads the terminal separately, reducing initial JavaScript from about 581 to 250 kB before compression. These figures do not predict GPU-intensive local inference or long-running builds.
+Time to an interactive six-project list was 1.9 seconds on the first automated launch. It includes WebView2 driver attachment. That build loaded the terminal separately, reducing initial JavaScript from about 581 to 250 kB before compression. These figures do not predict GPU-intensive local inference or long-running builds.
 
-## Automated regression checks
+## Historical terminal regression checks
 
 The Windows suite exercises native ConPTY, four parallel terminals, missing executables, a stalled renderer, cancellation with a full output queue, duplicate approvals, dependencies, model and allowance gates, interrupted work, offline update states and protected cleanup. A deterministic burst writes over 1 MB through a real terminal. The renderer withholds acknowledgements at 32 frames. Delivery resumes to the final marker or cancels without waiting for the renderer. The in-flight payload cap is 256 KiB per thread, independent of xterm scrollback and serialization overhead.
 

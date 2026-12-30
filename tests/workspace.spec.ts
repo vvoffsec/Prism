@@ -39,7 +39,7 @@ async function fixture(page: Page, empty = false) {
             at: 1733500000,
             event: i < 2 ? 2 : 1,
             base: p.head,
-            route: { model: "gpt-6-sol", local: false },
+            route: { model: "gpt-6-luna", local: false },
             title: "Coordinator",
             prompt: goals[i],
             after: [],
@@ -72,22 +72,70 @@ async function fixture(page: Page, empty = false) {
       releases: [],
       later: {},
     };
-    let stream: any;
-    const keys: any[] = [];
     const hints: boolean[] = [];
+    const events: Record<string, (e: any) => void> = {};
+    const entries = [
+      ["user", "Build a local search index and check that it works offline."],
+      [
+        "assistant",
+        "I’ll check how the workspace stores project files, then exercise the offline path.",
+      ],
+      [
+        "edit",
+        "src/search/index.ts",
+        "@@ index @@\n+ buildIndex(project.files)",
+      ],
+      ["command", "npm test -- search", "3 tests passed"],
+      [
+        "assistant",
+        "The index now works **offline**. All three checks passed, including reopening a project without a network connection.",
+      ],
+    ].map(([kind, text, detail], i) => ({
+      kind,
+      text,
+      detail: detail || "",
+      at: 1733500000,
+      id: String(i),
+      status: "completed",
+    }));
+    const chat = { entries, requests: [] as any[], cut: false };
+    const decisions: any[] = [];
     Object.assign(window, {
-      keys,
       hints,
-      feed: () => stream.onmessage({ id: "worker", bytes: [27, 91, 54, 110] }),
+      decisions,
+      approveChat: () => {
+        chat.requests = [
+          {
+            token: "only",
+            kind: "command",
+            action: "npm test -- search",
+            reason: "Verify the updated search index.",
+            cwd: "C:\\Projects\\Atlas",
+          },
+        ];
+        db.jobs.at(-1)!.state = "Approval";
+        db.revision++;
+        events.changed({});
+        events.chat({ payload: "worker" });
+      },
       __TAURI_INTERNALS__: {
-        transformCallback: () => 1,
+        transformCallback: (f: any) => f,
         invoke: async (cmd: string, a: any) => {
           if (cmd === "snapshot")
             return structuredClone({ db, worktrees: "C:\\Prism\\wt" });
-          if (cmd === "connect") stream = a.channel;
-          if (cmd === "terminal") keys.push(a.key);
+          if (cmd === "plugin:event|listen") events[a.event] = a.handler;
+          if (cmd === "conversation") return structuredClone(chat);
           if (cmd === "memory_hint") hints.push(a.idle);
           if (cmd === "act") {
+            if (a.action.kind === "decide") {
+              decisions.push(a.action);
+              chat.requests = [];
+              db.jobs.at(-1)!.state = "Review";
+            }
+            if (a.action.kind === "reply") {
+              entries.push({ ...entries[0], id: "reply", text: a.action.text });
+              db.jobs.at(-1)!.state = "Running";
+            }
             if (a.action.kind === "usage")
               Object.assign(db, {
                 capacity: {
@@ -105,6 +153,10 @@ async function fixture(page: Page, empty = false) {
               db.jobs.push({
                 ...db.jobs[0],
                 id: "worker",
+                session: "test-thread",
+                plan: null,
+                detail: "Working",
+                prompt: a.action.items[0].prompt,
                 title: a.action.items[0].title,
                 planner: false,
                 state: "Running",
@@ -157,11 +209,15 @@ test("idle hints preserve drafts and stay off during live work", async ({
     .getByText("Cache the search index", { exact: true })
     .first()
     .click();
-  await expect(page.locator(".console")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Stop", exact: true }),
+  ).toBeVisible();
   await page.clock.fastForward(30000);
   expect(await hints()).toEqual([true, false]);
   await page.getByRole("button", { name: "Stop", exact: true }).click();
-  await expect(page.locator(".console")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Stop", exact: true }),
+  ).toHaveCount(0);
   await page.clock.fastForward(11000);
   expect(await hints()).toEqual([true, false, true]);
   await page
@@ -171,27 +227,87 @@ test("idle hints preserve drafts and stay off during live work", async ({
   await expect(draft).toHaveValue("Keep this draft");
   expect(await hints()).toEqual([true, false, true, false]);
 });
-test("project, approval and interactive terminal", async ({ page }) => {
+test("worker conversation, activity, permission and follow-up", async ({
+  page,
+}) => {
   await fixture(page);
   await page.screenshot({ path: "test-results/home.png" });
   await page.locator(".story").first().click();
   await page.getByLabel("Message coordinator").fill("Preserve this draft");
   await expect(page.getByText("Proposed tasks")).toBeVisible();
+  await expect(page.getByText("Approve 2 tasks")).toBeInViewport({ ratio: 1 });
   await page.screenshot({ path: "test-results/project.png" });
   await page.getByLabel("Task 1", { exact: true }).fill("New index");
   await page.getByText("Approve 2 tasks").click();
-  await page.evaluate(() => (window as any).feed());
-  await expect
-    .poll(() =>
-      page.evaluate(() =>
-        (window as any).keys.some(
-          (k: any) => k.kind === "input" && k.text.includes("R"),
-        ),
-      ),
-    )
-    .toBeTruthy();
   await page.getByText("New index").click();
-  await expect(page.locator(".console")).toBeVisible();
+  await expect(
+    page.getByText("The index now works", { exact: false }),
+  ).toBeVisible();
+  await page.screenshot({ path: "test-results/chat.png" });
+  const metrics = () =>
+    page.evaluate(() => {
+      const height = (s: string) =>
+        document.querySelector(s)!.getBoundingClientRect().height;
+      return {
+        header: height("header"),
+        heading: height(".heading"),
+        row: height(".activity summary"),
+        composer: height(".reply"),
+        chat: height(".transcript"),
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        send: height(".reply button.primary"),
+      };
+    });
+  for (const [width, height] of [
+    [830, 560],
+    [1081, 680],
+    [1240, 780],
+    [1440, 900],
+  ]) {
+    await page.setViewportSize({ width, height });
+    const m = await metrics();
+    expect(m.header).toBeLessThanOrEqual(48);
+    expect(m.heading).toBeLessThanOrEqual(56);
+    expect(m.row).toBeGreaterThanOrEqual(26);
+    expect(m.row).toBeLessThanOrEqual(32);
+    expect(m.composer).toBeLessThanOrEqual(94);
+    expect(m.send).toBeGreaterThanOrEqual(28);
+    expect(m.chat).toBeGreaterThan(height - 270);
+    expect(m.overflow).toBe(0);
+    if (width === 1240) console.log("Vellum at 1240", m);
+  }
+  await page.setViewportSize({ width: 1240, height: 780 });
+  const input = page.getByLabel("Message worker");
+  await input.fill("line\n".repeat(12));
+  expect((await metrics()).composer).toBeGreaterThan(110);
+  await input.clear();
+  await expect(page.getByText("3 tests passed")).toBeHidden();
+  await page.locator(".activity summary").last().click();
+  await expect(page.getByText("3 tests passed")).toBeVisible();
+  await page.locator(".activity summary").first().click();
+  await expect(page.getByText("buildIndex", { exact: false })).toBeVisible();
+  await page
+    .getByLabel("Message worker")
+    .fill("Include the empty project case");
+  await page.evaluate(() => (window as any).approveChat());
+  await expect(page.getByText("Allow this command?")).toBeVisible();
+  await page.screenshot({ path: "test-results/approval.png" });
+  await page.getByRole("button", { name: "Allow once" }).click();
+  expect(await page.evaluate(() => (window as any).decisions)).toEqual([
+    { kind: "decide", id: "worker", token: "only", allow: true },
+  ]);
+  await expect(page.getByLabel("Message worker")).toHaveValue(
+    "Include the empty project case",
+  );
+  await page.getByLabel("Use light Vellum").click();
+  await page.setViewportSize({ width: 830, height: 560 });
+  await page.screenshot({ path: "test-results/chat-light.png" });
+  await page.getByLabel("Use dark Vellum").click();
+  await page.getByLabel("Message worker").press("Enter");
+  await expect(page.getByText("Include the empty project case")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Stop", exact: true }),
+  ).toBeVisible();
   await page
     .getByRole("button", { name: "Coordinator", exact: true })
     .first()

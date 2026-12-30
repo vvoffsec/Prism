@@ -1,4 +1,4 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 export type Project = {
   id: string;
@@ -25,6 +25,8 @@ export type Job = {
   prompt: string;
   detail: string;
   state: string;
+  session?: string | null;
+  followup?: string | null;
   route: Route;
   base: string;
   at: number;
@@ -71,36 +73,57 @@ export type Action =
   | { kind: "settings"; id: string; notes: string; limit: number }
   | { kind: "plan"; id: string; prompt: string; model: string; base: string }
   | { kind: "approve"; id: string; items: Item[]; route: Route }
+  | { kind: "reply"; id: string; text: string }
+  | { kind: "decide"; id: string; token: string; allow: boolean }
   | { kind: "later"; name: string };
-export type Frame = { id: string; bytes: number[] };
-export type Key =
-  | { kind: "ack" }
-  | { kind: "input"; text: string }
-  | { kind: "size"; cols: number; rows: number };
+export type Entry = {
+  id: string;
+  kind:
+    "user" | "assistant" | "command" | "edit" | "tool" | "notice" | "decision";
+  text: string;
+  detail: string;
+  status: string;
+  at: number;
+};
+export type Chat = {
+  entries: Entry[];
+  cut: boolean;
+  requests: {
+    token: string;
+    kind: "command" | "edit";
+    action: string;
+    reason: string;
+    cwd: string;
+  }[];
+};
+export const conversation = (id: string) =>
+  invoke<Chat>("conversation", { id });
+export const onChat = (id: string, read: () => void) =>
+  listen<string>("chat", (e) => {
+    if (e.payload === id) read();
+  });
 export const action = (action: Action) => invoke<string>("act", { action });
-export const terminal = (id: string, key: Key) =>
-  invoke<void>("terminal", { id, key });
 export const snapshot = () => invoke<Snapshot>("snapshot");
 export const memoryHint = (idle: boolean) =>
   invoke<void>("memory_hint", { idle }).catch((error) =>
     console.warn("WebView memory hint unavailable", error),
   );
-export async function connect(
-  refresh: () => void,
-  output: (frame: Frame) => void,
-  fault: (s: string) => void,
-) {
-  const channel = new Channel<Frame>();
-  channel.onmessage = output;
-  await invoke("connect", { channel });
+export async function connect(refresh: () => void, fault: (s: string) => void) {
   await listen("changed", refresh);
   await listen<string>("fault", (e) => fault(e.payload));
   refresh();
 }
 export const live = (j: Job) =>
-  ["Running", "Checking", "Starting"].includes(j.state);
+  ["Approval", "Running", "Checking", "Starting"].includes(j.state);
 export const waiting = (j: Job) =>
-  ["Held", "Failed", "Interrupted", "Proposed", "No changes"].includes(j.state);
+  [
+    "Approval",
+    "Held",
+    "Failed",
+    "Interrupted",
+    "Proposed",
+    "No changes",
+  ].includes(j.state);
 export const stamp = (s: number) =>
   new Date(s * 1000).toLocaleString(undefined, {
     month: "short",

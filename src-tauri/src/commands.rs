@@ -1,12 +1,6 @@
-use crate::{
-    core::Host,
-    err, git,
-    runner::{Frame, Key},
-    state::*,
-    Result,
-};
+use crate::{chat::Chat, core::Host, err, git, state::*, Result};
 use serde::{Deserialize, Serialize};
-use tauri::{ipc::Channel, State};
+use tauri::State;
 
 #[derive(Serialize)]
 pub struct Snapshot {
@@ -21,19 +15,18 @@ pub fn snapshot(host: State<Host>) -> Result<Snapshot> {
     })
 }
 #[tauri::command]
-pub fn connect(host: State<Host>, channel: Channel<Frame>) -> Result<()> {
-    *host.stream.lock().map_err(err)? = Some(channel);
-    Ok(())
-}
-#[tauri::command]
-pub fn terminal(host: State<Host>, id: String, key: Key) -> Result<()> {
+pub fn conversation(host: State<Host>, id: String) -> Result<Chat> {
+    let path = host.chat_path(&id)?;
     let active = host.active.lock().map_err(err)?;
-    let c = active.get(&id).ok_or("Terminal ended.")?;
-    match key {
-        Key::Ack => c.ack.try_send(()).map_err(err),
-        Key::Input { ref text } if text.len() > 65536 => Err("Paste smaller sections.".into()),
-        _ => c.input.try_send(key).map_err(err),
+    if let Some(worker) = active.get(&id) {
+        let chat = worker.chat.lock().map_err(err)?;
+        if !chat.entries.is_empty() {
+            return Ok(chat.clone());
+        }
+        return Chat::load(&path);
     }
+    drop(active);
+    Chat::load(&path)
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -60,6 +53,15 @@ pub enum Action {
         id: String,
         items: Vec<Item>,
         route: Route,
+    },
+    Reply {
+        id: String,
+        text: String,
+    },
+    Decide {
+        id: String,
+        token: String,
+        allow: bool,
     },
     Stop {
         id: String,
@@ -210,6 +212,19 @@ fn apply(core: Host, action: Action) -> Result<String> {
             return Ok(key);
         }
         Approve { id, items, route } => core.change(|d| d.approve(&id, items, route))?,
+        Reply { id, text } => {
+            let _guard = core.git.lock().map_err(err)?;
+            if core.active.lock().map_err(err)?.contains_key(&id) {
+                return Err("Still finishing the previous turn. Try again.".into());
+            }
+            core.change(|d| d.reply(&id, text))?;
+        }
+        Decide { id, token, allow } => {
+            let active = core.active.lock().map_err(err)?;
+            let worker = active.get(&id).ok_or("This turn has ended.")?;
+            worker.decide(token, allow)?;
+            return Ok(id);
+        }
         Stop { id } => {
             core.stop(&id)?;
             return Ok(id);
@@ -241,7 +256,10 @@ fn apply(core: Host, action: Action) -> Result<String> {
                 let p = d.project(&j.project)?.clone();
                 (j, p)
             };
-            if j.live() || j.removed || j.state == "Interrupted" && matches!(action, Remove { .. })
+            if j.live()
+                || j.state == "Queued"
+                || j.removed
+                || j.state == "Interrupted" && matches!(action, Remove { .. })
             {
                 return Err("Cannot modify this checkout. Verify its state in Git.".into());
             }

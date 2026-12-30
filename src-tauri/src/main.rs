@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod chat;
 mod checks;
 mod git;
 mod runner;
@@ -10,7 +11,7 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 mod commands;
 mod core;
-use commands::{act, connect, snapshot, terminal};
+use commands::{act, conversation, snapshot};
 use core::{Core, Host};
 use std::{
     collections::HashMap,
@@ -29,7 +30,6 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
         app: app.handle().clone(),
         db: Mutex::new(db),
         active: Mutex::new(HashMap::new()),
-        stream: Mutex::new(None),
         git: Mutex::new(()),
         queue: Mutex::new(()),
         checking: Mutex::new(()),
@@ -107,8 +107,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             act,
             snapshot,
-            connect,
-            terminal,
+            conversation,
             memory_hint
         ])
         .run(tauri::generate_context!())

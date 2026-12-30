@@ -5,8 +5,7 @@
   "permissions": [
     "allow-snapshot",
     "allow-act",
-    "allow-connect",
-    "allow-terminal",
+    "allow-conversation",
     "allow-memory-hint",
     "core:event:allow-listen",
     "core:event:allow-unlisten"

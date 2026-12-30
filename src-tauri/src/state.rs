@@ -15,6 +15,21 @@ pub fn now() -> u64 {
 pub fn id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
+// Windows can temporarily refuse to replace a file while another reader
+// closes its handle. Retry the rename only, never the operation it records.
+pub fn persist(mut tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    for attempt in 0..=5 {
+        match tmp.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(e) if attempt < 5 && matches!(e.error.raw_os_error(), Some(5 | 32 | 33)) => {
+                tmp = e.file;
+                std::thread::sleep(std::time::Duration::from_millis(15 << attempt));
+            }
+            Err(e) => return Err(format!("Could not save {}: {}", path.display(), e.error)),
+        }
+    }
+    unreachable!()
+}
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Project {
@@ -123,6 +138,8 @@ pub struct Job {
     pub at: u64,
     pub event: u64,
     pub session: Option<String>,
+    #[serde(default)]
+    pub followup: Option<String>,
     pub plan: Option<Plan>,
     pub approved: bool,
     pub archived: bool,
@@ -130,7 +147,10 @@ pub struct Job {
 }
 impl Job {
     pub fn live(&self) -> bool {
-        matches!(self.state.as_str(), "Starting" | "Running" | "Checking")
+        matches!(
+            self.state.as_str(),
+            "Starting" | "Running" | "Checking" | "Approval"
+        )
     }
     pub fn branch(&self) -> String {
         format!("prism/{}", self.id)
@@ -242,8 +262,7 @@ impl Db {
         if path.exists() {
             fs::copy(&path, dir.join("state.previous.json")).map_err(err)?;
         }
-        tmp.persist(path).map_err(err)?;
-        Ok(())
+        persist(tmp, &path)
     }
     pub fn project(&self, id: &str) -> Result<&Project> {
         self.projects
@@ -313,6 +332,27 @@ impl Db {
                 ..Job::default()
             });
         }
+        Ok(())
+    }
+    pub fn reply(&mut self, id: &str, text: String) -> Result<()> {
+        let j = self.job(id)?;
+        if j.planner
+            || j.archived
+            || j.removed
+            || j.session.is_none()
+            || !matches!(
+                j.state.as_str(),
+                "Review" | "No changes" | "Failed" | "Stopped" | "Interrupted"
+            )
+        {
+            return Err("This thread is unavailable for replies.".into());
+        }
+        if text.trim().is_empty() || text.len() > 8000 || text.contains('\0') {
+            return Err("Enter a message up to 8,000 bytes.".into());
+        }
+        j.route.validate(is_ai(&text), false)?;
+        let j = self.update(id, "Queued", "Follow-up queued")?;
+        j.followup = Some(text);
         Ok(())
     }
     pub fn next(&self) -> Option<String> {

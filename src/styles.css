@@ -14,13 +14,15 @@
   --tint: color-mix(in srgb, var(--accent) 11%, var(--bg));
   --raised: light-dark(#fffefa, #2c2925);
   font:
-    14px/1.45 "Segoe UI Variable",
+    13px/1.45 "Segoe UI Variable",
     "Segoe UI",
     sans-serif;
   background: var(--bg);
   color: var(--ink);
   font-variant-numeric: tabular-nums;
   caret-color: var(--accent);
+  --bar: 44px;
+  --reading: 15px/1.5 var(--book);
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -42,8 +44,8 @@ body {
   overflow: hidden;
 }
 svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   flex: none;
   stroke-width: 1.65;
 }
@@ -53,17 +55,18 @@ button,
 .pageHead {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 button {
   cursor: pointer;
   color: var(--sub);
   font-weight: 500;
-  padding: 7px 10px;
+  padding: 5px 8px;
   border-radius: 5px;
   max-width: 100%;
   line-height: 1.35;
   text-align: left;
+  min-height: 28px;
 }
 button:hover:not(:disabled),
 .chosen {
@@ -85,8 +88,9 @@ textarea {
   background: var(--accent);
   color: var(--side);
   font-weight: 600;
-  padding: 9px 15px;
+  padding: 5px 11px;
   justify-content: center;
+  min-height: 30px;
 }
 .primary:hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent) 80%, var(--ink));
@@ -95,7 +99,7 @@ textarea {
 input,
 select,
 textarea {
-  padding: 7px 9px;
+  padding: 5px 7px;
   color: var(--ink);
   background: var(--raised);
   min-width: 0;
@@ -115,12 +119,13 @@ h3 {
   font-weight: 400;
   line-height: 1.16;
   letter-spacing: -0.026em;
+  font-size: 16px;
 }
 h1 {
-  font-size: 36px;
+  font-size: 28px;
 }
 h2 {
-  font-size: 22px;
+  font-size: 19px;
 }
 h3 {
   font-size: 19px;
@@ -168,9 +173,9 @@ em {
   gap: 16px;
 }
 header {
-  height: 58px;
+  height: var(--bar);
   flex: none;
-  padding: 0 24px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--line);
 }
 header button {
@@ -178,14 +183,14 @@ header button {
   font-size: 13px;
 }
 .brand {
-  font: 600 22px var(--book);
+  font: 600 19px var(--book);
   color: var(--ink);
   letter-spacing: -0.036em;
   padding-left: 0;
 }
 .mark {
-  width: 26px;
-  height: 25px;
+  width: 21px;
+  height: 20px;
   color: var(--accent);
 }
 .divider {
@@ -196,13 +201,13 @@ header button {
 .home {
   flex: 1;
   overflow: auto;
-  padding: 0 clamp(34px, 6vw, 96px) 60px;
+  padding: 0 clamp(30px, 5vw, 76px) 40px;
   width: 100%;
-  max-width: 1480px;
+  max-width: 1360px;
   margin: 0 auto;
 }
 .pageHead {
-  padding: clamp(30px, 6vh, 65px) 0 25px;
+  padding: clamp(20px, 3.8vh, 44px) 0 16px;
   justify-content: space-between;
   border-bottom: 1px solid var(--line);
   align-items: baseline;
@@ -216,17 +221,17 @@ header button {
   padding-bottom: 4vh;
 }
 .empty h2 {
-  font-size: 30px;
+  font-size: 25px;
 }
 .empty p {
-  font: 17px/1.55 var(--book);
+  font: var(--reading);
   max-width: 410px;
   color: var(--sub);
   margin: -4px 0 6px;
 }
 .engraving {
-  width: 192px;
-  height: 102px;
+  width: 154px;
+  height: 82px;
   stroke-width: 1.2;
   color: var(--accent);
   margin-bottom: 6px;
@@ -234,34 +239,35 @@ header button {
 .briefing {
   display: grid;
   grid-template-columns: minmax(0, 1.9fr) minmax(255px, 1fr);
-  gap: clamp(26px, 5vw, 78px);
-  padding-top: 30px;
+  gap: clamp(24px, 4vw, 62px);
+  padding-top: 20px;
 }
 .briefing aside {
   border-left: 1px solid var(--line);
-  padding-left: clamp(22px, 3vw, 52px);
+  padding-left: clamp(18px, 2.5vw, 40px);
 }
 .briefing aside section + section {
-  margin-top: 40px;
+  margin-top: 24px;
 }
 .briefing h2 {
-  margin-bottom: 12px;
+  margin-bottom: 6px;
 }
 .story,
 .queueRow {
   border-bottom: 1px solid var(--line);
   border-radius: 0;
   width: 100%;
-  padding: 19px 5px;
+  padding: 9px 4px;
   color: var(--ink);
   align-items: stretch;
+  gap: 8px;
 }
 .story {
   flex-direction: column;
-  gap: 6px;
+  gap: 3px;
 }
 .story b {
-  font: 600 19px var(--book);
+  font: 600 16px var(--book);
   letter-spacing: -0.02em;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -300,16 +306,16 @@ header button {
 .queueRow strong,
 .node strong {
   font-weight: 500;
-  margin-top: 3px;
+  margin-top: 1px;
 }
 .workspace {
   min-height: 0;
   flex: 1;
   display: grid;
-  grid-template-columns: clamp(178px, 16vw, 256px) minmax(0, 1fr) clamp(
-      250px,
-      23vw,
-      355px
+  grid-template-columns: clamp(170px, 15vw, 224px) minmax(0, 1fr) clamp(
+      236px,
+      21vw,
+      312px
     );
 }
 nav,
@@ -319,30 +325,32 @@ nav,
   display: flex;
   flex-direction: column;
   overflow: auto;
+  padding: 0 clamp(18px, 2.4vw, 44px) 16px;
 }
 nav {
   background: var(--side);
-  padding: 25px 13px 15px;
+  padding: 15px 9px 10px;
   border-right: 1px solid var(--line);
-  gap: 4px;
+  gap: 2px;
 }
 nav .quiet {
-  margin: 0 9px 14px;
+  margin: 0 8px 8px;
 }
 nav button {
-  padding: 10px;
+  padding: 5px 8px;
+  min-height: 30px;
 }
 .middle {
   padding: 0 clamp(20px, 3vw, 56px) 24px;
   overflow: hidden;
 }
 .heading {
-  min-height: 82px;
+  min-height: 54px;
   flex: none;
   border-bottom: 1px solid var(--line);
 }
 .heading h1 {
-  font-size: 29px;
+  font-size: 21px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -355,7 +363,7 @@ nav button {
   overflow: auto;
   flex: 1;
   min-height: 0;
-  padding: 18px 4px;
+  padding: 12px 3px;
 }
 .intro {
   display: flex;
@@ -371,24 +379,24 @@ nav button {
   height: 25px;
 }
 .intro h2 {
-  font-size: 27px;
+  font-size: 23px;
 }
 .intro p {
-  font: 17px/1.55 var(--book);
+  font: var(--reading);
   color: var(--sub);
 }
 article {
-  padding: 14px 0 24px;
+  padding: 8px 0 14px;
   max-width: 75ch;
 }
 article + article {
   border-top: 1px solid var(--line);
 }
 .message {
-  font: 17px/1.55 var(--book);
+  font: var(--reading);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  margin: 8px 0 20px;
+  margin: 4px 0 12px;
 }
 .byline {
   color: var(--accent);
@@ -401,37 +409,40 @@ article + article {
   font-size: 13px;
 }
 .batch {
-  padding: 18px 0;
+  padding: 12px 0;
   border-top: 3px double var(--line);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 7px;
   align-items: flex-start;
 }
 .task {
   width: 100%;
   display: grid;
-  gap: 5px;
+  gap: 4px;
 }
 .task input {
   font-weight: 600;
 }
 .task textarea {
-  min-height: 76px;
+  min-height: 50px;
 }
 .compose {
   border: 1px solid var(--line);
-  padding: 12px;
+  padding: 8px 10px;
   background: var(--raised);
   border-radius: 6px;
-  margin-top: 12px;
+  margin-top: 8px;
 }
 .compose textarea {
   resize: none;
   border: none;
-  padding: 4px;
-  min-height: 58px;
-  font: 16px/1.45 var(--book);
+  padding: 2px;
+  min-height: 38px;
+  font: 14px/1.45 var(--book);
+  display: block;
+  field-sizing: content;
+  max-height: min(18vh, 160px);
 }
 .compose:focus-within {
   border-color: var(--accent);
@@ -444,15 +455,15 @@ article + article {
 }
 .compose > small {
   display: block;
-  margin: 8px 3px 0;
+  margin: 5px 2px 0;
 }
 .threads {
   background: color-mix(in srgb, var(--bg) 64%, var(--side));
-  padding: 22px 18px;
+  padding: 12px 12px 14px;
   border-left: 1px solid var(--line);
 }
 .rootNode {
-  margin: 17px 0 0;
+  margin: 9px 0 0;
   color: var(--ink);
 }
 .rootNode .mark {
@@ -461,24 +472,24 @@ article + article {
 }
 .tree,
 .children {
-  margin-left: 17px;
-  padding-left: 12px;
+  margin-left: 14px;
+  padding-left: 9px;
   border-left: 1px solid var(--line);
 }
 .node {
   position: relative;
-  margin: 6px 0;
+  margin: 3px 0;
   display: block;
   width: 100%;
-  padding: 8px;
+  padding: 5px 7px;
   color: var(--ink);
 }
 .node:before {
   content: "";
   position: absolute;
-  left: -12px;
-  top: 22px;
-  width: 12px;
+  left: -9px;
+  top: 17px;
+  width: 9px;
   border-top: 1px solid var(--line);
 }
 .node .row {
@@ -486,7 +497,7 @@ article + article {
 }
 .node small {
   display: block;
-  margin: 4px 0 0 24px;
+  margin: 2px 0 0 21px;
 }
 .node svg {
   height: 13px;
@@ -503,24 +514,13 @@ article + article {
 .detail {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   flex: 1;
   min-height: 0;
-  padding-top: 16px;
+  padding-top: 10px;
 }
 .detail > .summary {
   flex-shrink: 0;
-}
-.console {
-  flex: 1;
-  min-height: 0;
-  background: #191816;
-  padding: 9px;
-  border-radius: 6px;
-}
-.screen,
-.screen .xterm {
-  height: 100%;
 }
 .threadBody > * {
   margin: 0 0 16px;
@@ -548,10 +548,10 @@ dialog::backdrop {
 .drawer {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
   align-items: flex-start;
   min-height: 100%;
-  padding: 28px;
+  padding: 20px;
   overflow-wrap: anywhere;
 }
 .drawer > * {
@@ -559,7 +559,7 @@ dialog::backdrop {
 }
 .drawer > .row {
   border-bottom: 1px solid var(--line);
-  padding-bottom: 18px;
+  padding-bottom: 12px;
 }
 .drawer label {
   display: grid;
@@ -572,7 +572,7 @@ dialog::backdrop {
   color: var(--warn);
 }
 .drawer h2 {
-  font-size: 28px;
+  font-size: 22px;
 }
 .drawer h3 {
   margin-top: 10px;
@@ -633,7 +633,7 @@ progress {
   .navopen nav {
     display: flex;
     position: absolute;
-    top: 58px;
+    top: var(--bar);
     bottom: 0;
     width: 200px;
     z-index: 10;
@@ -646,9 +646,191 @@ progress {
     padding: 0 20px 18px;
   }
   .threads {
-    padding: 18px 13px;
+    padding: 12px;
   }
   .home {
     padding: 0 36px;
+  }
+}
+.detail {
+  position: relative;
+}
+.transcript {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 9px 8px 1px;
+  overflow-wrap: anywhere;
+  scrollbar-gutter: stable;
+}
+.utterance {
+  padding: 8px 0;
+  max-width: 72ch;
+}
+.utterance + .utterance {
+  padding-top: 12px;
+}
+.speaker {
+  margin-bottom: 2px;
+  font-size: 13px;
+}
+.speaker b {
+  color: var(--accent);
+}
+.speaker:has(+ .own) b {
+  color: var(--ink);
+}
+.speaker button {
+  padding: 5px;
+  opacity: 0;
+  min-height: 24px;
+  min-width: 24px;
+}
+.utterance:hover .speaker button,
+.speaker button:focus-visible {
+  opacity: 1;
+}
+.speaker svg {
+  width: 14px;
+  height: 14px;
+}
+.prose {
+  font: var(--reading);
+  overflow-wrap: anywhere;
+}
+.own {
+  white-space: pre-wrap;
+}
+.prose > * + * {
+  margin-top: 0.65em;
+}
+.prose :is(h1, h2, h3, h4) {
+  font: bold 1.08em/1.4 var(--book);
+}
+.prose :is(ul, ol) {
+  padding-left: 1.3em;
+  list-style: revert;
+}
+.mono,
+code,
+.prose pre,
+.activity pre,
+.requestText pre {
+  font:
+    13px/1.55 Consolas,
+    monospace;
+}
+.prose :not(pre) > code {
+  padding: 2px 4px;
+  background: var(--side);
+  border-radius: 3px;
+}
+.activity,
+.checkout {
+  color: var(--sub);
+  font-size: 13px;
+  margin: 9px 0 0;
+}
+.activity + .activity {
+  border-top: 1px solid var(--line);
+}
+.activity small {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.activity pre {
+  max-height: 245px;
+  overflow: auto;
+  color: var(--ink);
+}
+.activity > small {
+  display: block;
+  margin: 0 0 10px 24px;
+}
+summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+}
+summary:hover {
+  color: var(--ink);
+}
+summary svg:last-child {
+  width: 14px;
+}
+details[open] > summary > svg:last-child {
+  transform: rotate(90deg);
+}
+.checkout {
+  border-top: 1px solid var(--line);
+  margin: 14px 0 0;
+}
+.checkout summary {
+  width: fit-content;
+}
+.checkout > .path,
+.checkout > pre {
+  margin-bottom: 7px;
+}
+.chatStatus {
+  color: var(--sub);
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+.inkDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.latest {
+  color: var(--accent);
+  font-size: 13px;
+}
+.reply {
+  flex: none;
+  margin-top: 0;
+}
+.reply small {
+  font-size: 12px;
+}
+.approval {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 50%;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--raised);
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+}
+.approval strong,
+.approval svg {
+  color: var(--warn);
+}
+.requestText {
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.requestText pre {
+  margin: 6px 0;
+  user-select: text;
+  unicode-bidi: plaintext;
+}
+@media (max-height: 650px) {
+  .heading {
+    min-height: 46px;
+  }
+  .compose textarea {
+    min-height: 32px;
+  }
+  .detail {
+    padding-top: 7px;
   }
 }

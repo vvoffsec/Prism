@@ -1,0 +1,627 @@
+//! A worker owns one Codex thread in one worktree. Each turn uses a fresh
+//! official stdio process, so completed chats don't occupy scheduler slots.
+use crate::{
+    core::Core,
+    err, git,
+    runner::{self, Managed},
+    state::{self, Job},
+    Result,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    path::Path,
+    process::Stdio,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, SyncSender},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use tauri::Emitter;
+#[cfg(test)]
+mod tests;
+
+const MAX_LINE: u64 = 8 * 1024 * 1024;
+const MAX_CHAT: usize = 256 * 1024;
+const MAX_TEXT: usize = 48 * 1024;
+fn clipped(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        s.into()
+    } else {
+        format!("{}\n… truncated", &s[..s.floor_char_boundary(max)])
+    }
+}
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+pub struct Entry {
+    id: String,
+    kind: String,
+    text: String,
+    detail: String,
+    status: String,
+    at: u64,
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct Request {
+    token: String,
+    kind: String,
+    action: String,
+    reason: String,
+    cwd: String,
+    #[serde(skip)]
+    rpc: Value,
+}
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+pub struct Chat {
+    pub entries: Vec<Entry>,
+    #[serde(skip_deserializing)]
+    requests: Vec<Request>,
+    cut: bool,
+}
+impl Chat {
+    pub fn load(file: &Path) -> Result<Self> {
+        if !file.try_exists().map_err(err)? {
+            return Ok(Self::default());
+        }
+        serde_json::from_slice(&fs::read(file).map_err(err)?).map_err(err)
+    }
+    fn save(&mut self, file: &Path) -> Result<()> {
+        self.requests.clear();
+        for e in &mut self.entries {
+            if e.status == "running" {
+                e.status = "incomplete".into()
+            }
+        }
+        let dir = file.parent().ok_or("No chat directory")?;
+        fs::create_dir_all(dir).map_err(err)?;
+        let tmp = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
+        serde_json::to_writer(tmp.as_file(), self).map_err(err)?;
+        state::persist(tmp, file)
+    }
+    fn bound(&mut self) {
+        let mut bytes = 0;
+        let keep = self
+            .entries
+            .iter()
+            .rev()
+            .take(160)
+            .take_while(|e| {
+                bytes += e.text.len() + e.detail.len() + e.id.len();
+                bytes <= MAX_CHAT
+            })
+            .count();
+        if self.entries.len() > keep {
+            self.cut = true;
+            self.entries.drain(..self.entries.len() - keep);
+        }
+    }
+    fn put(&mut self, id: &str, kind: &str, text: &str, detail: &str, status: &str) {
+        let entry = Entry {
+            id: id.into(),
+            kind: kind.into(),
+            text: clipped(text, MAX_TEXT),
+            detail: clipped(detail, MAX_TEXT),
+            status: status.into(),
+            at: state::now(),
+        };
+        if let Some(prev) = self.entries.iter_mut().rev().find(|e| e.id == id) {
+            *prev = entry
+        } else {
+            self.entries.push(entry)
+        }
+        self.bound()
+    }
+    fn delta(&mut self, id: &str, delta: &str) {
+        if let Some(e) = self.entries.iter_mut().rev().find(|e| e.id == id) {
+            if e.status != "running" {
+                return;
+            }
+            let target = if e.kind == "assistant" {
+                &mut e.text
+            } else {
+                &mut e.detail
+            };
+            if target.len() < MAX_TEXT {
+                target.push_str(&clipped(delta, MAX_TEXT - target.len()))
+            }
+            self.bound()
+        } else {
+            self.put(id, "assistant", delta, "", "running")
+        }
+    }
+    fn item(&mut self, id: &str, item: &Value, done: bool) {
+        let state = if done {
+            item["status"].as_str().unwrap_or("completed")
+        } else {
+            "running"
+        };
+        let text = |key: &str| item[key].as_str().unwrap_or("");
+        match text("type") {
+            "agentMessage" | "plan" => self.put(id, "assistant", text("text"), "", state),
+            "commandExecution" => self.put(
+                id,
+                "command",
+                text("command"),
+                text("aggregatedOutput"),
+                state,
+            ),
+            "fileChange" => {
+                let mut paths = vec![];
+                let mut body = String::new();
+                for change in item["changes"].as_array().into_iter().flatten() {
+                    let name = change["path"].as_str().unwrap_or("File");
+                    paths.push(name);
+                    body.push_str(&format!(
+                        "{} {}\n{}\n",
+                        change["kind"]["type"].as_str().unwrap_or("edit"),
+                        name,
+                        change["diff"].as_str().unwrap_or("")
+                    ));
+                }
+                self.put(id, "edit", &paths.join(", "), &body, state)
+            }
+            "mcpToolCall" | "dynamicToolCall" => {
+                self.put(id, "tool", text("tool"), text("server"), state)
+            }
+            "webSearch" => self.put(id, "tool", "Web search", text("query"), state),
+            _ => {}
+        }
+    }
+    fn ask(&mut self, rpc: Value, method: &str, p: &Value, item: &str) -> Result<()> {
+        if self.requests.len() >= 8 {
+            return Err("Too many pending approvals.".into());
+        }
+        let kind = if method == "item/commandExecution/requestApproval" {
+            "command"
+        } else {
+            "edit"
+        };
+        let mut action = if kind == "command" {
+            p["command"].as_str().unwrap_or("").to_string()
+        } else {
+            self.entries
+                .iter()
+                .find(|e| e.id == item && e.kind == "edit")
+                .map(|e| e.detail.clone())
+                .unwrap_or_default()
+        };
+        if action.trim().is_empty() || action.len() > MAX_TEXT {
+            return Err(
+                "Codex did not supply a complete action to approve. No permission granted.".into(),
+            );
+        }
+        for key in [
+            "grantRoot",
+            "networkApprovalContext",
+            "additionalPermissions",
+        ] {
+            if !p[key].is_null() {
+                action.push_str(&format!("\n{key}: {}", p[key]))
+            }
+        }
+        if action.len() > MAX_TEXT {
+            return Err("Approval exceeded the display limit.".into());
+        }
+        self.requests.push(Request {
+            rpc,
+            token: state::id(),
+            kind: kind.into(),
+            action,
+            reason: clipped(p["reason"].as_str().unwrap_or(""), 3000),
+            cwd: p["cwd"].as_str().unwrap_or("").into(),
+        });
+        Ok(())
+    }
+    fn answer(&mut self, token: &str, allow: bool) -> Option<Value> {
+        let i = self.requests.iter().position(|r| r.token == token)?;
+        let r = self.requests.remove(i);
+        let label = if allow { "Allowed once" } else { "Declined" };
+        self.put(token, "decision", label, &r.action, "completed");
+        Some(json!({"id":r.rpc,"result":{"decision":if allow{"accept"}else{"decline"}}}))
+    }
+}
+type Log = Arc<Mutex<Chat>>;
+#[derive(Clone)]
+pub struct Control {
+    pub stop: Arc<AtomicBool>,
+    pub chat: Log,
+    tx: SyncSender<(String, bool)>,
+}
+impl Control {
+    pub fn decide(&self, token: String, allow: bool) -> Result<()> {
+        let chat = self.chat.lock().map_err(err)?;
+        if !chat.requests.iter().any(|r| r.token == token) {
+            return Err("This approval is no longer pending.".into());
+        }
+        self.tx.try_send((token, allow)).map_err(err)
+    }
+}
+pub struct Pipes {
+    pub stop: Arc<AtomicBool>,
+    chat: Log,
+    rx: mpsc::Receiver<(String, bool)>,
+}
+pub fn controls() -> (Control, Pipes) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let chat = Log::default();
+    let (tx, rx) = mpsc::sync_channel(8);
+    (
+        Control {
+            stop: stop.clone(),
+            chat: chat.clone(),
+            tx,
+        },
+        Pipes { stop, chat, rx },
+    )
+}
+fn send(out: &mut impl Write, msg: Value) -> Result<()> {
+    writeln!(out, "{msg}").map_err(err)?;
+    out.flush().map_err(err)
+}
+fn read_packets(input: impl Read, tx: SyncSender<Result<Value>>) {
+    let mut reader = BufReader::new(input);
+    loop {
+        let mut buf = vec![];
+        match reader.by_ref().take(MAX_LINE).read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            _ if buf.last() != Some(&b'\n') => {
+                let _ = tx.send(Err("Codex response too large or interrupted.".into()));
+                break;
+            }
+            _ => {
+                if tx.send(serde_json::from_slice(&buf).map_err(err)).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn thread_request(job: &Job, dir: &Path) -> Value {
+    let provider = if job.route.local {
+        "prism_local"
+    } else {
+        "openai"
+    };
+    let mut params = json!({"cwd":dir,"model":job.route.model,"modelProvider":provider,
+        "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":"workspace-write"});
+    let method = if let Some(id) = &job.session {
+        params["threadId"] = json!(id);
+        params["excludeTurns"] = json!(true);
+        "thread/resume"
+    } else {
+        "thread/start"
+    };
+    json!({"method":method,"id":2,"params":params})
+}
+fn validate(job: &Job, dir: &Path, response: &Value) -> Result<String> {
+    let id = response["thread"]["id"]
+        .as_str()
+        .ok_or("Missing Codex thread ID.")?;
+    let cwd = response["cwd"].as_str().ok_or("Missing Codex checkout.")?;
+    if uuid::Uuid::parse_str(id).is_err()
+        || job.session.as_deref().is_some_and(|old| old != id)
+        || response["model"] != job.route.model
+        || response["modelProvider"]
+            != if job.route.local {
+                "prism_local"
+            } else {
+                "openai"
+            }
+        || response["sandbox"]["type"] != "workspaceWrite"
+        || response["approvalPolicy"] != "on-request"
+        || dunce::canonicalize(cwd).map_err(err)? != dunce::canonicalize(dir).map_err(err)?
+    {
+        return Err(
+            "Codex returned an unexpected thread, route, sandbox or checkout. No message sent."
+                .into(),
+        );
+    }
+    Ok(id.into())
+}
+fn exchange(core: &Core, job: &Job, dir: &Path, pipes: &Pipes) -> Result<()> {
+    let mut cmd = git::hidden(git::binary("codex")?);
+    cmd.args(["app-server", "--stdio", "-c", "thread_unload_delay_secs=0"])
+        .current_dir(dir);
+    let _engine = if job.route.local {
+        Some(runner::engine(job, &mut cmd, &pipes.stop)?)
+    } else {
+        // app-server takes configuration overrides, not the interactive -m flag.
+        let args = runner::model_args(&job.route.model, cfg!(feature = "live-fixtures"))?;
+        cmd.args(&args[2..]);
+        None
+    };
+    let mut app = Managed(
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(err)?,
+    );
+    let mut out = app.0.stdin.take().ok_or("Missing Codex input.")?;
+    let input = app.0.stdout.take().ok_or("Missing Codex output.")?;
+    let (tx, rx) = mpsc::sync_channel(4);
+    thread::spawn(move || read_packets(input, tx));
+    send(
+        &mut out,
+        json!({"method":"initialize","id":1,"params":{"clientInfo":{"name":"prism_desktop","title":"Prism","version":env!("CARGO_PKG_VERSION")}}}),
+    )?;
+    let (mut session, mut turn) = (String::new(), String::new());
+    let started = Instant::now();
+    let mut dirty = false;
+    let mut last = Instant::now();
+    let notify = || {
+        let _ = core.app.emit("chat", &job.id);
+    };
+    let update_status = || -> Result<()> {
+        let pending = !pipes.chat.lock().map_err(err)?.requests.is_empty();
+        core.change(|db| {
+            if pending {
+                db.update(&job.id, "Approval", "Waiting for your decision")?;
+            } else {
+                db.update(&job.id, "Running", "Working")?;
+            }
+            Ok(())
+        })?;
+        notify();
+        Ok(())
+    };
+    let outcome = (|| -> Result<()> {
+        loop {
+            if pipes.stop.load(Ordering::Relaxed) {
+                if !turn.is_empty() {
+                    let _ = send(
+                        &mut out,
+                        json!({"method":"turn/interrupt","id":4,"params":{"threadId":session,"turnId":turn}}),
+                    );
+                    let until = Instant::now() + Duration::from_secs(2);
+                    while Instant::now() < until {
+                        if let Ok(Ok(m)) = rx.recv_timeout(Duration::from_millis(80)) {
+                            if m["method"] == "turn/completed" && m["params"]["turn"]["id"] == turn
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                return Err("Turn stopped. Review files before continuing.".into());
+            }
+            if turn.is_empty() && started.elapsed() > Duration::from_secs(90) {
+                return Err("Codex did not start the turn in time.".into());
+            }
+            while let Ok((token, allow)) = pipes.rx.try_recv() {
+                let decision = pipes.chat.lock().map_err(err)?.answer(&token, allow);
+                if let Some(msg) = decision {
+                    send(&mut out, msg)?;
+                    update_status()?;
+                }
+            }
+            if dirty && last.elapsed() >= Duration::from_millis(75) {
+                notify();
+                last = Instant::now();
+                dirty = false;
+            }
+            let msg = match rx.recv_timeout(Duration::from_millis(80)) {
+                Ok(m) => m?,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => {
+                    return Err(
+                        "Codex disconnected. Check the installed CLI and its sign-in.".into(),
+                    )
+                }
+            };
+            let p = &msg["params"];
+            let Some(method) = msg["method"].as_str() else {
+                if !msg["error"].is_null() {
+                    if msg["error"]["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("already has an active writer"))
+                    {
+                        return Err("Codex is still closing this chat or it's open elsewhere. Close the other session and retry.".into());
+                    }
+                    return Err(clipped(
+                        msg["error"]["message"]
+                            .as_str()
+                            .unwrap_or("Codex rejected this turn."),
+                        1000,
+                    ));
+                }
+                let result = &msg["result"];
+                match msg["id"].as_u64() {
+                    Some(1) => {
+                        send(&mut out, json!({"method":"initialized"}))?;
+                        send(&mut out, thread_request(job, dir))?;
+                    }
+                    Some(2) if session.is_empty() => {
+                        session = validate(job, dir, result)?;
+                        core.change(|d| {
+                            let j = d.update(&job.id, "Running", "Working")?;
+                            j.session = Some(session.clone());
+                            Ok(())
+                        })?;
+                        let text = job.followup.as_ref().unwrap_or(&job.prompt);
+                        let mut params = json!({"threadId":session,"input":[{"type":"text","text":text,"text_elements":[]}]});
+                        if cfg!(feature = "live-fixtures") && !job.route.local {
+                            params["effort"] = json!("low")
+                        }
+                        if pipes.stop.load(Ordering::Relaxed) {
+                            return Err("Stopped before sending.".into());
+                        }
+                        send(
+                            &mut out,
+                            json!({"method":"turn/start","id":3,"params":params}),
+                        )?;
+                    }
+                    Some(3) => {
+                        if let Some(text) = &job.followup {
+                            let mut chat = pipes.chat.lock().map_err(err)?;
+                            chat.put(&state::id(), "user", text, "", "completed");
+                            chat.save(&core.chat_path(&job.id)?)?;
+                            drop(chat);
+                            core.change(|db| {
+                                db.update(&job.id, "Running", "Working")?.followup = None;
+                                Ok(())
+                            })?;
+                            notify();
+                        }
+                        turn = result["turn"]["id"]
+                            .as_str()
+                            .ok_or("Missing Codex turn ID.")?
+                            .into();
+                    }
+                    _ => {}
+                }
+                continue;
+            };
+            if p["threadId"] != session || session.is_empty() {
+                if !msg["id"].is_null() {
+                    send(
+                        &mut out,
+                        json!({"id":msg["id"],"error":{"code":-32601,"message":"Unavailable request"}}),
+                    )?;
+                }
+                continue;
+            }
+            if method == "turn/started" && turn.is_empty() {
+                turn = p["turn"]["id"].as_str().unwrap_or("").into();
+                continue;
+            }
+            if turn.is_empty() || p["turnId"].as_str().is_some_and(|id| id != turn) {
+                if !msg["id"].is_null() {
+                    return Err("Approval does not match the live turn.".into());
+                }
+                continue;
+            }
+            let item_id = p["itemId"]
+                .as_str()
+                .or_else(|| p["item"]["id"].as_str())
+                .unwrap_or("");
+            let key = format!("{turn}/{item_id}");
+            if !msg["id"].is_null() {
+                match method {
+                    "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+                        if p["turnId"] == turn =>
+                    {
+                        pipes
+                            .chat
+                            .lock()
+                            .map_err(err)?
+                            .ask(msg["id"].clone(), method, p, &key)?;
+                        update_status()?;
+                    }
+                    "item/permissions/requestApproval" => {
+                        send(
+                            &mut out,
+                            json!({"id":msg["id"],"result":{"permissions":{},"scope":"turn"}}),
+                        )?;
+                        pipes.chat.lock().map_err(err)?.put(
+                            &state::id(),
+                            "decision",
+                            "Additional permissions declined",
+                            "Only command and file approvals are supported.",
+                            "declined",
+                        );
+                        dirty = true;
+                    }
+                    _ => {
+                        send(
+                            &mut out,
+                            json!({"id":msg["id"],"error":{"code":-32601,"message":"Unsupported request in Prism"}}),
+                        )?;
+                        return Err(format!(
+                            "Unsupported Codex request: {}. No permission granted.",
+                            clipped(method, 120)
+                        ));
+                    }
+                }
+                continue;
+            }
+            let mut log = pipes.chat.lock().map_err(err)?;
+            match method {
+                "item/started" | "item/completed" => {
+                    log.item(&key, &p["item"], method == "item/completed")
+                }
+                "item/agentMessage/delta"
+                | "item/commandExecution/outputDelta"
+                | "item/fileChange/outputDelta" => {
+                    if method == "item/agentMessage/delta"
+                        || log.entries.iter().any(|e| e.id == key)
+                    {
+                        log.delta(&key, p["delta"].as_str().unwrap_or(""))
+                    }
+                }
+                "serverRequest/resolved" => {
+                    log.requests.retain(|r| r.rpc != p["requestId"]);
+                    drop(log);
+                    update_status()?;
+                    continue;
+                }
+                "turn/completed" if p["turn"]["id"] == turn => {
+                    if p["turn"]["status"] != "completed" {
+                        return Err(clipped(
+                            p["turn"]["error"]["message"]
+                                .as_str()
+                                .unwrap_or("Turn interrupted."),
+                            1000,
+                        ));
+                    }
+                    return Ok(());
+                }
+                _ => continue,
+            }
+            dirty = true;
+        }
+    })();
+    // Release the thread's writer before the next turn can resume it.
+    if !session.is_empty()
+        && send(
+            &mut out,
+            json!({"method":"thread/unsubscribe","id":5,"params":{"threadId":session}}),
+        )
+        .is_ok()
+    {
+        let until = Instant::now() + Duration::from_secs(2);
+        while let Ok(Ok(msg)) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            if (msg["method"] == "thread/closed" && msg["params"]["threadId"] == session)
+                || (msg["id"] == 5 && msg["result"]["status"] != "unsubscribed")
+                || Instant::now() >= until
+            {
+                break;
+            }
+        }
+    }
+    drop(out);
+    drop(rx);
+    for _ in 0..40 {
+        if !matches!(app.0.try_wait(), Ok(None)) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    outcome
+}
+
+pub fn worker(core: &Core, job: &Job, dir: &Path, pipes: Pipes) -> Result<()> {
+    let file = core.chat_path(&job.id)?;
+    let mut chat = pipes.chat.lock().map_err(err)?;
+    *chat = Chat::load(&file)?;
+    if job.followup.is_none() {
+        chat.put(&state::id(), "user", &job.prompt, "", "completed");
+        chat.save(&file)?;
+    }
+    drop(chat);
+    let _ = core.app.emit("chat", &job.id);
+    let outcome = exchange(core, job, dir, &pipes);
+    let mut log = pipes.chat.lock().map_err(err)?;
+    if let Err(ref message) = outcome {
+        log.put(&state::id(), "notice", message, "", "failed")
+    }
+    log.save(&file)?;
+    drop(log);
+    let _ = core.app.emit("chat", &job.id);
+    outcome
+}

@@ -85,7 +85,39 @@ if (mode === "start") {
       version: 1,
       revision: 0,
       theme: "dark",
-      jobs: [],
+      jobs: process.argv.includes("--seed")
+        ? [
+            {
+              id: nonce(),
+              project: projects[0].id,
+              parent: "",
+              title: "Coordinator",
+              prompt: "Test one isolated worker.",
+              route: { model: testModel, local: false },
+              base: projects[0].head,
+              after: [],
+              planner: true,
+              state: "Proposed",
+              detail: "Fixture plan",
+              changes: "",
+              at: Math.floor(Date.now() / 1000),
+              event: 1,
+              plan: {
+                reply: "Run an isolated check.",
+                tasks: [
+                  {
+                    title: "Check ocean",
+                    prompt: "Verify the test file.",
+                    after: [],
+                  },
+                ],
+              },
+              approved: false,
+              archived: false,
+              removed: false,
+            },
+          ]
+        : [],
       releases: [],
       later: {},
     }),
@@ -109,7 +141,6 @@ if (mode === "start" || mode === "restart") {
     detached: true,
     env: {
       ...process.env,
-      TERM: "xterm-256color",
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
         "--remote-debugging-port=" +
         port +
@@ -142,17 +173,17 @@ try {
   const all = () => button("All projects").click();
   const repo = () => page.locator(".story").first().click();
   const active = () =>
-    db().jobs.filter((j) => j.state === "Running" && !j.planner);
+    db().jobs.filter(
+      (j) => ["Running", "Approval"].includes(j.state) && !j.planner,
+    );
   const select = async (title) => {
     await page.locator(".node").filter({ hasText: title }).last().click();
-    await page.locator(".console").waitFor();
+    await page.locator(".transcript").waitFor();
     await wait(450);
   };
   const input = async (text) => {
-    await page.locator(".console textarea").focus();
-    await page.keyboard.type(text, { delay: 18 });
-    await wait(250);
-    await page.keyboard.press("Enter");
+    await page.getByLabel("Message worker").fill(text);
+    await button("Send").click();
   };
   if (mode === "start" || mode === "restart") {
     await page.locator(".story").first().waitFor();
@@ -238,23 +269,18 @@ try {
       for (const j of active()) {
         await select(j.title);
       }
-    log("switched terminals");
+    log("switched conversations");
   } else if (mode === "look") {
-    for (const j of active()) {
+    for (const j of db().jobs.filter((j) => !j.planner && !j.archived)) {
       await select(j.title);
-      const text = await page.locator(".xterm-rows").innerText();
+      const text = await page.locator(".transcript").innerText();
       log(j.title, text.replace(/\s+/g, " ").slice(-620));
     }
   } else if (mode === "steer") {
     await select("Check ocean");
     await input(
-      "Add a file named steering.txt with the contents received and nothing else. Do not commit.",
+      'Write the single word "received" to steering.txt in this checkout. Exactly eight lowercase letters, no quotes. Do not commit or change other files.',
     );
-  } else if (mode === "exit") {
-    for (const j of active()) {
-      await select(j.title);
-      await input("/exit");
-    }
   } else if (mode === "stop") {
     for (const j of active()) {
       await select(j.title);

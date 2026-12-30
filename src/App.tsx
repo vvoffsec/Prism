@@ -30,7 +30,7 @@ import {
   CornerDownRight,
   Copy,
   FolderGit2,
-  TerminalSquare,
+  MessageSquare,
   Square,
   PanelLeft,
 } from "lucide-react";
@@ -49,11 +49,7 @@ import {
   type Snapshot,
 } from "./ipc";
 import "./styles.css";
-let terminals: Promise<typeof import("./Terminal")> | undefined;
-const loadTerminals = () => (terminals ??= import("./Terminal"));
-const Console = lazy(async () => ({
-  default: (await loadTerminals()).Console,
-}));
+const WorkerChat = lazy(() => import("./WorkerChat"));
 type Panel = "Usage" | "Updates" | "Project settings" | "Local model";
 type Ctx = {
   db: DB;
@@ -134,20 +130,11 @@ function App() {
     }
   };
   useEffect(() => {
-    connect(
-      refresh,
-      (frame) => {
-        void loadTerminals()
-          .then((t) => t.write(frame))
-          .catch((e) => fail(String(e)));
-      },
-      fail,
-    ).catch((e) => fail(String(e)));
+    connect(refresh, fail).catch((e) => fail(String(e)));
   }, []);
   useEffect(() => {
     if (data) {
       document.documentElement.dataset.theme = data.db.theme;
-      void terminals?.then((t) => t.prune(data.db.jobs));
     }
   }, [data, target]);
   async function run(a: Action) {
@@ -234,8 +221,8 @@ function App() {
             p={p}
             selected={target.id}
             worktrees={data.worktrees}
-            draft={drafts[p.id] || ""}
-            edit={(s) => setDrafts((d) => ({ ...d, [p.id]: s }))}
+            draft={drafts[target.id || p.id] || ""}
+            edit={(s) => setDrafts((d) => ({ ...d, [target.id || p.id]: s }))}
           />
         ) : (
           <Home />
@@ -496,7 +483,13 @@ function Workspace({
           </button>
         </div>
         {job ? (
-          <Thread key={job.id} j={job} wt={worktrees + "\\" + job.id} />
+          <Thread
+            key={job.id}
+            draft={draft}
+            edit={edit}
+            j={job}
+            wt={worktrees + "\\" + job.id}
+          />
         ) : (
           <>
             <div className="history">
@@ -721,13 +714,22 @@ function Batch({ j }: { j: Job }) {
     </section>
   );
 }
-function Thread({ j, wt }: { j: Job; wt: string }) {
-  const { run, open, db } = useApp();
-  const [confirm, set] = useState(false);
+function Thread({
+  j,
+  wt,
+  draft,
+  edit,
+}: {
+  j: Job;
+  wt: string;
+  draft: string;
+  edit: (s: string) => void;
+}) {
+  const { run, open, db, busy } = useApp();
   return (
     <section className="detail">
       <div className="row wrap">
-        <TerminalSquare />
+        <MessageSquare />
         <strong>{j.state}</strong>
         <span>
           {j.route.local ? "Local" : "Hosted"} · {j.route.model}
@@ -743,8 +745,8 @@ function Thread({ j, wt }: { j: Job; wt: string }) {
           </button>
         )}
       </div>
-      <p className="summary">{j.prompt}</p>
-      <p className="quiet">{j.detail}</p>
+      {j.planner && <p className="summary">{j.prompt}</p>}
+      {j.planner && <p className="quiet">{j.detail}</p>}
       {j.after.length > 0 && (
         <small>
           Requires{" "}
@@ -753,11 +755,7 @@ function Thread({ j, wt }: { j: Job; wt: string }) {
             .join(", ")}
         </small>
       )}
-      {!j.planner && j.state === "Running" ? (
-        <Suspense fallback={<p className="quiet">Opening terminal…</p>}>
-          <Console id={j.id} />
-        </Suspense>
-      ) : (
+      {j.planner ? (
         <div className="threadBody">
           {j.plan && <p className="message">{j.plan.reply}</p>}
           {j.state === "Proposed" && <Batch j={j} />}
@@ -769,68 +767,93 @@ function Thread({ j, wt }: { j: Job; wt: string }) {
               Retry preflight
             </button>
           )}
-          {j.changes && <pre>{j.changes}</pre>}
-          {j.removed ? (
-            <p>Checkout removed. Branch retained.</p>
-          ) : (
-            !["Held", "Checking", "Queued"].includes(j.state) && (
-              <>
-                <div className="path">
-                  prism/{j.id}
-                  <br />
-                  {wt}
-                </div>
-                <div className="row wrap">
-                  <button onClick={() => navigator.clipboard.writeText(wt)}>
-                    <Copy />
-                    Copy path
-                  </button>
-                  {!live(j) && (
-                    <button onClick={() => run({ kind: "inspect", id: j.id })}>
-                      <RefreshCw />
-                      Check files
-                    </button>
-                  )}
-                  {j.state === "Review" && (
-                    <button onClick={() => run({ kind: "accept", id: j.id })}>
-                      <Check />
-                      Accept commit
-                    </button>
-                  )}
-                </div>
-              </>
-            )
-          )}
-          {!live(j) && (
+          <Checkout j={j} wt={wt} />
+        </div>
+      ) : (
+        <Suspense fallback={<p className="quiet">Opening conversation…</p>}>
+          <WorkerChat
+            j={j}
+            wt={wt}
+            run={run}
+            busy={busy}
+            draft={draft}
+            edit={edit}
+          >
+            <Checkout j={j} wt={wt} />
+          </WorkerChat>
+        </Suspense>
+      )}
+    </section>
+  );
+}
+function Checkout({ j, wt }: { j: Job; wt: string }) {
+  const { run, open } = useApp();
+  const [confirm, set] = useState(false);
+  return (
+    <details className="checkout">
+      <summary>
+        <GitBranch /> Worktree {j.changes && "and changes"} <ChevronRight />
+      </summary>
+      {j.changes && <pre>{j.changes}</pre>}
+      {j.removed ? (
+        <p>Checkout removed. Branch retained.</p>
+      ) : (
+        !["Held", "Checking", "Queued"].includes(j.state) && (
+          <>
+            <div className="path">
+              prism/{j.id}
+              <br />
+              {wt}
+            </div>
             <div className="row wrap">
-              <button
-                className="outline"
-                onClick={async () => {
-                  if ((await run({ kind: "archive", id: j.id })) !== undefined)
-                    open(j.project);
-                }}
-              >
-                <Archive />
-                {j.archived ? "Restore" : "Archive"}
+              <button onClick={() => navigator.clipboard.writeText(wt)}>
+                <Copy />
+                Copy path
               </button>
-              {j.archived && !j.removed && (
-                <button
-                  className="warn"
-                  onClick={() => {
-                    if (confirm) void run({ kind: "remove", id: j.id });
-                    else set(true);
-                  }}
-                >
-                  {confirm
-                    ? "Confirm removal · keep branch"
-                    : "Remove clean worktree"}
+              {!live(j) && (
+                <button onClick={() => run({ kind: "inspect", id: j.id })}>
+                  <RefreshCw />
+                  Check files
+                </button>
+              )}
+              {j.state === "Review" && (
+                <button onClick={() => run({ kind: "accept", id: j.id })}>
+                  <Check />
+                  Accept commit
                 </button>
               )}
             </div>
+          </>
+        )
+      )}
+      {!live(j) && (
+        <div className="row wrap">
+          <button
+            className="outline"
+            onClick={async () => {
+              if ((await run({ kind: "archive", id: j.id })) !== undefined)
+                open(j.project);
+            }}
+          >
+            <Archive />
+            {j.archived ? "Restore" : "Archive"}
+          </button>
+          {j.archived && !j.removed && (
+            <button
+              className="warn"
+              onClick={() => {
+                if (confirm) void run({ kind: "remove", id: j.id });
+                else set(true);
+              }}
+            >
+              {confirm
+                ? "Confirm removal · keep branch"
+                : "Remove clean worktree"}
+            </button>
           )}
         </div>
       )}
-    </section>
+    </details>
   );
 }
 function Drawer({

@@ -1,6 +1,6 @@
 use crate::{
-    checks, err, git,
-    runner::{self, Control, Frame},
+    chat::{self, Control},
+    checks, err, git, runner,
     state::*,
     Result,
 };
@@ -10,14 +10,14 @@ use std::{
     sync::{atomic::Ordering, Arc, Mutex},
     thread,
 };
-use tauri::{ipc::Channel, AppHandle, Emitter};
+use tauri::{AppHandle, Emitter};
 
 pub struct Core {
     pub db: Mutex<Db>,
     pub dir: PathBuf,
     pub app: AppHandle,
     pub active: Mutex<HashMap<String, Control>>,
-    pub stream: Mutex<Option<Channel<Frame>>>,
+
     pub git: Mutex<()>,
     pub queue: Mutex<()>,
     pub checking: Mutex<()>,
@@ -40,6 +40,10 @@ impl Core {
             return Err("Bad thread ID.".into());
         }
         Ok(self.dir.join("wt").join(id))
+    }
+    pub fn chat_path(&self, id: &str) -> Result<PathBuf> {
+        self.wt(id)?;
+        Ok(self.dir.join("chats").join(format!("{id}.json")))
     }
     pub fn stop(&self, id: &str) -> Result<()> {
         self.active
@@ -77,7 +81,7 @@ impl Core {
             let Some(id) = self.db.lock().map_err(err)?.next() else {
                 return Ok(());
             };
-            let (c, pipes) = runner::controls();
+            let (c, pipes) = chat::controls();
             self.active
                 .lock()
                 .map_err(err)?
@@ -120,7 +124,7 @@ impl Core {
             });
         }
     }
-    fn run(&self, mut job: Job, pipes: runner::Pipes) -> Result<()> {
+    fn run(&self, mut job: Job, pipes: chat::Pipes) -> Result<()> {
         let id = &job.id;
         let wt = self.wt(id)?;
         let (p, context) = {
@@ -149,7 +153,10 @@ impl Core {
             prior.reverse();
             (p, prior.join("\n"))
         };
-        job.route.validate(is_ai(&job.prompt), job.planner)?;
+        job.route.validate(
+            is_ai(job.followup.as_ref().unwrap_or(&job.prompt)),
+            job.planner,
+        )?;
         let codex = git::binary("codex")?;
         if codex.starts_with(&p.root) {
             return Err("Install Codex outside the project.".into());
@@ -165,36 +172,37 @@ impl Core {
             if git::identity(&p.root)?.1 != p.common {
                 return Err("Project identity changed. Verify the checkout.".into());
             }
-            if !job.after.is_empty() {
-                let db = self.db.lock().map_err(err)?;
-                let mut bases = Vec::new();
-                for dep in &job.after {
-                    let prev = db.job(dep)?;
-                    if prev.state != "Accepted" || prev.project != p.id {
-                        return Err("Review the prerequisite first.".into());
+            if job.session.is_some() && !job.planner {
+                git::verify(&p.root, &wt, &job.branch())?;
+            } else {
+                if !job.after.is_empty() {
+                    let db = self.db.lock().map_err(err)?;
+                    let mut bases = Vec::new();
+                    for dep in &job.after {
+                        let prev = db.job(dep)?;
+                        if prev.state != "Accepted" || prev.project != p.id {
+                            return Err("Review the prerequisite first.".into());
+                        }
+                        let base = prev
+                            .accepted_revision
+                            .as_deref()
+                            .ok_or("Missing approved revision.")?;
+                        if !bases.contains(&base) {
+                            bases.push(base)
+                        }
                     }
-                    let base = prev
-                        .accepted_revision
-                        .as_deref()
-                        .ok_or("Missing approved revision.")?;
-                    if !bases.contains(&base) {
-                        bases.push(base)
+                    if bases.len() != 1 {
+                        return Err("Dependencies need an integrated revision. Prepare one before replanning.".into());
                     }
+                    job.base = bases[0].to_string();
                 }
-                if bases.len() != 1 {
-                    return Err(
-                        "Dependencies need an integrated revision. Prepare one before replanning."
-                            .into(),
-                    );
-                }
-                job.base = bases[0].to_string();
+                self.change(|db| {
+                    db.update(id, "Starting", "Creating isolated checkout")?
+                        .base = job.base.clone();
+                    Ok(())
+                })?;
+                git::add(&p.root, &wt, &job.branch(), &job.base)?;
             }
-            self.change(|db| {
-                db.update(id, "Starting", "Creating isolated checkout")?
-                    .base = job.base.clone();
-                Ok(())
-            })?;
-            git::add(&p.root, &wt, &job.branch(), &job.base)?;
         }
         if pipes.stop.load(Ordering::Relaxed) {
             return Err("Stopped before launch.".into());
@@ -206,7 +214,7 @@ impl Core {
                 if job.planner {
                     "Reading the project"
                 } else {
-                    "Interactive Codex session"
+                    "Working"
                 },
             )?;
             Ok(())
@@ -228,13 +236,7 @@ impl Core {
                 Ok(())
             })
         } else {
-            let channel = self
-                .stream
-                .lock()
-                .map_err(err)?
-                .clone()
-                .ok_or("Reconnect the terminal.")?;
-            let outcome = runner::worker(&job, &wt, pipes, channel);
+            let outcome = chat::worker(self, &job, &wt, pipes);
             git::verify(&p.root, &wt, &job.branch())?;
             let changes = git::status(&wt, &job.base)?;
             self.change(|db| {
@@ -244,17 +246,9 @@ impl Core {
                         .find(|j| j.id == *id)
                         .ok_or("Missing worker.")?
                 } else if changes.is_empty() {
-                    db.update(
-                        id,
-                        "No changes",
-                        "Session exited. Git found no changes. Task completion is unverified.",
-                    )?
+                    db.update(id, "No changes", "Turn complete. No file changes.")?
                 } else {
-                    db.update(
-                        id,
-                        "Review",
-                        "Session exited. Inspect the changes and verify the task before accepting.",
-                    )?
+                    db.update(id, "Review", "Review changes before accepting this work.")?
                 };
                 j.changes = changes;
                 Ok(())
