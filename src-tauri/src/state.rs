@@ -6,6 +6,21 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+pub(crate) fn profile_lock(dir: &std::path::Path) -> Result<std::fs::File> {
+    let f = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .read(true)
+        .open(dir.join("desktop.lock"))
+        .map_err(err)?;
+    f.try_lock().map_err(|_| {
+        "This Prism profile is already open. Close the other window before reopening it."
+            .to_string()
+    })?;
+    Ok(f)
+}
+
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -50,6 +65,10 @@ pub fn persist(mut tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Project {
+    #[serde(default)]
+    pub require_review: bool,
+    #[serde(default)]
+    pub suite: crate::completion::Suite,
     #[serde(default)]
     pub direct: bool,
     pub id: String,
@@ -173,6 +192,8 @@ impl Plan {
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<crate::completion::Evidence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub observations: Vec<crate::artifacts::Report>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -224,7 +245,7 @@ impl Job {
     pub fn live(&self) -> bool {
         matches!(
             self.state.as_str(),
-            "Starting" | "Running" | "Checking" | "Approval"
+            "Starting" | "Running" | "Checking" | "Approval" | "Testing"
         )
     }
     pub fn branch(&self) -> String {
@@ -338,6 +359,14 @@ impl Db {
             return Err("Unsupported state version. Data left intact.".into());
         }
         for j in &mut db.jobs {
+            if j.state == "Testing" {
+                db.revision += 1;
+                j.event = db.revision;
+                j.state = "Review".into();
+                j.detail = "Test run interrupted. Check the worktree and rerun tests.".into();
+                j.evidence = None;
+                continue;
+            }
             // Queued and checking jobs never reached git worktree add. Require an explicit retry.
             if matches!(j.state.as_str(), "Queued" | "Checking")
                 && !dir.join("wt").join(&j.id).exists()
@@ -413,6 +442,7 @@ impl Db {
         let restricted = self.project(&j.project)?.routing.current.ai_project;
         j.route.validate(is_ai(&text) || restricted, false)?;
         let j = self.update(id, "Queued", "Follow-up queued")?;
+        j.evidence = None;
         j.followup = Some(text);
         Ok(())
     }

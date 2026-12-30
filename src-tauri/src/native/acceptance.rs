@@ -173,6 +173,7 @@ impl Window {
             "review-start" => "preview",
             "patch:0" => "markdown",
             "update-now:codex:1.1.0" => "updates-queued",
+            "accept" => "verified",
             "later:codex" => "updates-defer",
             "enqueue:codex:1.1.0" => "updates-manual",
             "expand:observations" if self.desk.expanded.contains("observations") => "observation",
@@ -194,7 +195,7 @@ impl Window {
             assert_eq!(self.packet(), "@seen")
         }
         assert_eq!(msg.split('\0').nth(1), Some(key));
-        handle(&mut self.desk, &f, &self.core, &msg).unwrap();
+        handle(&mut self.desk, &f, &self.core, &msg).unwrap_or_else(|e| panic!("{key}: {e}"));
         self.desk.seq += 1;
         self.show();
     }
@@ -553,6 +554,221 @@ fn propose(w: &mut Window, items: Vec<Item>) {
         })
         .unwrap();
     w.click(&format!("thread:{key}"));
+}
+
+#[test]
+#[ignore = "Verify the completion gate with a real Node check and a simulated review"]
+fn completion_ui() {
+    verify_task(false);
+}
+
+#[cfg(feature = "economy-tests")]
+#[test]
+#[ignore = "One live GPT-6 Luna author, one Haiku review and real project tests"]
+fn verification() {
+    assert_eq!(CLAUDE, "claude-haiku-5-5");
+    verify_task(true);
+}
+
+fn verify_task(live: bool) {
+    let mut w = Window::new();
+    let p = w.db().projects[0].clone();
+    w.click("panel:settings");
+    w.click("approval-policy");
+    w.click("suite-policy");
+    w.click("panel:");
+    w.click("panel:usage");
+    w.click("claude");
+    w.click("panel:");
+    let key = if live {
+        w.core
+            .capacity("claude", true)
+            .unwrap()
+            .check(Some(CLAUDE))
+            .unwrap();
+        w.core
+            .capacity("codex", true)
+            .unwrap()
+            .check(Some("gpt-6-luna"))
+            .unwrap();
+        propose(&mut w,vec![Item{
+            title:"Orchard label".into(),
+            prompt:"Create fruit.txt with only lime using your file edit tool. Do not run commands, edit other files or delegate. Respond briefly.".into(),
+            after:vec![],
+        }]);
+        w.approve(&["gpt-6-luna"]);
+        w.finish();
+        let job = w.db().jobs[1].clone();
+        assert_eq!(job.state, "Review", "{}", job.detail);
+        assert!(job.evidence.as_ref().unwrap().problem.is_empty());
+        job.id
+    } else {
+        let j = Job {
+            id: id(),
+            project: p.id.clone(),
+            base: p.head.clone(),
+            state: "Review".into(),
+            title: "Orchard label".into(),
+            route: Route {
+                model: "gpt-6-luna".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let wt = w.core.wt(&j.id).unwrap();
+        git::add(&p.root, &wt, &j.branch(), &j.base).unwrap();
+        fs::write(wt.join("fruit.txt"), "lime\n").unwrap();
+        w.core
+            .change(|d| {
+                d.jobs.push(j.clone());
+                Ok(())
+            })
+            .unwrap();
+        j.id
+    };
+    let wt = w.core.wt(&key).unwrap();
+    assert_eq!(
+        fs::read_to_string(wt.join("fruit.txt")).unwrap().trim(),
+        "lime"
+    );
+    assert_eq!(
+        git::run(&wt, &["status", "--porcelain"]).unwrap(),
+        "?? fruit.txt"
+    );
+    // Only the harness writes executable code in this disposable checkout.
+    let commit = || {
+        git::run(&wt, &["add", "fruit.txt", "fruit.test.cjs"]).unwrap();
+        git::run(
+            &wt,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "Fixture",
+            ],
+        )
+        .unwrap();
+    };
+    let test = wt.join("fruit.test.cjs");
+    let check="require('node:test')('fruit', () => require('node:assert').strictEqual(require('node:fs').readFileSync('fruit.txt','utf8').trim(),'lime'));\n";
+    w.click(&format!("thread:{key}"));
+    w.click("expand:completion");
+    if !live {
+        fs::write(&test, check.replace("lime", "apple")).unwrap();
+        commit();
+        w.click("check-patch");
+        w.click("test-patch");
+        w.click("start-tests");
+        w.finish();
+        let result = w.db().job(&key).unwrap().evidence.clone().unwrap();
+        assert_ne!(result.exit.unwrap(), 0);
+        assert!(commands::apply(w.core.clone(), Action::Accept { id: key.clone() }).is_err());
+    }
+    fs::write(&test, check).unwrap();
+    commit();
+    w.click("check-patch");
+    w.click("test-patch");
+    w.click("start-tests");
+    w.finish();
+    let result = w.db().job(&key).unwrap().evidence.clone().unwrap();
+    assert_eq!(result.exit, Some(0), "{}", result.result);
+    assert!(commands::apply(w.core.clone(), Action::Accept { id: key.clone() }).is_err());
+    assert!(!w.frame().buttons.contains("accept"));
+    w.click("review-open");
+    w.click("review-setup");
+    w.submit("review-preview:1","rv-criteria","The file fruit.txt must contain lime after trimming. The test must check the same requirement. Respond with PASS only if correct, otherwise report any issue.");
+    assert!(w.frame().data.contains("Blind cross-vendor review"));
+    if !live {
+        w.core
+            .change(|d| {
+                d.projects[0].limit = 0;
+                Ok(())
+            })
+            .unwrap();
+    }
+    w.click("review-start");
+    let review = w.db().jobs.last().unwrap().clone();
+    assert_eq!(review.route.model, CLAUDE);
+    assert_eq!(review.review.as_ref().unwrap().files.len(), 2);
+    assert!(!review.prompt.contains("gpt-6-luna"));
+    if live {
+        w.finish();
+        assert_eq!(w.db().job(&review.id).unwrap().state, "Answered");
+        let chat = commands::read_chat(&w.core, &review.id).unwrap();
+        // Only the disposable QA fixture interprets a verdict. The app always
+        // requires the user to record a disposition after reading the review.
+        let verdict = chat
+            .entries
+            .iter()
+            .rev()
+            .find(|e| e.kind == "assistant")
+            .unwrap()
+            .text
+            .trim()
+            .lines()
+            .next()
+            .unwrap()
+            .trim()
+            .trim_end_matches('.')
+            .trim_matches('*');
+        assert!(
+            verdict.eq_ignore_ascii_case("PASS"),
+            "Unexpected verdict {verdict}"
+        );
+    } else {
+        w.core
+            .change(|d| {
+                d.update(&review.id, "Answered", "Offline fixture")?;
+                d.projects[0].limit = p.limit;
+                Ok(())
+            })
+            .unwrap();
+        w.show();
+    }
+    w.submit(
+        "review-verdict:Approved",
+        &format!("findings-{}", review.id),
+        "Fixture verified file and test.",
+    );
+    w.click(&format!("thread:{key}"));
+    w.click("expand:completion");
+    assert!(w.frame().data.contains("Checks and review passed"));
+    if !live {
+        // A stale button must fail at the host and preserve the external edit.
+        fs::write(wt.join("fruit.txt"), "pear\n").unwrap();
+        assert!(commands::apply(w.core.clone(), Action::Accept { id: key.clone() }).is_err());
+        let db = w.db();
+        let author = db.job(&key).unwrap();
+        assert_eq!(author.state, "Review");
+        assert!(author.accepted_revision.is_none());
+        assert_eq!(author.evidence.as_ref().unwrap().exit, None);
+        assert_eq!(fs::read_to_string(wt.join("fruit.txt")).unwrap(), "pear\n");
+        fs::write(wt.join("fruit.txt"), "lime\n").unwrap();
+        w.click("check-patch");
+        w.click("test-patch");
+        w.click("start-tests");
+        w.finish();
+        assert!(w.frame().data.contains("Checks and review passed"));
+    }
+    w.click("accept");
+    let saved = Db::open(&w.core.dir).unwrap();
+    let accepted = saved.job(&key).unwrap();
+    assert_eq!(accepted.state, "Accepted");
+    assert_eq!(
+        accepted.accepted_revision.as_ref().unwrap(),
+        &git::head(&wt).unwrap()
+    );
+    assert_eq!(accepted.evidence.as_ref().unwrap().reviewed_by, [review.id]);
+    assert!(!w.source.join("fruit.txt").exists());
+    println!("Verified Node exit, review coverage, acceptance and retained checkout.");
+    if live {
+        w.idle();
+    }
 }
 
 #[test]

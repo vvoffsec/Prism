@@ -311,6 +311,55 @@ impl Desk {
             "accept" => {
                 run(Action::Accept { id })?;
             }
+            "check-patch" => {
+                self.patch = Default::default();
+                run(Action::CheckPatch { id })?;
+            }
+            "approval-policy" | "suite-policy" => core.change(|db| {
+                let p = db
+                    .projects
+                    .iter_mut()
+                    .find(|p| p.id == pid && !p.direct)
+                    .ok_or("Git project required.")?;
+                if op == "approval-policy" {
+                    p.require_review = !p.require_review
+                } else {
+                    use crate::completion::Suite;
+                    p.suite = match p.suite {
+                        Suite::Off => Suite::Node,
+                        Suite::Node => Suite::Cargo,
+                        Suite::Cargo => Suite::Off,
+                    };
+                }
+                Ok(())
+            })?,
+            "test-patch" | "start-tests" => {
+                let p = db.project(&pid)?;
+                let evidence = db
+                    .job(&id)?
+                    .evidence
+                    .as_ref()
+                    .ok_or("Check the patch first.")?;
+                let token = format!(
+                    "run:{id}:{}:{}:{}",
+                    evidence.snapshot,
+                    evidence.head,
+                    p.suite.label()
+                );
+                if op == "test-patch" {
+                    self.confirm = token;
+                } else if confirm == token {
+                    crate::completion::start_suite(
+                        core,
+                        &id,
+                        p.suite,
+                        &evidence.snapshot,
+                        &evidence.head,
+                    )?;
+                } else {
+                    return Err("Test selection changed. Confirm again.".into());
+                }
+            }
             "remove" => self.confirm = "remove".into(),
             "remove-now" if confirm == "remove" => {
                 run(Action::Remove { id })?;

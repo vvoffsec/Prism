@@ -124,7 +124,6 @@ pub fn validate_job(d: &Db, j: &Job) -> Result<()> {
     j.route.validate(restricted, false)
 }
 
-#[cfg(not(feature = "webview"))]
 pub mod diff;
 #[cfg(test)]
 mod tests {

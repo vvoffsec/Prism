@@ -2,11 +2,21 @@
 
 A Windows desktop workspace for coordinating coding tasks in local folders or isolated Git worktrees. Blood renders the native Vellum interface in light or dark mode. Rust owns scheduling, Git, provider subprocesses and saved state. The two executables communicate through private standard I/O pipes.
 
-**Phase 4A · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
+**Phase 4B preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
 
 The [native desktop](desktop/) is the default. The [earlier prototype](experiments/blood-live/README.md) and the optional Tauri reference build remain available for comparisons.
 
 In a finished worker chat, expand a filename to preview its first change. **Review changes** opens the selected file in the full review. Expand **Worktree** for the full branch and checkout details. See the [Vellum chat design and research](CHAT-DESIGN.md).
+
+## Verified completion
+
+Open **Project settings → Completion requirements** in the native desktop. The default runs built-in Git checks. You can require independent approval and select a Node or Cargo suite per Git project. Policy changes apply immediately to open tasks. Ordinary folders still use manual acceptance.
+
+1. After a successful edit, expand **Completion** in the worker chat. Prism checks the registered checkout and the patch from the task base, including untracked files. It checks whitespace, conflict markers and strict JSON syntax. Binary, oversized, unreadable and incomplete patches block verification. Split large changes when necessary.
+2. Commit in the worker checkout and choose **Check again**. If a suite is required, inspect the command and path before clicking **Run tests**. Prism runs `node --test --test-reporter=tap` or `cargo test --locked --offline` with your Windows permissions, outside the agent sandbox. Only run trusted projects. Project code can modify files, start other programs or use the network. The five-minute timeout and Stop control apply to the runner. Descendant programs can outlive it.
+3. The runner requires exit zero, a positive passing-test count and a clean, unchanged revision. Prism stores the result locally and discards raw output. These checks depend on the project’s own tests and their reporting. They cannot establish that the implementation meets every requirement.
+4. Use **Open changes → New review** to preview selected changes and start a separate reviewer. Prism never sends a review automatically. Read the response and record your decision. High-risk or audit-flagged work, projects requiring approval and outstanding review requests require independent approval across all files. Multiple packets can cover the same patch. Pending reviews and requests for changes block acceptance. A failed review can be retried. Dismissing a review never counts as approval.
+5. **Accept revision** checks the checkout again. Test results are bound to the commit and patch. Reviews are bound to the task base and patch contents. Only acceptance releases dependents. **Verified** means checks passed and an independent review covered every file. **Accepted** alone indicates manual acceptance or checks without independent approval. Neither merges the branch or deletes artifacts.
 
 ## Cleanup preview
 
@@ -44,10 +54,10 @@ The [Blood window](desktop/main.blood) renders native controls with DirectWrite 
 
 ## First project
 
-1. Choose a trusted local folder. Prism uses the exact directory you select. In an ordinary folder, a nested subdirectory or a repository without a first commit, workers edit files directly. Prism serializes work across overlapping direct folders. Review those files in your editor and select **Accept work** to release dependent tasks. Keep your own backups. Prism does not initialize a repository or provide automatic rollback. A committed Git root uses separate worktrees. Uncommitted changes stay in the original checkout.
+1. Choose a trusted local folder. Prism uses the exact directory you select. In an ordinary folder, a nested subdirectory or a repository without a first commit, workers edit files directly. Prism serializes work across overlapping direct folders. Review those files in your editor and select **Accept manually** to release dependent tasks. Keep your own backups. Prism does not initialize a repository or provide automatic rollback. A committed Git root uses separate worktrees. Uncommitted changes stay in the original checkout.
 2. Pick a coordinator. **Plan** sends the goal, repository context and up to four planning exchanges from that model to the selected provider. It checks reported capacity before requesting a structured read-only plan. An unavailable allowance holds the request.
 3. Review and edit the proposed instructions. Use **Preview routes** after editing. Review each destination before approval. High-risk batches require confirmation. Each worker opens a conversation. In Git mode it gets a separate branch and worktree. Expand a command or edit to inspect its output. When Codex asks for a decision, check the exact action and directory before choosing **Allow once** or **Decline**.
-4. Each turn releases its worker slot. Conversations show recent entries first. Use **Earlier messages** for history and **Copy** for the original message. Reply with Enter, open the multiline editor with **Expand** or Shift+Enter, or stop a running turn. Replies resume the same session and model in the original checkout. Expand **Worktree and changes** to review the result. Inspect tracked and untracked files, review the work in your editor and commit wanted changes in the worker checkout. Accept a clean revision to release dependent tasks. Distinct dependency revisions require manual integration and replanning.
+4. Each turn releases its worker slot. Conversations show recent entries first. Use **Earlier messages** for history and **Copy** for the original message. Reply with Enter, open the multiline editor with **Expand** or Shift+Enter, or stop a running turn. Replies resume the same session and model in the original checkout. Expand **Worktree and changes** to review the result. Inspect tracked and untracked files, review the work in your editor and commit wanted changes in the worker checkout. Expand **Completion**, check the final revision and accept it to release dependent tasks. Distinct dependency revisions require manual integration and replanning.
 5. Archive keeps files. Removing a verified clean checkout requires a separate confirmation and retains its branch. Prism never merges or pushes your tasks.
 
 ## Review and navigation

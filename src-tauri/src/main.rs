@@ -3,6 +3,7 @@
 mod artifacts;
 mod chat;
 mod checks;
+mod completion;
 mod git;
 mod kev;
 mod profiles;
@@ -27,20 +28,7 @@ mod native;
 #[cfg(not(feature = "webview"))]
 use native::AppHandle;
 
-fn profile_lock(dir: &std::path::Path) -> Result<std::fs::File> {
-    let f = std::fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .read(true)
-        .open(dir.join("desktop.lock"))
-        .map_err(err)?;
-    f.try_lock().map_err(|_| {
-        "This Prism profile is already open. Close the other window before reopening it."
-            .to_string()
-    })?;
-    Ok(f)
-}
+use state::profile_lock;
 
 fn main() {
     #[cfg(not(feature = "webview"))]

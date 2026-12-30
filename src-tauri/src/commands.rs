@@ -126,6 +126,9 @@ pub enum Action {
     Accept {
         id: String,
     },
+    CheckPatch {
+        id: String,
+    },
     Usage,
     ProviderUsage {
         cli: String,
@@ -476,7 +479,7 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
             }
             Ok(())
         })?,
-        Remove { ref id } | Inspect { ref id } | Accept { ref id } => {
+        Remove { ref id } | Inspect { ref id } | Accept { ref id } | CheckPatch { ref id } => {
             let _git = core.git.lock().map_err(err)?;
             let (j, p) = {
                 let d = core.db.lock().map_err(err)?;
@@ -498,7 +501,11 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
                     return Err("Folder projects have no Git checkout to inspect or remove.".into());
                 }
                 core.change(|d| {
-                    d.update(id, "Accepted", "Folder work accepted")?;
+                    d.update(
+                        id,
+                        "Accepted",
+                        "Folder accepted manually · No verified patch",
+                    )?;
                     Ok(())
                 })?;
                 drop(_git);
@@ -519,19 +526,8 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
                     d.jobs.iter_mut().find(|x| x.id == *id).unwrap().removed = true;
                     Ok(())
                 })?;
-            } else if matches!(action, Accept { .. }) {
-                if j.state != "Review" {
-                    return Err("Only completed workers can be accepted.".into());
-                }
-                let head = git::head(&wt)?;
-                if !git::status(&wt, &head)?.is_empty() {
-                    return Err("Commit the reviewed changes in this worktree before releasing dependencies.".into());
-                }
-                core.change(|d| {
-                    let accepted = d.update(id, "Accepted", &format!("Accepted {head}"))?;
-                    accepted.accepted_revision = Some(head);
-                    Ok(())
-                })?;
+            } else if matches!(action, Accept { .. } | CheckPatch { .. }) {
+                crate::completion::refresh(&core, &j, &p, &wt, matches!(action, Accept { .. }))?;
             } else {
                 let status = git::status(&wt, &j.base)?;
                 core.change(|d| {

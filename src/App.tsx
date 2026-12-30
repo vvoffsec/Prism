@@ -833,6 +833,13 @@ function Checkout({ j, wt }: { j: Job; wt: string }) {
               <br />
               {wt}
             </div>
+            {j.evidence && (
+              <p>
+                {j.evidence.problem || "Patch checks passed"}
+                {j.evidence.result && " · " + j.evidence.result}
+                {j.evidence.reviewed_by.length > 0 && " · Independently reviewed"}
+              </p>
+            )}
             <div className="row wrap">
               <button onClick={() => navigator.clipboard.writeText(wt)}>
                 <Copy />
@@ -844,10 +851,15 @@ function Checkout({ j, wt }: { j: Job; wt: string }) {
                   Check files
                 </button>
               )}
+              {!direct && j.state === "Review" && (
+                <button onClick={() => run({ kind: "checkPatch", id: j.id })}>
+                  Check patch
+                </button>
+              )}
               {j.state === "Review" && (
                 <button onClick={() => run({ kind: "accept", id: j.id })}>
                   <Check />
-                  {direct ? "Accept work" : "Accept commit"}
+                  {direct ? "Accept manually" : "Accept commit"}
                 </button>
               )}
             </div>

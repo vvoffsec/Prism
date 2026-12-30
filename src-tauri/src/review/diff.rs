@@ -85,7 +85,7 @@ fn checkout(core: &Host, id: &str, limit: usize) -> Result<(Snapshot, usize)> {
         return Err("Project changed.".into());
     }
     git::verify(&p.root, &wt, &j.branch())?;
-    read_limit(&wt, &j.base, limit)
+    read_limit(&wt, &j.base, limit, false)
 }
 fn safe_path(path: &str) -> bool {
     !path.is_empty()
@@ -94,11 +94,14 @@ fn safe_path(path: &str) -> bool {
             .components()
             .all(|c| matches!(c, Component::Normal(_)))
 }
+pub(crate) fn checked(wt: &Path, base: &str) -> Result<Snapshot> {
+    read_limit(wt, base, usize::MAX, true).map(|(s, _)| s)
+}
 #[cfg(test)]
 fn read(wt: &Path, base: &str) -> Result<Snapshot> {
-    read_limit(wt, base, usize::MAX).map(|(s, _)| s)
+    read_limit(wt, base, usize::MAX, false).map(|(s, _)| s)
 }
-fn read_limit(wt: &Path, base: &str, limit: usize) -> Result<(Snapshot, usize)> {
+fn read_limit(wt: &Path, base: &str, limit: usize, check: bool) -> Result<(Snapshot, usize)> {
     if !matches!(base.len(), 40 | 64) || !base.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Invalid base commit.".into());
     }
@@ -184,8 +187,24 @@ fn read_limit(wt: &Path, base: &str, limit: usize) -> Result<(Snapshot, usize)> 
                     .read_to_end(&mut bytes)
                     .map_err(err)?;
                 hash.update(Sha256::digest(&bytes));
+                if bytes.len() as u64 > MAX_FILE {
+                    return Err("File grew during review. Try again.".into());
+                }
                 if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
                     file.omitted = "Binary or non-UTF-8".into()
+                } else if check
+                    && disk
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                {
+                    // Validate the exact bytes used to bind approvals and test results.
+                    serde_json::from_slice::<serde::de::IgnoredAny>(&bytes).map_err(|e| {
+                        format!(
+                            "Invalid JSON in {path} at line {}, column {}",
+                            e.line(),
+                            e.column()
+                        )
+                    })?;
                 }
             }
         }

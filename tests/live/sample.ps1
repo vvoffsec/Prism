@@ -56,7 +56,7 @@ while($clock.Elapsed.TotalSeconds -lt $Seconds){
     }
   }
   $db=Get-Content -LiteralPath (Join-Path $dir 'state.json') -Raw | ConvertFrom-Json
-  $sample.running=@($db.jobs|Where-Object state -in 'Starting','Checking','Approval','Running').Count
+  $sample.running=@($db.jobs|Where-Object state -in 'Starting','Checking','Approval','Running','Testing').Count
   $sample.workers=@($db.jobs|Where-Object {$_.state -in 'Approval','Running' -and !$_.planner}).Count
   # The disposable test worker has its own private state, outside the main job list.
   if($Probe -and $sample.engineMiB -gt 0){$sample.workers=1; $sample.running=1}

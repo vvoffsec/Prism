@@ -367,6 +367,8 @@ impl Core {
                 git::verify(&p.root, &wt, &job.branch())?;
                 git::status(&wt, &job.base)?
             };
+            let evidence = (outcome.is_ok() && !p.direct && !changes.is_empty())
+                .then(|| crate::completion::automatic(&p, &job, &wt));
             self.change(|db| {
                 let j = if outcome.is_err() {
                     db.jobs
@@ -385,6 +387,7 @@ impl Core {
                     db.update(id, "Review", "Review changes before accepting this work.")?
                 };
                 j.changes = changes;
+                j.evidence = evidence;
                 let pending = j
                     .observations
                     .last_mut()

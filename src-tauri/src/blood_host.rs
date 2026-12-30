@@ -7,6 +7,7 @@ mod artifacts;
 mod chat;
 mod checks;
 mod commands;
+mod completion;
 mod core;
 mod git;
 mod kev;
@@ -20,7 +21,7 @@ mod updates;
 
 use commands::{apply, read_chat, Action};
 use core::{Core, Host};
-use state::{Db, Item};
+use state::{profile_lock, Db, Item};
 use std::{
     fs,
     io::{Read, Write},

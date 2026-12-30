@@ -51,6 +51,7 @@ export type Route = {
   weights?: string | null;
 };
 export type Job = {
+  evidence?: { head: string; problem: string; result: string; reviewed_by: string[] };
   observations?: {
     attempt: string;
     scratch: string | null;
@@ -158,6 +159,7 @@ export type Action =
         | "archive"
         | "retry"
         | "remove"
+        | "checkPatch"
         | "accept";
       id: string;
     }
@@ -214,7 +216,7 @@ export async function connect(refresh: () => void, fault: (s: string) => void) {
   refresh();
 }
 export const live = (j: Job) =>
-  ["Approval", "Running", "Checking", "Starting"].includes(j.state);
+  ["Approval", "Running", "Checking", "Starting", "Testing"].includes(j.state);
 export const waiting = (j: Job) =>
   [
     "Approval",

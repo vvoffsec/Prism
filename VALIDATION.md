@@ -2,6 +2,21 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Phase 4B verified completion preview
+
+The native Windows fixture ran one GPT-6 Luna edit followed by a read-only Claude Haiku 5.5 review. The harness added a deterministic Node test and committed the fixture. Prism checked the patch and ran one passing test. Acceptance remained blocked until the independent review covered both files and the harness recorded approval. The saved task referenced the verified commit and reviewer. The original checkout stayed unchanged.
+
+The first run stopped when the reviewer formatted PASS in Markdown and added an explanation. The fixture now checks for a standalone verdict on the first line. In normal use only the user records a review decision. The second run completed without restarting Prism.
+
+| Private working set | Samples | Mean | Peak |
+|---|---:|---:|---:|
+| One hosted worker including subprocesses | 33 | 148.3 MiB | 350.3 MiB |
+| Idle after verification | 80 | 64.6 MiB | 64.6 MiB |
+
+The 60-second idle window after 15 seconds of settling passed the 100 MiB mean and 200 MiB spike limits. Private commit averaged 132.8 MiB. This was a sequential verification workflow. The four-worker load measurement is recorded below.
+
+Separate tests covered a failing Node test, empty discovery, cancellation, offline Cargo, stale or partial approval, identity and base mismatch, interruption, missing coverage, JSON, conflict markers and preservation of worktree files. Ordinary folders continue to use manual acceptance. Cleanup remains observation only.
+
 ## Phase 4A observation-only acceptance
 
 Four GPT-6 Luna workers at low reasoning effort ran concurrently in the native window. Two used independent branches and worktrees of a single Git repo with staged, unstaged and untracked changes. Two used different plain folders containing pre-existing files and build output. All wrote different values to the same relative filename. The test confirmed four session IDs, four separate scratch directories, four persisted observations with one addition each, unchanged protected files and working report controls. No provider was asked to delete anything.

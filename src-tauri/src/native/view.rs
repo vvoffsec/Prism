@@ -69,6 +69,121 @@ fn lane_label(id: &str) -> &'static str {
         .map_or("Automatic", |l| l.label)
 }
 impl Frame {
+    fn completion(
+        &mut self,
+        desk: &Desk,
+        j: &Job,
+        p: &Project,
+        db: &Db,
+        core: &Host,
+    ) -> Result<()> {
+        if j.planner
+            || j.review.is_some()
+            || j.removed
+            || !matches!(j.state.as_str(), "Review" | "Testing" | "Accepted")
+        {
+            return Ok(());
+        }
+        let open = desk.expanded.contains("completion");
+        let gate = j
+            .evidence
+            .as_ref()
+            .ok_or_else(|| "Run checks on this patch.".to_string())
+            .and_then(|e| e.gate(db, p, j));
+        let status = match (&j.state[..], &gate) {
+            ("Testing", _) => "Tests running",
+            ("Accepted", _)
+                if j.evidence
+                    .as_ref()
+                    .is_some_and(|e| !e.reviewed_by.is_empty()) =>
+            {
+                "Verified"
+            }
+            ("Accepted", _) => "Accepted",
+            (_, Err(_)) => "Needs attention",
+            (_, Ok(ids)) if ids.is_empty() => "Checks passed · No independent approval",
+            _ => "Checks and review passed",
+        };
+        self.buttons.insert("expand:completion".into());
+        self.emit(
+            if open { "activity-open" } else { "activity" },
+            "expand:completion",
+            &format!("Completion\x1f{status}"),
+        );
+        if !open {
+            return Ok(());
+        }
+        if let Some(e) = &j.evidence {
+            if e.problem.is_empty() {
+                self.text(
+                    "good",
+                    format!(
+                        "Patch checks passed · {} · {}",
+                        if e.committed {
+                            format!("Commit {}", clip(&e.head, 9))
+                        } else {
+                            "Uncommitted".into()
+                        },
+                        stamp(e.at)
+                    ),
+                );
+                self.text(
+                    "note",
+                    format!(
+                        "{} paths checked for patch errors, conflicts and invalid JSON",
+                        e.files.len()
+                    ),
+                );
+            }
+            if !e.result.is_empty() {
+                self.text(if e.exit == Some(0) { "good" } else { "warn" }, &e.result)
+            }
+            let ids = if j.state == "Accepted" {
+                Some(&e.reviewed_by)
+            } else {
+                gate.as_ref().ok()
+            };
+            for id in ids.into_iter().flatten() {
+                if let Ok(reviewer) = db.job(id) {
+                    self.button(
+                        &format!("thread:{id}"),
+                        &format!("Approved review · {}", reviewer.route.model),
+                    );
+                }
+            }
+        }
+        if j.state != "Review" || j.archived {
+            return Ok(());
+        }
+        if let Err(reason) = &gate {
+            self.text("warn", reason)
+        }
+        self.row(&[
+            ("check-patch", "Check again"),
+            ("review-open", "Open changes"),
+        ]);
+        if p.suite != crate::completion::Suite::Off
+            && j.evidence
+                .as_ref()
+                .is_some_and(|e| e.problem.is_empty() && e.committed)
+        {
+            if desk.confirm.starts_with("run:") {
+                self.text("warn","This runs project code with your Windows permissions outside the agent sandbox. Only run trusted tests.");
+                self.text("mono", p.suite.label());
+                self.text("copy", core.wt(&j.id)?.to_string_lossy());
+                self.row(&[("*start-tests", "Run tests"), ("dismiss", "Cancel")]);
+            } else {
+                self.button(
+                    "test-patch",
+                    &format!("Review test command · {}", p.suite.label()),
+                );
+            }
+        }
+        if gate.is_ok() {
+            self.button("accept", "Accept revision");
+        }
+        Ok(())
+    }
     fn observations(&mut self, j: &Job, db: &Db, open: bool) {
         let Some(last) = j.observations.last() else {
             return;
@@ -657,7 +772,14 @@ impl Desk {
             f.text("warn", format!("Recheck after {}", stamp(t)))
         }
         if j.live() {
-            f.button("stop", "Stop turn")
+            f.button(
+                "stop",
+                if j.state == "Testing" {
+                    "Stop tests"
+                } else {
+                    "Stop turn"
+                },
+            )
         }
         if !j.archived {
             f.queue(j)
@@ -694,8 +816,11 @@ impl Desk {
             self.chat(f, j, core)?;
         }
         f.zone = "feed";
-        f.observations(j, db, self.expanded.contains("observations"));
         let project = db.project(&j.project)?;
+        if !project.direct {
+            f.completion(self, j, project, db, core)?;
+        }
+        f.observations(j, db, self.expanded.contains("observations"));
         if project.direct {
             f.line();
             f.text("label", "Project folder");
@@ -706,7 +831,7 @@ impl Desk {
             );
             if !j.live() {
                 if !j.planner && j.state == "Review" {
-                    f.button("accept", "Accept work");
+                    f.button("accept", "Accept manually");
                 }
                 f.button(
                     "archive",
@@ -742,13 +867,6 @@ impl Desk {
                 f.text("copy", core.wt(&j.id)?.to_string_lossy());
                 if !j.live() && j.review.is_none() {
                     f.button("inspect", "Refresh changes");
-                    if j.state == "Review" {
-                        f.text(
-                            "note",
-                            "Commit the reviewed changes in this worktree before accepting.",
-                        );
-                        f.button("accept", "Accept revision");
-                    }
                 }
                 f.text("mono", &j.changes);
                 if j.archived && !j.live() {
@@ -1059,6 +1177,13 @@ impl Desk {
                 if p.direct {
                     f.text("note", "Folder mode · One worker at a time");
                 } else {
+                    f.text("label", "Completion requirements");
+                    f.button(
+                        "approval-policy",
+                        &format!("Require independent approval · {}", on(p.require_review)),
+                    );
+                    f.button("suite-policy", &format!("Tests · {}", p.suite.label()));
+                    f.text("note","These choices apply immediately. Patch checks run automatically. Test commands always need confirmation. Flagged tasks require independent review.");
                     f.input(
                         self,
                         &format!("limit-{}", p.id),

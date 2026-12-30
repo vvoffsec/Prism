@@ -1,5 +1,18 @@
 # Opt-in desktop validation
 
+## Phase 4B verified completion
+
+Use PowerShell 7 with Git and Node 22 installed. The offline case drives the native window in a disposable profile. It runs a failing Node test, corrects the fixture, proves acceptance is still blocked after a passing test, simulates an independent response without starting a provider and records approval. The live case uses one GPT-6 Luna edit and one read-only Haiku review. It consumes allowance and enforces the same 100 MiB idle mean and 200 MiB spike limits.
+
+```powershell
+./desktop/build.ps1 -Fixture -UIOnly
+./tests/live/acceptance.ps1 -Case completion_ui
+# Optional, consumes provider allowance
+./tests/live/acceptance.ps1 -Case verification -Live
+```
+
+The harness supplies and commits the test. Only this fixture records approval from a PASS verdict. Production requires an explicit user decision. Both cases leave their QA profile and worktrees under `%LOCALAPPDATA%\PrismHybridQA`.
+
 ## Phase 4A cleanup preview
 
 Use PowerShell 7 from the repository root. The offline case runs four local check processes across two worktrees and two separate plain folders. It also tests the Blood report controls. The live case runs four short GPT-6 Luna assignments through the installed Codex CLI and enforces the post-load idle gate. It uses subscription allowance and requires explicit opt-in.

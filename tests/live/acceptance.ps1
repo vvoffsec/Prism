@@ -1,11 +1,11 @@
 #requires -Version 7
 param(
-    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui')][string]$Case,
+    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui','completion_ui','verification')][string]$Case,
     [switch]$Live, [ValidatePattern('^[a-f0-9]{32}$')][string]$ContinueHosted,
     [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev
 )
 $ErrorActionPreference='Stop'
-if($Case -in 'hosted','blind_review','observation' -and !$Live){throw 'The hosted run uses allowance. Pass -Live to opt in.'}
+if($Case -in 'hosted','blind_review','observation','verification' -and !$Live){throw 'The hosted run uses allowance. Pass -Live to opt in.'}
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
 Push-Location $root
 try{
@@ -31,12 +31,12 @@ try{
         $s.Environment['PRISM_QA_CONTINUE']='1'
         $old=(Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json).pid
     }else{$null=$s.Environment.Remove("PRISM_QA_CONTINUE")}
-    $features=if($Case -in 'hosted','blind_review'){'--features economy-tests'}else{''}
+    $features=if($Case -in 'hosted','blind_review','verification'){'--features economy-tests'}else{''}
     $s.Arguments="test --offline --locked --release $features --manifest-path src-tauri/Cargo.toml --bin prism native::acceptance::$Case -- --ignored --exact --nocapture"
     $p=[Diagnostics.Process]::Start($s)
-    if ($Case -eq 'artifact_ui') {
+    if ($Case -in 'artifact_ui','completion_ui') {
         $p.WaitForExit()
-        if($p.ExitCode){throw "Offline observation failed, review $dir"}
+        if($p.ExitCode){throw "Offline UI test failed, review $dir"}
         return
     }
     while(!$p.HasExited){
