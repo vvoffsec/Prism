@@ -5,6 +5,7 @@ mod capability;
 mod chat_patch;
 #[cfg(feature = "live-fixtures")]
 mod fixture;
+mod markdown;
 mod review_ui;
 mod view;
 use crate::{
@@ -46,6 +47,8 @@ impl AppHandle {
 
 #[derive(Default)]
 struct Desk {
+    back: Vec<(String, String)>,
+    forward: Vec<(String, String)>,
     patch: chat_patch::Cache,
     changes: Option<review_ui::Changes>,
     project: String,
@@ -76,6 +79,19 @@ impl Desk {
             .into()
     }
     fn open(&mut self, project: &str, id: &str) {
+        if self.project != project || self.thread != id {
+            Self::remember(&mut self.back, (&self.project, &self.thread));
+            self.forward.clear();
+        }
+        self.navigate(project, id);
+    }
+    fn remember(stack: &mut Vec<(String, String)>, current: (&str, &str)) {
+        if stack.len() >= 64 {
+            stack.remove(0);
+        }
+        stack.push((current.0.into(), current.1.into()));
+    }
+    fn navigate(&mut self, project: &str, id: &str) {
         self.patch = Default::default();
         self.clear_changes();
         self.attachments.clear();
@@ -146,6 +162,8 @@ fn handle(d: &mut Desk, f: &Frame, core: &Host, request: &str) -> Result<()> {
             op.split(':').next(),
             Some(
                 "home"
+                    | "back"
+                    | "forward"
                     | "panel"
                     | "project"
                     | "thread"

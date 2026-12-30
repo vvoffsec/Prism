@@ -18,6 +18,13 @@ $config = Get-Content $header -Raw
 $define = 'UI_ATLAS_DIM         2048u'
 if (!$config.Contains($define)) { throw 'Atlas definition changed.' }
 $config.Replace($define, "UI_ATLAS_DIM         $($Atlas)u") | Set-Content $header -NoNewline -Force
+# The unified host uses one height for painting, hover and hit testing.
+$shell = "$ui/win/shell_win.c"
+if ((Get-FileHash $shell).Hash -ne 'D914BB3BB34EC90657BF5D605224851BADC9BA132329CBB0354CCDEC8C78FEAD') {
+    throw 'Review the unified title bar before upgrading Blood UI.'
+}
+$code = Get-Content $shell -Raw
+$code.Replace('WIN_CAPTION_BTN_H               32.0f','WIN_CAPTION_BTN_H               44.0f') | Set-Content $shell -NoNewline -Force
 # The compiler resolves these copies as workspace members. The upstream UI
 # test suite references verify, which is not in the application lock.
 (Get-Content "$ui/package.blood" | Where-Object { $_ -notmatch '^\s*test_deps:' }) |

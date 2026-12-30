@@ -180,7 +180,7 @@ fn transcript_preview_keeps_original_text_and_restores_unsent_draft() {
     fs::write(&path,serde_json::json!({"cut":false,"entries":[{"id":"1","kind":"assistant","status":"incomplete","text":message,"at":1,"detail":""}]}).to_string()).unwrap();
     let f = render(&c, &d);
     assert!(f.data.contains(message));
-    assert!(f.data.contains("copy\0\0fn main() {}"));
+    assert!(f.data.contains("code\0rust\0fn main() {}\0"));
     assert!(f.data.contains("Interrupted"));
     handle(&mut d, &f, &c, &event(&f, "restore-message", "", "")).unwrap();
     assert_eq!(

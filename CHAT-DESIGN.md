@@ -24,6 +24,14 @@ The following are Prism's logical layout sizes, chosen from native window replay
 | Tool detail in a collapsed row | 12 | 17 |
 | Diff excerpt | 12.5 | 18 |
 
+## Native text and the Windows title bar
+
+The Rust host parses assistant and coordinator replies with CommonMark. Blood measures the inline runs with the same native faces it draws. Short code spans stay together. Fenced blocks have a language label and a separate copy action. Copy on the speaker still returns the original message. Links show their destination as text. Prism never loads remote images or interprets HTML. Messages above 32 KiB and messages with too many layout rows fall back to plain text. Long paragraphs can lose inline styling to keep rendering bounded.
+
+The title bar combines the Prism home action, File, Edit and View menus, project sidebar toggle, history and workspace controls. Back and forward track the last 64 project and thread transitions for this window. Alt+Left and Alt+Right traverse them. Ctrl+B toggles project navigation. On narrow windows it opens as an overlay.
+
+Each Windows caption button occupies 46 by 44 logical pixels, with its glyph centered. The same dimensions drive hover and mouse handling. The center title and a 48-pixel strip between app actions and the caption controls remain draggable. The host still handles resize borders, the maximize and restore state, and Snap Layout hit testing. [Microsoft title bar guidance](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/title-bar).
+
 ## Scope and checks
 
 The preview compares the current worker checkout to its original task base. It covers the thread across turns. It does not attribute edits to one message. Git runs locally and asynchronously. Chat retains at most six file summaries with five excerpt rows per file. The first file starts open. Omitted files explain why a preview is unavailable. Counts include changes beyond the excerpt. Clicking Review changes reads the checkout again and finds the selected path even if the list was reordered. Existing review limits and stale-feedback checks still apply.

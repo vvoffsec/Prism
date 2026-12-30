@@ -1,6 +1,9 @@
 namespace prism
 
 extern service Wire {
+    fn narrow(host:u64) -> bool = "prism_narrow"
+    fn frame(host:u64) = "prism_frame"
+    fn menu(host:u64, which:i32, flags:i32) -> i32 = "prism_menu"
     fn poll(mut target: [u8]) -> i32 = "prism_poll"
     fn send(data: [u8]) -> bool = "prism_send"
     fn editor(text: [u8], mut out: [u8], light: bool, newline: bool) -> i32 = "prism_editor"
@@ -9,6 +12,8 @@ extern service Wire {
 
 enum Msg {
     Navigation
+    Sidebar
+    Menu(i32)
     Focus(ui.Id)
     Choose
     Click(str)
@@ -49,6 +54,8 @@ struct Desktop {
     expand: u64 = 0
     newline: bool = false
     hint: str = ""
+    collapsed: bool = false
+    menu: i32 = 0
     nav_open: bool = false
     testing: bool = false
 }
@@ -119,6 +126,8 @@ fn on(mut s: Desktop, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
                 }
             }
             .Focus(id) => cmds.focus(id)
+            .Menu(n) => s.menu = n
+            .Sidebar => s.collapsed = !s.collapsed
             .Navigation => s.nav_open = !s.nav_open
             .Click(key) => { s.nav_open = false
                 s.action = move key }
@@ -278,6 +287,17 @@ fn glyph(mut v: ui.View<Msg>, op: str, tint: u32) {
         } else if op == "close" {
             line(mut c,st,3.0,3.0,12.0,12.0)
             line(mut c,st,12.0,3.0,3.0,12.0)
+        } else if op == "sidebar" {
+            line(mut c,st,1.0,2.0,14.0,2.0)
+            line(mut c,st,1.0,13.0,14.0,13.0)
+            for x in 0u64..3u64 {
+                let a=if x==0 {1.0}else if x==1 {5.5}else{14.0}
+                line(mut c,st,a,2.0,a,13.0)
+            }
+        } else if op == "forward" {
+            line(mut c,st,2.0,7.5,13.0,7.5)
+            line(mut c,st,13.0,7.5,8.0,2.5)
+            line(mut c,st,13.0,7.5,8.0,12.5)
         } else if op == "home" {
             line(mut c,st,2.0,7.5,13.0,7.5)
             line(mut c,st,2.0,7.5,7.0,2.5)
@@ -333,6 +353,59 @@ fn first_result(s: Desktop, query:str, start:u64) -> u64 {
 fn reading(mut v:ui.View<Msg>, value:str, rgb:u32, face_id:u8, size:f32, pitch:f32) {
     let st=v.style(ui.Style {color:.Some(color(rgb)),font:ui.Font {size_pt:size,face:face_id,explicit_face:true,line_height:pitch,trim_line_height:false}})
     v.label_styled(value,st)
+}
+fn document(width:f32,collapsed:bool)->(f32,f32,f32,f32) {
+    let compact=width<=1080.0
+    let sidebar=clamp(width*0.15,170.0,224.0)
+    let right=if compact {242.0}else{clamp(width*0.21,236.0,312.0)}
+    let available=width-right-(if compact || collapsed {0.0}else{sidebar})
+    let gutter=if compact {22.0}else{clamp(width*0.03,24.0,56.0)}
+    let inset=if available>750.0+gutter*2.0 {(available-750.0)*0.5}else{gutter}
+    (sidebar,right,inset,available-2.0*inset-12.0)
+}
+fn run_font(kind:u8)->ui.Font {
+    let face_id=if kind==99 {ui.FACE_MONO}else if kind==98 || kind==104 {ui.FACE_SEMIBOLD}else if kind==105 {18u8}else if kind==100 {19u8}else{ui.FACE_REGULAR}
+    let size=if kind==99 {13.0}else if kind==104 {16.0}else{14.5}
+    ui.Font {size_pt:size,face:face_id,explicit_face:true}
+}
+// Runs carry one style byte, a preceding-space flag and the UTF-8 text.
+// Measure with the same face used for the glyphs. Keep code on one line
+// when possible, and let native text wrapping handle oversized tokens.
+fn rich(mut v:ui.View<Msg>,p:Palette,s:Desktop,i:u64) {
+    let (_,_,_,width)=document(v.width(),s.collapsed)
+    let runs=split(s.rows[i+3],31)
+    v.col_ix(i,ui.Box {}) {mut v =>
+        let at=0u64
+        while at<runs.len() {
+            let start=at
+            let x=0.0
+            while at<runs.len() {
+                let bytes:[u8]=runs[at]
+                if bytes.len()<3 {return}
+                let w=v.measure_bytes(bytes[2..],run_font(bytes[0]))+(if bytes[0]==99 {9.0}else{0.0})+(if bytes[1]==49 && at!=start {4.0}else{0.0})
+                if at!=start && x+w>width {break}
+                x+=w
+                at+=1
+            }
+            v.row_ix(start,ui.Box {align:.Center}) {mut v =>
+                for j in start..at {
+                    let bytes:[u8]=runs[j]
+                    let k=bytes[0]
+                    let value=std.text.from_utf8_lossy(bytes[2..])
+                    let ink=if k==113 {p.soft}else if k==108 {p.accent}else{p.label}
+                    if j!=start && bytes[1]==49 {v.spacer("gap${j}",fixed(4.0),fixed(1.0))}
+                    let font=run_font(k)
+                    let st=v.style(ui.Style {color:.Some(color(ink)),font:ui.Font {line_height:if k==99 {19.0}else{22.0},trim_line_height:false,..font}})
+                    if k==99 {
+                        let chip=v.style(ui.Style {bg:.Some(color(p.hover)),radius:3.0})
+                        v.col_ix(j,ui.Box {style:chip,w:if x>width {.Fill}else{.Hug},pad:ui.Insets.xy(4.0,1.0)}) {mut v =>
+                            v.label_styled(value,st)
+                        }
+                    } else {v.label_styled(value,st)}
+                }
+            }
+        }
+    }
 }
 fn copy_message(mut v:ui.View<Msg>,p:Palette,i:u64) {
     let st=v.style(ui.Style {radius:4.0,hover_bg:.Some(color(p.hover))})
@@ -451,6 +524,20 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
     let area = s.rows[i]
     if kind=="composer" || kind=="history" || kind=="modal" || kind=="child" {return}
     if kind=="date" || kind=="send" {return}
+    if kind=="rich" {rich(mut v,p,s,i)
+        return}
+    if kind=="code" {
+        let block=v.style(ui.Style {bg:.Some(color(p.rail)),radius:6.0})
+        v.col_ix(i,ui.Box {style:block,pad:ui.Insets.xy(13.0,9.0),gap:5.0}) {mut v =>
+            v.row("header",ui.Box {align:.Center}) {mut v =>
+                text(mut v,if key=="" {"Code"}else{key},12.0,p.soft,ui.FACE_MEDIUM)
+                v.spacer("space",.Fill,fixed(1.0))
+                copy_message(mut v,p,i+3)
+            }
+            reading(mut v,value,p.label,ui.FACE_MONO,13.0,19.0)
+        }
+        return
+    }
     if kind=="prompt" || kind=="speaker" || kind=="prose" || kind=="activity" || kind=="activity-open" || kind=="branch" || kind=="branch-open" {
         chat_entry(mut v,p,s,i)
         return
@@ -636,31 +723,70 @@ fn command(mut v:ui.View<Msg>, p:Palette, key:str, name:str, symbol:str) {
         if name != "" {text(mut v,name,13.0,if outlined {p.label}else{p.soft},ui.FACE_MEDIUM)}
     }
 }
+fn menu_label(mut v:ui.View<Msg>,p:Palette,name:str,n:i32) {
+    let st=v.style(ui.Style {radius:4.0,hover_bg:.Some(color(p.hover))})
+    v.row(name,ui.Box {style:st,w:fixed(44.0),h:fixed(28.0),align:.Center,justify:.Center}) {mut v =>
+        v.on_click(.Menu(n))
+        text(mut v,name,13.0,p.label,ui.FACE_REGULAR)
+    }
+}
+fn nav_icon(mut v:ui.View<Msg>,p:Palette,name:str,enabled:bool,move action:Msg) {
+    let st=v.style(ui.Style {radius:4.0,hover_bg:.Some(color(if enabled {p.hover}else{p.paper}))})
+    v.row(name,ui.Box {style:st,w:fixed(32.0),h:fixed(30.0),align:.Center,justify:.Center}) {mut v =>
+        if enabled {v.on_click(move action)}
+        glyph(mut v,name,if enabled {p.label}else{p.line})
+    }
+}
 fn top(mut v:ui.View<Msg>,s:Desktop,p:Palette,project:str) {
     let rule = surface(mut v,p.line)
-    v.row("bar",ui.Box { h:fixed(43.0),align:.Center,pad:ui.Insets.xy(16.0,0.0),gap:8.0 }) { mut v =>
-        v.row("brand",ui.Box {w:.Hug,h:fixed(30.0),gap:6.0,align:.Center}) { mut v =>
-            v.on_click(.Click("home"))
-            mark(mut v,p)
-            text(mut v,"Prism",19.0,p.label,17u8)
+    let compact=v.width()<=1080.0
+    let back=tag(s,"back")>0
+    let forward=tag(s,"forward")>0
+    if tag(s,"modal")==0 {
+        if back {v.key(.Left,ui.Mods {opt:true},.Click("back"))}
+        if forward {v.key(.Right,ui.Mods {opt:true},.Click("forward"))}
+        if project!="" {
+            v.key(.Char {ch:'b'},ui.Mods {cmd:true},if compact {.Navigation}else{.Sidebar})
+            v.key(.Char {ch:'b'},ui.Mods {ctrl:true},if compact {.Navigation}else{.Sidebar})
         }
-        v.spacer("pad",fixed(2.0),fixed(1.0))
-        v.rect("sep",ui.Box {w:fixed(1.0),h:fixed(18.0),style:rule})
-        command(mut v,p,"home","All projects",if project!="" {"home"}else{""})
-        if project != "" {
-            text(mut v,"›",15.0,p.soft,ui.FACE_REGULAR)
-            text(mut v,project,13.0,p.label,ui.FACE_REGULAR)
+        v.key(.Char {ch:'f'},ui.Mods {opt:true},.Menu(1))
+        v.key(.Char {ch:'e'},ui.Mods {opt:true},.Menu(2))
+        v.key(.Char {ch:'v'},ui.Mods {opt:true},.Menu(3))
+    }
+    // Keep both hit regions in sync with prism_frame in pipe.c.
+    v.row("bar",ui.Box {h:fixed(44.0),align:.Center}) {mut v =>
+        v.row("left",ui.Box {w:fixed(348.0),align:.Center}) {mut v =>
+            v.row("brand",ui.Box {w:fixed(102.0),pad:ui.Insets {left:12.0},h:fixed(32.0),gap:5.0,align:.Center}) {mut v =>
+                v.on_click(.Click("home"))
+                mark(mut v,p)
+                text(mut v,"Prism",18.0,p.label,17u8)
+            }
+            menu_label(mut v,p,"File",1)
+            menu_label(mut v,p,"Edit",2)
+            menu_label(mut v,p,"View",3)
+            v.spacer("pad",fixed(8.0),fixed(1.0))
+            v.rect("sep",ui.Box {w:fixed(1.0),h:fixed(17.0),style:rule})
+            v.spacer("gap",fixed(6.0),fixed(1.0))
+            nav_icon(mut v,p,"sidebar",project!="",if compact {.Navigation}else{.Sidebar})
+            nav_icon(mut v,p,"home",back,.Click("back"))
+            nav_icon(mut v,p,"forward",forward,.Click("forward"))
         }
-        v.spacer("push",.Fill,fixed(1.0))
-        if s.pending { text(mut v,"Working…",13.0,p.soft,ui.FACE_REGULAR) }
-        else if s.hint!="" {text(mut v,s.hint,13.0,p.positive,ui.FACE_REGULAR)}
+        v.row("drag",ui.Box {w:.Fill,align:.Center,justify:.Center}) {mut v =>
+            let title=if s.pending {"Working…"}else if s.hint!="" {s.hint}else if project=="" {"All projects"}else{project}
+            if v.measure_text(title,ui.Font {size_pt:13.0}) < v.width()-910.0 {
+                text(mut v,title,13.0,p.soft,ui.FACE_MEDIUM)
+            }
+        }
         let i = tag(s,"layout")+4u64
         let labels = split(s.rows[i+3],31)
-        command(mut v,p,"panel:commands","Ctrl+K","")
-        command(mut v,p,"panel:usage","Usage","panel:usage")
-        if labels.len()>2 {command(mut v,p,"panel:updates",labels[2],"panel:updates")}
-        command(mut v,p,"theme","",if s.rows[2]=="light" {"moon"}else{"theme"})
-        command(mut v,p,"add","Add project","add")
+        v.row("right",ui.Box {w:fixed(360.0),align:.Center,gap:2.0}) {mut v =>
+            command(mut v,p,"panel:commands","Ctrl+K","")
+            command(mut v,p,"panel:usage","Usage","panel:usage")
+            if labels.len()>2 {command(mut v,p,"panel:updates",labels[2],"panel:updates")}
+            command(mut v,p,"theme","",if s.rows[2]=="light" {"moon"}else{"theme"})
+            command(mut v,p,"add","Add project","add")
+        }
+        v.spacer("caption",fixed(186.0),fixed(1.0))
     }
     v.rect("edge",ui.Box {h:fixed(1.0),style:rule})
 }
@@ -689,11 +815,7 @@ fn draw(s: Desktop, mut v: ui.View<Msg>) {
     let compact = width<=1080.0
     let pad = if compact {36.0}else{clamp(width*0.05,30.0,76.0)}
 
-    let sidebar = clamp(width*0.15,170.0,224.0)
-    let right = if compact {242.0}else{clamp(width*0.21,236.0,312.0)}
-    let available=width-right-(if compact {0.0}else{sidebar})
-    let gutter=if compact {22.0}else{clamp(width*0.03,24.0,56.0)}
-    let inset=if available>750.0+gutter*2.0 {(available-750.0)*0.5}else{gutter}
+    let (sidebar,right,inset,_)=document(width,s.collapsed)
     let compose = v.style(ui.Style { bg:.Some(color(p.field)),border_w:1.0,border:.Some(color(p.line)),radius:6.0 })
     v.stack("root",ui.Box {h:.Fill}) {mut v =>
         if tag(s,"modal")==0 {
@@ -705,10 +827,9 @@ fn draw(s: Desktop, mut v: ui.View<Msg>) {
             top(mut v,s,p,s.rows[meta+3])
             if mode == "workspace" {
                 v.row("panes",ui.Box {h:.Fill}) { mut v =>
-                    if !compact {navigation(mut v,s,p,sidebar)}
+                    if !compact && !s.collapsed {navigation(mut v,s,p,sidebar)}
                     v.col("document",ui.Box { h:.Fill,pad:ui.Insets.xy(inset,0.0),gap:9.0 }) { mut v =>
                         v.row("heading",ui.Box {h:fixed(45.0),align:.Center,gap:6.0}) {mut v =>
-                            if compact {button(mut v,p,"show-nav","Projects",.Navigation,false)}
                             zone(mut v,s,p,"heading")
                             v.spacer("push",.Fill,fixed(1.0))
                             command(mut v,p,"panel:settings","","panel:settings")
@@ -775,7 +896,7 @@ fn draw(s: Desktop, mut v: ui.View<Msg>) {
         }
         if tag(s,"modal")>0 {
             let dim = v.style(ui.Style {overlay:true,bg:.Some(ui.Color.from_rgb(0x100E0A,0.396))})
-            v.row("overlay",ui.Box {h:.Fill,style:dim}) {mut v =>
+            v.row("overlay",ui.Box {h:.Fill,style:dim,pad:ui.Insets {top:44.0}}) {mut v =>
                 v.key(.Escape,ui.Mods {},.Click("panel:"))
                 v.col("shade",ui.Box {h:.Fill}) {mut v => v.on_click(.Click("panel:"))}
                 v.rect("divider",ui.Box {w:fixed(1.0),h:.Fill,style:rule})
@@ -790,15 +911,37 @@ pub fn main() -> u8 {
     provide { Wire, ui.WindowHost } {
         let s = Desktop { rows: Vec.with_capacity<str>(0) }
         let data = std.bytes.Bytes.zeroed(4_194_304)
-        let win = ui.Window.open(1160.0,720.0,"Prism",.Dark,.Standard { min_w_pt: 990.0,min_h_pt: 620.0 })
+        let win = ui.Window.open(1160.0,720.0,"Prism",.Dark,.Standard { unified_toolbar:true,min_w_pt: 990.0,min_h_pt: 620.0 })
         defer win.close()
         if !win.is_open() { return 2 }
         let _ = win.font(16u8,"Georgia",0u8)
         let _ = win.font(17u8,"Georgia",3u8)
+        let _ = win.font(18u8,"SegoeUI-Italic",0u8)
+        let _ = win.font(19u8,"SegoeUI-BoldItalic",3u8)
+        let light=false
         let scene = ui.Scene.open<Msg>(512,1160.0,720.0)
         let previous = ui.Id.none()
         let events = std.buf.filled<ui.engine.HostEvent>(32,ui.engine.HostEvent { kind: 0,mods: 0,a: 0,b: 0,t_ns: 0 })
         loop {
+            Wire.frame(win.host_handle())
+            if s.menu!=0 {
+                let flags=0i32
+                if tag(s,"back")>0 {flags+=1}
+                if tag(s,"forward")>0 {flags+=2}
+                if s.rows[tag(s,"layout")+2]=="workspace" {flags+=4}
+                let id=Wire.menu(win.host_handle(),s.menu,flags)
+                s.menu=0
+                if id>=4 && id<=7 {
+                    // Route through the window so cut/copy/paste use the OS clipboard.
+                    let ch=if id==4 {120i32}else if id==5 {99i32}else if id==6 {118i32}else{97i32}
+                    let _=win.route_event_with(ui.engine.HostEvent {kind:ui.engine.EV_KEY,mods:1,a:ch,b:0,t_ns:0},mut scene,mut s,draw,on)
+                } else if id==10 {
+                    if Wire.narrow(win.host_handle()) {s.nav_open=!s.nav_open}else{s.collapsed=!s.collapsed}
+                } else if id!=0 && id!=3 {
+                    s.action=if id==1 {"home"}else if id==2 {"add"}else if id==8 {"back"}else if id==9 {"forward"}else if id==11 {"panel:commands"}else{"theme"}
+                }
+                scene.invalidate()
+            }
             if s.expand > 0 {
                 if s.expand < s.rows.len() {
                     let edited = std.bytes.Bytes.zeroed(65536)
@@ -828,6 +971,10 @@ pub fn main() -> u8 {
                 let waiting_patch = tag(s,"patch-head")>0 && tag(s,"patch-picked")==0 && tag(s,"patch-file")==0
                 let streaming = !s.pending
                 if !receive(mut s,data.view_range(0,count.to_u64())) { return 4 }
+                if (s.rows[2]=="light")!=light {
+                    light=!light
+                    let _=win.set_theme(if light {.Light}else{.Dark})
+                }
                 if !was_dialog && tag(s,"modal")>0 {previous = scene.focused()}
                 search_focus = !was_dialog && tag(s,"search")>0
                 restore = was_dialog && tag(s,"modal")==0

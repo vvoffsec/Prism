@@ -3,7 +3,7 @@ Package {
     entry: "prism.main"
     version: "0.1.0"
     ffi: .Some { value: Ffi {
-        symbols: ["prism_poll", "prism_send", "prism_copy", "prism_editor"]
+        symbols: ["prism_poll", "prism_send", "prism_copy", "prism_editor", "prism_frame", "prism_menu", "prism_narrow"]
         windows: Link { c_sources: ["pipe.c"], c_flags: ["-std=c23"], libs: ["user32", "gdi32"] }
     } }
     deps: [

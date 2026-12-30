@@ -4,6 +4,65 @@
 #include <windows.h>
 #include <stdint.h>
 
+extern void *blood_win_hwnd_for_host(uint64_t);
+extern uint32_t blood_win_set_titlebar(void *,float,uint32_t,const float *,uint32_t);
+
+bool prism_narrow(uint64_t host) {
+    HWND w = blood_win_hwnd_for_host(host);
+    RECT box;
+    return w && GetClientRect(w,&box) && box.right*96 <= 1080*GetDpiForWindow(w);
+}
+
+// Mirror the two Blood control groups in logical coordinates. The center and
+// the 48 DIPs before the system buttons remain draggable, including at 150%.
+void prism_frame(uint64_t host) {
+    HWND w = blood_win_hwnd_for_host(host);
+    RECT box;
+    if (!w || !GetClientRect(w, &box)) return;
+    unsigned dpi = GetDpiForWindow(w);
+    static int last;
+    static unsigned scale;
+    if (!dpi || (box.right == last && scale == dpi)) return;
+    float width = box.right * 96.f / dpi;
+    float rects[] = {0,0,348,44, width-546,0,360,44};
+    if (blood_win_set_titlebar(w,44,0,rects,2)) {
+        last = box.right;
+        scale = dpi;
+    }
+}
+
+// Native popups retain Windows keyboard navigation and dismiss on Escape.
+int32_t prism_menu(uint64_t host, int32_t which, int32_t flags) {
+    HWND w = blood_win_hwnd_for_host(host);
+    if (!w || which < 1 || which > 3) return 0;
+    HMENU m = CreatePopupMenu();
+    if (!m) return 0;
+    if (which == 1) {
+        AppendMenuW(m,0,1,L"&All projects");
+        AppendMenuW(m,0,2,L"Add &project...");
+        AppendMenuW(m,MF_SEPARATOR,0,NULL);
+        AppendMenuW(m,0,3,L"&Close window\tAlt+F4");
+    } else if (which == 2) {
+        AppendMenuW(m,0,4,L"Cu&t\tCtrl+X");
+        AppendMenuW(m,0,5,L"&Copy\tCtrl+C");
+        AppendMenuW(m,0,6,L"&Paste\tCtrl+V");
+        AppendMenuW(m,0,7,L"Select &all\tCtrl+A");
+    } else {
+        AppendMenuW(m,flags&1?0:MF_GRAYED,8,L"&Back\tAlt+Left");
+        AppendMenuW(m,flags&2?0:MF_GRAYED,9,L"&Forward\tAlt+Right");
+        AppendMenuW(m,flags&4?0:MF_GRAYED,10,L"Toggle &sidebar\tCtrl+B");
+        AppendMenuW(m,0,11,L"&Command palette\tCtrl+K");
+        AppendMenuW(m,0,12,L"Switch &theme");
+    }
+    int dpi = GetDpiForWindow(w);
+    POINT anchor = {MulDiv(102+44*(which-1),dpi,96),MulDiv(40,dpi,96)};
+    ClientToScreen(w,&anchor);
+    int id = TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,anchor.x,anchor.y,0,w,NULL);
+    DestroyMenu(m);
+    if (id==3) PostMessageW(w,WM_CLOSE,0,0);
+    return id;
+}
+
 int32_t prism_poll(uint8_t *dst, size_t capacity) {
     static uint32_t length, used;
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE);

@@ -126,6 +126,28 @@ impl Desk {
         match op {
             _ if op.starts_with("review-") => self.review_action(core, &db, op, arg)?,
             "home" => self.open("", ""),
+            "back" | "forward" => {
+                let (from, to) = if op == "back" {
+                    (&mut self.back, &mut self.forward)
+                } else {
+                    (&mut self.forward, &mut self.back)
+                };
+                let (project, thread) = from.last().cloned().ok_or("No history")?;
+                if !project.is_empty() {
+                    if project != self.project {
+                        run(Action::Open {
+                            id: project.clone(),
+                        })?;
+                    }
+                    if !thread.is_empty() && db.job(&thread)?.project != project {
+                        return Err("Thread no longer belongs to this project.".into());
+                    }
+                }
+                from.pop();
+                Self::remember(to, (&self.project, &self.thread));
+                self.navigate(&project, &thread);
+                self.archive = db.job(&thread).is_ok_and(|j| j.archived);
+            }
             "test-model" => {
                 let route = db.selected();
                 if route.fingerprint.as_deref() != Some(arg) {

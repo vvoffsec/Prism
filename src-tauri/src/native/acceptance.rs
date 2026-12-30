@@ -171,6 +171,7 @@ impl Window {
             "review-save" => "note",
             "review-setup" => "changes",
             "review-start" => "preview",
+            "patch:0" => "markdown",
             _ => "",
         };
         if !capture.is_empty() || action.starts_with('@') {
@@ -764,6 +765,10 @@ fn phase3() {
     git::add(&p.root, &wt, &j.branch(), &j.base).unwrap();
     fs::write(wt.join("list.txt"), "plum\n").unwrap();
     fs::write(wt.join("secret.txt"), "Private draft").unwrap();
+    let path = w.core.chat_path(&j.id).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let sample = "### Fruit changes\n\nUpdated **one file** in `list.txt` and checked *both* the staged version and the original checkout. Run `git diff` to compare.\n\n```rust\nlet fruit = \"plum\";\n```";
+    fs::write(path,serde_json::json!({"cut":false,"entries":[{"id":"1","kind":"assistant","status":"completed","text":sample,"at":j.at,"detail":""}]}).to_string()).unwrap();
     // Block all starts. Exercise the real queue and preview with no provider calls.
     w.core
         .change(|db| {
@@ -773,6 +778,13 @@ fn phase3() {
         })
         .unwrap();
     w.click(&format!("thread:{}", j.id));
+    assert!(w.frame().data.contains("c1list.txt"));
+    assert!(w.frame().data.contains("code\0rust\0let fruit"));
+    w.submit("back", "", "@back");
+    assert!(w.desk.thread.is_empty());
+    w.submit("forward", "", "@forward");
+    assert_eq!(w.desk.thread, j.id);
+    assert!(!w.frame().buttons.contains("forward"));
     let start = std::time::Instant::now();
     while !w.frame().buttons.contains("patch:1") {
         assert!(

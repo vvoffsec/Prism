@@ -21,7 +21,11 @@ if count > 0 && s.testing {
         }
         i += 4
     }
-    if action == "panel:commands" {
+    if action == "@back" {
+        scene.input_with(mut s,.Key {key:.Left,mods:ui.Mods {opt:true}},draw,on)
+    } else if action == "@forward" {
+        scene.input_with(mut s,.Key {key:.Right,mods:ui.Mods {opt:true}},draw,on)
+    } else if action == "panel:commands" {
         scene.input_with(mut s,.Key {key:.Tab,mods:ui.Mods {}},draw,on)
         if scene.focused().is_none() {return 10}
         scene.input_with(mut s,.Key { key:.Char {ch:'k'},mods:ui.Mods {ctrl:true} },draw,on)

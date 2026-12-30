@@ -79,16 +79,9 @@ impl Frame {
         self.emit(kind, "", s.as_ref())
     }
     fn prose(&mut self, text: &str) {
-        // Limit the number of layout nodes produced by one streamed message.
-        if text.matches("\n\n").count() > 32 {
-            self.text("prose", text);
-            return;
-        }
-        for part in text.split("\n\n").filter(|p| !p.trim().is_empty()) {
-            self.text("prose", part.trim_end());
-        }
+        markdown::render(self, text);
     }
-    // Keep the original message for Copy. Render only text and fenced code.
+    // The speaker's Copy command always has the original source.
     fn message(&mut self, author: &str, entry: &crate::chat::Entry) {
         let state = if entry.status == "incomplete" {
             "   Interrupted"
@@ -106,29 +99,7 @@ impl Frame {
             &entry.text,
             &format!("{}\x1f{time}{state}", author.replace('\x1f', " ")),
         );
-        if entry.text.matches("```").count() > 64 {
-            self.prose(&entry.text);
-            return;
-        }
-        for (i, part) in entry.text.split("```").enumerate() {
-            if part.is_empty() {
-                continue;
-            }
-            if i % 2 == 1 {
-                let code = part
-                    .split_once('\n')
-                    .filter(|(language, _)| {
-                        language.len() <= 24
-                            && language
-                                .chars()
-                                .all(|c| c.is_ascii_alphanumeric() || "-+#_".contains(c))
-                    })
-                    .map_or(part, |(_, code)| code);
-                self.text("copy", code.trim_end_matches('\n'));
-            } else {
-                self.prose(part.trim());
-            }
-        }
+        self.prose(&entry.text);
     }
     pub(super) fn line(&mut self) {
         self.text("line", "")
@@ -270,6 +241,12 @@ impl Desk {
             ("theme", if db.theme == "dark" { "Light" } else { "Dark" }),
             ("add", "Add project"),
         ]);
+        for (name, stack) in [("back", &self.back), ("forward", &self.forward)] {
+            if !stack.is_empty() && self.panel.is_empty() {
+                f.buttons.insert(name.into());
+                f.emit(name, "", "");
+            }
+        }
         f.zone = "feed";
         if self.panel.is_empty() && !self.message.is_empty() {
             f.text("warn", &self.message);
