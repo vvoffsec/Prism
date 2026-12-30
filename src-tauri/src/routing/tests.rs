@@ -348,6 +348,18 @@ fn ai_exclusion_local_requests_and_provider_windows_are_independent() {
             .is_some()
     );
     assert!(rule_request("From now on use local workers for tests"));
+    for request in [
+        "Change Model rules",
+        "Edit the model rules",
+        "Update routing rules",
+    ] {
+        assert!(rule_request(request));
+        assert!(pick(&db, request, None)
+            .expected
+            .blocked
+            .unwrap()
+            .contains("Model rules"));
+    }
     db.jobs[0].route.model = crate::quota::CLAUDE.into();
     assert!(pick(&db, "Fine-tune a language model", None)
         .expected

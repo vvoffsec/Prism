@@ -68,8 +68,8 @@ function usePreview(
   }, [input, key]);
   return { key, ...(response?.key === key ? response : {}) };
 }
-function destination(d: Decision, lanes: Lane[]) {
-  return lanes.find((l) => l.id === d.mode)?.label || d.mode;
+export function destination(d: Pick<Decision, "mode">, lanes: Lane[]) {
+  return lanes.find((l) => l.id === d.mode)?.label || "Unavailable model";
 }
 
 export function RoutedBatch({
@@ -183,7 +183,7 @@ export function RoutedBatch({
                   : d?.source === "manual"
                     ? "Manual"
                     : d
-                      ? "Plan model"
+                      ? "Planning model"
                       : "Checking…"}
               </small>
               {d?.risk_level === "high" && (
@@ -361,7 +361,7 @@ export function RuleEditor({
             <h3>Proposed order</h3>
             {proposal.rows.map((r, i) => (
               <p key={i}>
-                {i + 1}. {r.phrases} → {r.mode}
+                {i + 1}. {r.phrases} → {destination(r, lanes)}
                 {!r.enabled ? " · disabled" : ""}
               </p>
             ))}

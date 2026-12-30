@@ -48,7 +48,7 @@ import {
   type Project,
   type Snapshot,
 } from "./ipc";
-import { RuleEditor, RoutedBatch } from "./Routing";
+import { destination, RuleEditor, RoutedBatch } from "./Routing";
 import "./styles.css";
 const WorkerChat = lazy(() => import("./WorkerChat"));
 type Panel =
@@ -696,7 +696,7 @@ function Thread({
   draft: string;
   edit: (s: string) => void;
 }) {
-  const { run, open, db, busy } = useApp();
+  const { run, open, db, busy, lanes } = useApp();
   return (
     <section className="detail">
       <div className="row wrap">
@@ -718,7 +718,7 @@ function Thread({
       </div>
       {j.decision && (
         <small>
-          {j.decision.reason} · {j.decision.mode} · Revision{" "}
+          {j.decision.reason} · {destination(j.decision, lanes)} · Revision{" "}
           {j.decision.revision}
         </small>
       )}

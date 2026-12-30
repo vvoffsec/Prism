@@ -2,7 +2,7 @@ import { test, expect, Page } from "@playwright/test";
 async function fixture(page: Page, empty = false) {
   await page.addInitScript((empty) => {
     const lanes = [
-      ["coordinator", "Plan model", ""],
+      ["coordinator", "Planning model", ""],
       ["codex-luna", "GPT-6 Luna", "gpt-6-luna"],
       ["codex-astra", "GPT-6.3 Astra", "gpt-6.3-astra"],
       ["codex-daybreak", "Sol · Daybreak Blue", "gpt-6-sol"],
@@ -229,7 +229,7 @@ async function fixture(page: Page, empty = false) {
                   model: lane.model || "gpt-6-luna",
                   local: mode === "local/gguf",
                 },
-                reason: rule ? "Rule match" : "Plan model",
+                reason: rule ? "Rule match" : "Planning model",
                 revision: policy.revision,
                 risk_level: t.prompt.includes("permissions") ? "high" : "low",
                 blocked: lane.unavailable,
@@ -505,7 +505,7 @@ test("routing rules preview, ordered changes, manual choice and risk review", as
     "codex-astra",
   );
   await drawer.getByLabel("Enable rule 1").uncheck();
-  await expect(drawer.locator(".ruleTest b")).toHaveText("Plan model");
+  await expect(drawer.locator(".ruleTest b")).toHaveText("Planning model");
   await drawer.getByRole("button", { name: "Add rule" }).click();
   await drawer.getByLabel("Rule 5 destination").selectOption("codex-luna");
   await drawer.getByLabel("Rule 5 phrases").fill("local index");
@@ -576,6 +576,7 @@ test("proposed rules are drafts until saved", async ({ page }) => {
   await d.getByText("Draft a rule with Codex").click();
   await d.getByLabel("Rule request").fill("Route orchard guide to Luna");
   await d.getByText("Preview with Luna").click();
+  await expect(d.getByText("1. orchard guide → GPT-6 Luna")).toBeVisible();
   await expect(row).toHaveValue(original);
   await d.getByText("Discard", { exact: true }).click();
   await expect(row).toHaveValue(original);

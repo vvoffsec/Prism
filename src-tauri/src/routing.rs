@@ -79,7 +79,7 @@ pub const LANES: [Lane; 8] = [
     Lane {
         id: "coordinator",
         cli: "codex",
-        label: "Plan model",
+        label: "Planning model",
         model: "",
         unavailable: None,
     },
@@ -172,6 +172,12 @@ pub fn rule_request(text: &str) -> bool {
         "always use",
         "update routing rules",
         "change routing rules",
+        "update model rules",
+        "change model rules",
+        "edit model rules",
+        "update the model rules",
+        "change the model rules",
+        "edit the model rules",
         "save as a rule",
     ]
     .iter()
@@ -284,7 +290,7 @@ impl Db {
                     format!("Kev · {:.0}%", k.confidence * 100.),
                 )
             }
-            _ => ("coordinator", "default", "No match · plan model".into()),
+            _ => ("coordinator", "default", "No match · planning model".into()),
         };
         let dest = lane(mode)?;
         let local =
