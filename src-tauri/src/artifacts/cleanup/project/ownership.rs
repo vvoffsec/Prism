@@ -23,7 +23,7 @@ pub enum Status {
     Interrupted,
 }
 impl Status {
-    fn build_report(self) -> bool {
+    pub(super) fn build_report(self) -> bool {
         matches!(
             self,
             Self::CompilerOutput | Self::Esbuild | Self::TypeScript | Self::MsBuild | Self::CMake

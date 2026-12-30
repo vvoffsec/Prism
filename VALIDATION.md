@@ -2,6 +2,18 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Phase 4I automatic recovery of project files
+
+In a disposable desktop profile, the driver enabled **Edits and builds** in three projects. Four GPT-6 Luna workers ran concurrently. Two Git worktrees produced an esbuild bundle and TypeScript output. Two ordinary folders produced an MSBuild DLL and a CMake Ninja archive. Each worker also added a declared temporary test and a deliverable.
+
+After the required checks and acceptance, Prism moved all four build outputs and four tests to recovery without individual move clicks. The driver read persisted records, compared saved files to their pre-acceptance bytes and restored every file from Project settings. It checked that a second acceptance notification left those files in place. The original Git checkout, deliverables, pre-existing folder files and sibling results stayed intact. Private scratch automation was on for two tasks and off for two.
+
+After restoration, the open desktop averaged **65.8 MiB** of idle private working set across 80 samples, peaking at 65.9 MiB. Measurement covered the first minute after 15 seconds of settling, without restarting Prism. Idle commit averaged 134.2 MiB and GPU allocations peaked at 55.8 MiB, both measured separately. Across 17 four-worker samples, Prism averaged 64.4 MiB. The full process tree averaged 548.8 MiB and peaked at 824.1 MiB. The 100 MiB gate applies to idle private working set.
+
+The first live attempt stopped before acceptance when the Codex PowerShell wrapper included `-NoProfile`. The bundle stayed unverified. The completed run used the standard wrapper. Offline regression tests checked both wrapper variants and rejected unknown flags. Live testing used two four-worker batches in total. The fixture supplied the batch, private scratch probes and simulated independent Git approvals. It did not test live planning or review.
+
+An offline desktop test repeated the workflow using four local workers and synthetic file edits. Filesystem tests covered duplicate notifications, disabled and replaced policies, stale or absent claims, pending reviews and dependents, overlapping folders, tracked files, active sibling writers, collisions, partial success and restoration after reopening the profile. Project recovery never participates in automatic expiry.
+
 ## Phase 4H JavaScript, TypeScript, .NET and CMake
 
 Four concurrent GPT-6 Luna workers ran in the open native desktop. JavaScript and TypeScript used separate worktrees in one Git repository. .NET and CMake used two ordinary folders. Prism matched all four new build outputs to tool reports and all four temporary tests to exact Codex file additions. The desktop driver checked cancellation, individual moves and persisted recovery, then restored all eight files byte-for-byte. Deliverables, sibling outputs, the original Git checkout and pre-existing folder probes stayed intact.

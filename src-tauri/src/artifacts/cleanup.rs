@@ -572,6 +572,7 @@ pub fn change(core: &Host, id: &str, attempt: &str, restore: bool) -> Result<()>
 }
 
 pub fn after_accept(core: &Host, id: &str) -> Result<()> {
+    project::automatic::after_accept(core, id)?;
     let turns = {
         let d = core.db.lock().map_err(err)?;
         let j = d.job(id)?;

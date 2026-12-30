@@ -527,6 +527,8 @@ fn build_reports_must_be_fresh_and_match_the_exact_declared_file() {
     ] {
         for &reason in [
             "valid",
+            "no profile",
+            "extra wrapper flag",
             "other workspace",
             "failed",
             "changed",
@@ -573,9 +575,14 @@ fn build_reports_must_be_fresh_and_match_the_exact_declared_file() {
                 "missing flag" => case.cmd.replace("--listEmittedFiles", ""),
                 _ => case.cmd.into(),
             };
+            let flag = match reason {
+                "no profile" => " -NoProfile",
+                "extra wrapper flag" => " -NoProfile -Unknown",
+                _ => "",
+            };
             let mut item = command(
                 &f.work,
-                &format!(r#""C:\Program Files\PowerShell\7\pwsh.exe" -Command '{cmd}'"#),
+                &format!(r#""C:\Program Files\PowerShell\7\pwsh.exe"{flag} -Command '{cmd}'"#),
             );
             if reason == "occupied" {
                 fs::write(&out, "keep").unwrap();
@@ -655,7 +662,8 @@ fn build_reports_must_be_fresh_and_match_the_exact_declared_file() {
                 fs::write(&out, "edit").unwrap();
             }
             let r = obs.finish(true);
-            let expected = if reason == "valid" {
+            let valid = matches!(reason, "valid" | "no profile");
+            let expected = if valid {
                 case.status
             } else {
                 Status::Unverified
@@ -663,7 +671,7 @@ fn build_reports_must_be_fresh_and_match_the_exact_declared_file() {
             assert_eq!(r.declarations[0].status, expected, "{} {reason}", case.cmd);
             assert_eq!(
                 r.outputs.iter().any(|x| x.relative == Path::new(rel)),
-                reason == "valid",
+                valid,
                 "{} {reason}",
                 case.cmd
             );

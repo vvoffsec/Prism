@@ -24,6 +24,8 @@ pub use cleanup::project::ownership;
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Report {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_files: Option<cleanup::project::automatic::Policy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declarations: Vec<ownership::Declaration>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

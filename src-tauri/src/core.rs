@@ -353,6 +353,9 @@ impl Core {
             let id = &job.id;
             self.change(|db| {
                 crate::artifacts::ownership::reserve(db, &observation.report)?;
+                if !observation.report.declarations.is_empty() {
+                    observation.report.auto_files = db.project(&job.project)?.auto_files.clone();
+                }
                 let j = db
                     .jobs
                     .iter_mut()

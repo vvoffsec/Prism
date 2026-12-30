@@ -2,7 +2,7 @@
 
 A Windows desktop workspace for coordinating coding tasks in local folders or isolated Git worktrees. Blood renders the native Vellum interface in light or dark mode. Rust owns scheduling, Git, provider subprocesses and saved state. The two executables communicate through private standard I/O pipes.
 
-**Phase 4H preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
+**Phase 4I preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
 
 The [native desktop](desktop/) is the default. The [earlier prototype](experiments/blood-live/README.md) and the optional Tauri reference build remain available for comparisons.
 
@@ -55,17 +55,24 @@ Generated JavaScript, DLLs and static libraries require a matching declaration a
 
 For Rust builds, use [rustc artifact messages](https://doc.rust-lang.org/rustc/command-line-arguments.html#--json-configure-json-messages-printed-by-the-compiler) with `--error-format=json --json=artifacts`, or [Cargo reports](https://doc.rust-lang.org/cargo/reference/external-tools.html) with `cargo build` or `cargo check` and `--quiet --message-format=json`. Cargo must report a new artifact and a successful finish. Mixed or truncated output, cached products and hard-linked files cannot qualify. Prism does not change build flags or rerun commands.
 
-Contradictory evidence, incomplete or interrupted work and missing outputs do not authorize moves. No declaration permits automatic cleanup, overrides Git or folder approval, or grants the CLI extra access. Scratch retention remains separate.
+Contradictory evidence, incomplete or interrupted work and missing outputs do not authorize moves. A declaration alone grants no permission to move files. Git and folder checks still apply and the CLI receives no additional access. Scratch retention remains separate.
 
 ## Project file recovery
 
-In the native desktop, expand **Cleanup preview** after accepting a verified task. A file appearing during a turn does not identify its author. Inspect each path in your editor. For files you know are disposable, choose **Review move… → Move to recovery**. Every file needs separate confirmation. **Project settings → Quarantine and storage → Inspect** returns to the task. Choose **Restore file… → Return file** to undo a move.
+**Automatic moves are off by default.** Open **Project settings → Project file recovery → Set up automatic moves…** in the native desktop. Choose one of two options for that project.
+
+- **Exact edits only** requires a declared temporary file and a successful write whose reported contents matched the observed bytes.
+- **Edits and builds** also accepts supported build reports for declared temporary outputs. A report can identify an output path without proving who wrote each byte. Use this option only when you trust the project and its build tools. Neither option moves undeclared files, path-only writes or files whose creator is unconfirmed.
+
+Review the temporary paths in the task instructions before starting work. The setting is recorded at worker launch. Turning it off cancels pending automatic moves. Turning it back on applies to new turns only. Expand **Cleanup preview** to see candidates before approval and the outcome afterward. Prism checks the latest worker turn once, at verified acceptance. Running a test suite does not replace the worker turn. A later worker reply supersedes earlier declarations. There is no startup sweep or delayed retry.
+
+For manual moves, inspect each path and choose **Review move… → Move to recovery**. To undo either kind of move, open **Project settings → Quarantine and storage → Inspect**, then choose **Restore file… → Return file**. Each file moves independently. If a check fails, the file stays in the project and the preview shows the reason. A restored file stays put until you choose to move it manually.
 
 - **Git** requires an unchanged, clean revision with independent review. The selected file must be ignored, untracked and absent from the index and HEAD. Prism checks the exact path using [git ls-files](https://git-scm.com/docs/git-ls-files) and the committed tree. It never edits ignore rules to make files eligible.
 - **Ordinary folders** require **Check folder → Approve checked folder**. A folder within a Git repository needs a registered worktree instead. Prism compares the approved fingerprint and computes the expected contents without the selected file in one pass. After out-of-order restores, additional moves may wait until all files are back. Later edits do not inherit approval.
 - **Limits** include up to 12 suggestions per successful, fully observed turn, 16 MiB per file, 32 MiB of reads and a 350 ms observation budget between reads. The preview considers new build outputs such as `build/result.obj` and deliberately temporary test names such as `probe.tmp.test.js`. Existing files, ordinary tests, whole directories, links and incomplete inventories are excluded. If an old path vanished, a rename might look new, so the turn has no suggestions.
 - Each move uses a [Windows rename by handle](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info) to a unique file under `%LOCALAPPDATA%\dev.prism.workspace\project-recovery`. The profile and project must share a volume. The file identity, parent folders, contents and destination are checked again. Occupied paths block replacement. Interrupted moves require inspection of both locations. Restore held files before removing a checkout.
-- **Project recovery has no expiry or automatic cleanup.** A move tidies a workspace without freeing disk space. Keep backups and stop external tools that may need an output. Prism coordinates the jobs it knows about.
+- **Project recovery never expires.** A move tidies a workspace without freeing disk space. Keep backups and stop external tools that may need an output. Prism coordinates the jobs it knows about.
 
 ## Reversible scratch cleanup
 

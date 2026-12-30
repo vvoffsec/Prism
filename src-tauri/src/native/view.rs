@@ -189,6 +189,7 @@ impl Frame {
         Ok(())
     }
     fn observations(&mut self, j: &Job, db: &Db, desk: &Desk, core: &Host) {
+        use crate::artifacts::cleanup::project::automatic::{self, Outcome};
         use crate::artifacts::cleanup::{eligible, Location};
         let open = desk.expanded.contains("observations");
         let Some(last) = j.observations.last() else {
@@ -210,8 +211,31 @@ impl Frame {
             .flat_map(|r| &r.outputs)
             .filter(|x| x.held())
             .count();
-        let summary = if files > 0 {
+        let policy = db.project(&j.project).ok();
+        let planned = policy
+            .and_then(|p| {
+                automatic::planned(p, j).map(|(r, _)| {
+                    r.outputs
+                        .iter()
+                        .filter(|x| automatic::includes(p, j, r, x))
+                        .count()
+                })
+            })
+            .unwrap_or(0);
+        let kept = j
+            .observations
+            .iter()
+            .flat_map(|r| &r.outputs)
+            .filter(|x| matches!(x.automatic, Some(Outcome::Kept(_))))
+            .count();
+        let summary = if files > 0 && kept > 0 {
+            format!("{files} in recovery · {kept} kept in project")
+        } else if files > 0 {
             format!("Project files in recovery · {files}")
+        } else if kept > 0 {
+            format!("Automatic recovery skipped · {kept} kept in project")
+        } else if j.state == "Review" && planned > 0 {
+            format!("Verified acceptance can move {planned} to recovery")
         } else if held > 0 {
             format!("{held} in quarantine · Restore available")
         } else if reclaimed > 0 {
@@ -297,6 +321,24 @@ impl Frame {
                         Location::Original => "In project at last check",
                         _ => "Interrupted · Check both locations",
                     };
+                    match &x.automatic {
+                        Some(Outcome::Moved) => {
+                            self.text("note", "Moved automatically after verification")
+                        }
+                        Some(Outcome::Kept(reason)) => {
+                            self.text("warn", format!("Kept in project · {reason}"))
+                        }
+                        None if !tracked
+                            && j.state == "Review"
+                            && policy.is_some_and(|p| automatic::includes(p, j, r, x)) =>
+                        {
+                            self.text(
+                                "note",
+                                "Automatic recovery after verified acceptance · No expiry",
+                            )
+                        }
+                        _ => {}
+                    }
                     self.text(
                         "note",
                         format!("{} · {} bytes · {status}", x.kind(), x.bytes),
@@ -1114,7 +1156,7 @@ impl Desk {
                                 ("dismiss", "Cancel"),
                             ]);
                         } else {
-                            f.text("note","To enable scratch cleanup, review the work and check the folder. Prism reads files locally up to 64 MiB total and stores a fingerprint.");
+                            f.text("note","Review the work and check the folder to allow verified cleanup. Prism reads files locally up to 64 MiB total and stores a fingerprint. Manual acceptance keeps all files.");
                             f.button("check-folder", "Check folder");
                         }
                     }
@@ -1339,7 +1381,8 @@ impl Desk {
             f.input(self, &format!("task-{k}"), "Instructions", &t.prompt, true);
             match crate::artifacts::ownership::paths(&t.prompt) {
                 Ok(paths) if !paths.is_empty() => {
-                    f.text("note", format!("Temporary files · {} declared · Review each move", paths.len()));
+                    let mode=db.project(&j.project)?.auto_files.as_ref().map(|policy|policy.label()).unwrap_or("Review each move");
+                    f.text("note", format!("Temporary files · {} declared · {mode}", paths.len()));
                     for path in paths {
                         f.text("mono", path.to_string_lossy());
                     }
@@ -1475,6 +1518,24 @@ impl Desk {
                 f.text("title", "Project settings");
                 f.text("head", &p.name);
                 f.text("copy", p.root.to_string_lossy());
+                f.text("label", "Project file recovery");
+                if let Some(policy) = &p.auto_files {
+                    f.text(
+                        "note",
+                        format!("Automatic · {} · No expiry", policy.label()),
+                    );
+                    f.button("stop-auto-files", "Turn off automatic moves");
+                } else if self.confirm == format!("auto-files:{}", p.id) {
+                    f.text("warn","For future turns, move declared temporary files to recovery after verified acceptance? Exact edits must match the reported bytes. Build reports identify paths and cannot prove who wrote every byte.");
+                    f.row(&[
+                        ("enable-auto-files:edits", "Exact edits only"),
+                        ("enable-auto-files:builds", "Edits and builds"),
+                        ("dismiss", "Cancel"),
+                    ]);
+                } else {
+                    f.button("ask-auto-files", "Set up automatic moves…");
+                }
+                f.text("note",if p.direct {"Requires Check folder and approval. Restore files from Cleanup preview. Project recovery never expires."}else{"Requires independent approval and an accepted revision. Only ignored, untracked files can move. Restore from Cleanup preview."});
                 f.text("label", "Quarantine and storage");
                 f.button(
                     "cleanup-policy",

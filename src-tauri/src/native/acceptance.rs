@@ -177,6 +177,7 @@ impl Window {
             "accept" => "verified",
             op if op.starts_with("restore-scratch:") => "quarantine",
             "enable-expiry" => "retention",
+            "enable-auto-files:builds" => "automatic-settings",
             op if op.starts_with("hold-file-now:") => "project-move",
             op if op.starts_with("return-file:") => "project-recovery",
             op if op.starts_with("reclaim-now:") => "reclaim",
@@ -841,6 +842,17 @@ enum Scenario {
     Ownership,
     Sources,
     Toolchains,
+    Automatic,
+}
+#[test]
+#[ignore = "Four GPT-6 Luna builds followed by automatic recovery"]
+fn auto_files() {
+    run_observation(true, Scenario::Automatic)
+}
+#[test]
+#[ignore = "Four offline workers with synthetic exact file edits and automatic recovery"]
+fn auto_files_ui() {
+    run_observation(false, Scenario::Automatic)
 }
 #[test]
 #[ignore = "Four GPT-6 Luna workers with esbuild, TypeScript, .NET and CMake"]
@@ -871,8 +883,9 @@ fn run_observation(live: bool, scenario: Scenario) {
     let cleanup = scenario != Scenario::Observe;
     let expire = scenario == Scenario::Retention;
     let sources = scenario == Scenario::Sources;
-    let toolchains = scenario == Scenario::Toolchains;
-    let ownership = scenario == Scenario::Ownership || sources || toolchains;
+    let automatic = scenario == Scenario::Automatic;
+    let toolchains = scenario == Scenario::Toolchains || automatic && live;
+    let ownership = scenario == Scenario::Ownership || sources || toolchains || automatic;
     let models = if sources {
         ["gpt-6-luna", CLAUDE, GEMINI, "gpt-6-luna"]
     } else {
@@ -957,6 +970,22 @@ fn run_observation(live: bool, scenario: Scenario) {
         }
         projects.push(commands::add_folder(&w.core, &path).unwrap());
     }
+    if automatic {
+        for project in &projects[1..] {
+            w.click(&format!("project:{project}"));
+            w.click("panel:settings");
+            w.click("ask-auto-files");
+            w.click("dismiss");
+            assert!(w.db().project(project).unwrap().auto_files.is_none());
+            w.click("ask-auto-files");
+            w.click("enable-auto-files:edits");
+            w.click("stop-auto-files");
+            w.click("ask-auto-files");
+            w.click("enable-auto-files:builds");
+            assert!(w.db().project(project).unwrap().auto_files.is_some());
+            w.click("panel:");
+        }
+    }
     let fruits = ["lime", "pear", "kiwi", "plum"];
     w.core.change(|d| {
         for (index,((project,fruit),model)) in projects.iter().zip(fruits).zip(models).enumerate() {
@@ -1025,6 +1054,7 @@ fn run_observation(live: bool, scenario: Scenario) {
             let mut obs = Observation::start(&w.core.dir, &root);
             if ownership {
                 obs.declare(&j, p.direct).unwrap();
+                obs.report.auto_files = p.auto_files.clone();
                 w.core
                     .change(|d| {
                         artifacts::ownership::reserve(d, &obs.report)?;
@@ -1062,8 +1092,14 @@ fn run_observation(live: bool, scenario: Scenario) {
                 .unwrap();
             workers.push((child, obs));
         }
-        for (i, (mut child, obs)) in workers.into_iter().enumerate() {
+        for (i, (mut child, mut obs)) in workers.into_iter().enumerate() {
             assert!(child.wait().unwrap().success());
+            if automatic {
+                obs.codex_edit(&serde_json::json!({"type":"fileChange","status":"completed","changes":[
+                    {"path":"build/result.obj","kind":{"type":"add"},"diff":fruits[i]},
+                    {"path":"probe.tmp.test.js","kind":{"type":"add"},"diff":format!("// {}",fruits[i])}
+                ]}));
+            }
             let r = obs.finish(true);
             assert_eq!(
                 fs::read_to_string(r.scratch.as_ref().unwrap().join("probe.log")).unwrap(),
@@ -1115,7 +1151,7 @@ fn run_observation(live: bool, scenario: Scenario) {
                             CASES[index].status,
                         _ if sources && d.relative.ends_with("result.obj") =>
                             Status::CompilerOutput,
-                        _ if live => Status::Confirmed,
+                        _ if live || automatic => Status::Confirmed,
                         _ => Status::Declared,
                     },
                     "{}",
@@ -1192,7 +1228,7 @@ fn run_observation(live: bool, scenario: Scenario) {
             assert_eq!(
                 frame
                     .data
-                    .matches(if live {
+                    .matches(if live || automatic {
                         "Creation matched a Codex edit"
                     } else {
                         "Creator unconfirmed"
@@ -1207,9 +1243,24 @@ fn run_observation(live: bool, scenario: Scenario) {
         }
         w.click("expand:observations");
         if cleanup {
+            let expected = automatic.then(|| {
+                assert!(frame
+                    .data
+                    .contains("Automatic recovery after verified acceptance"));
+                let root = if project.direct {
+                    project.root.clone()
+                } else {
+                    w.core.wt(&j.id).unwrap()
+                };
+                report
+                    .outputs
+                    .iter()
+                    .map(|x| fs::read(root.join(&x.relative)).unwrap())
+                    .collect::<Vec<_>>()
+            });
             cleanup_turn(&mut w, j, project, fruits[index], index % 2 == 0);
             if files {
-                project_turn(&mut w, j, project, fruits[index]);
+                project_turn(&mut w, j, project, fruits[index], expected.as_deref());
                 for (n, other) in saved.jobs.iter().enumerate() {
                     let p = saved.project(&other.project).unwrap();
                     let root = if p.direct {
@@ -1384,7 +1435,7 @@ fn run_observation(live: bool, scenario: Scenario) {
     }
 }
 
-fn project_turn(w: &mut Window, j: &Job, p: &Project, fruit: &str) {
+fn project_turn(w: &mut Window, j: &Job, p: &Project, fruit: &str, expected: Option<&[Vec<u8>]>) {
     use crate::artifacts::cleanup::Location;
     let root = if p.direct {
         p.root.clone()
@@ -1393,16 +1444,25 @@ fn project_turn(w: &mut Window, j: &Job, p: &Project, fruit: &str) {
     };
     let r = &j.observations[0];
     let mut held = Vec::new();
-    for x in &r.outputs {
+    for (index, x) in r.outputs.iter().enumerate() {
         let key = &x.token;
         let path = root.join(&x.relative);
-        let data = fs::read(&path).unwrap();
         let dest = w.core.dir.join("project-recovery").join(key);
-        w.click(&format!("hold-file:{key}"));
-        w.click("dismiss");
-        assert!(path.is_file() && !dest.exists());
-        w.click(&format!("hold-file:{key}"));
-        w.click(&format!("hold-file-now:{key}"));
+        let data = if let Some(expected) = expected {
+            assert!(w
+                .frame()
+                .data
+                .contains("Moved automatically after verification"));
+            expected[index].clone()
+        } else {
+            let data = fs::read(&path).unwrap();
+            w.click(&format!("hold-file:{key}"));
+            w.click("dismiss");
+            assert!(path.is_file() && !dest.exists());
+            w.click(&format!("hold-file:{key}"));
+            w.click(&format!("hold-file-now:{key}"));
+            data
+        };
         assert!(!path.exists(), "{}", w.desk.message);
         assert_eq!(fs::read(&dest).unwrap(), data);
         assert_eq!(
@@ -1430,6 +1490,13 @@ fn project_turn(w: &mut Window, j: &Job, p: &Project, fruit: &str) {
         .outputs
         .iter()
         .all(|o| o.location == Location::Restored));
+    if expected.is_some() {
+        crate::artifacts::cleanup::after_accept(&w.core, &j.id).unwrap();
+        assert!(w.db().job(&j.id).unwrap().observations[0]
+            .outputs
+            .iter()
+            .all(|x| x.location == Location::Restored && x.automatic.is_some()));
+    }
     println!("Restored project output and temporary test for {fruit}");
 }
 

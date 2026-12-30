@@ -277,6 +277,8 @@ fn literal(raw: &str) -> Option<&str> {
     }
     let mut text = raw;
     if let Some((wrapper, command)) = raw.split_once(" -Command ") {
+        // Codex sometimes disables PowerShell profile loading per command.
+        let wrapper = wrapper.strip_suffix(" -NoProfile").unwrap_or(wrapper);
         let exe = wrapper.trim_matches('"').replace("\\\\", "\\");
         if !matches!(
             Path::new(&exe)

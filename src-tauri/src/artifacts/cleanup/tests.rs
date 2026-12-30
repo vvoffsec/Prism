@@ -1,5 +1,7 @@
 use super::*;
 #[cfg(not(feature = "webview"))]
+mod automatic_tests;
+#[cfg(not(feature = "webview"))]
 mod ownership_tests;
 #[cfg(not(feature = "webview"))]
 mod source_tests;
@@ -303,13 +305,18 @@ fn parallel_renames_never_touch_live_siblings_or_project_outputs() {
 #[cfg(not(feature = "webview"))]
 #[test]
 fn active_sibling_worktree_does_not_block_verified_owner_and_dirty_owner_is_held() {
-    sibling_worktree(false);
+    sibling_worktree(false, false);
 }
 
 #[cfg(not(feature = "webview"))]
 #[test]
 fn expiry_preserves_active_sibling_worktree() {
-    sibling_worktree(true);
+    sibling_worktree(true, false);
+}
+#[cfg(not(feature = "webview"))]
+#[test]
+fn auto_files_ignore_tracked_files_while_a_sibling_writes() {
+    sibling_worktree(false, true);
 }
 
 #[cfg(not(feature = "webview"))]
@@ -329,7 +336,7 @@ fn expire_with_sibling(c: &Host, task: &str, key: &str) {
 }
 
 #[cfg(not(feature = "webview"))]
-fn sibling_worktree(expire: bool) {
+fn sibling_worktree(expire: bool, automatic: bool) {
     use crate::{review::Record as Review, state::Route};
     let f = fixture();
     let c = host(f.home.clone());
@@ -358,6 +365,7 @@ fn sibling_worktree(expire: bool) {
         id: id(),
         root: f.work.clone(),
         common: git::identity(&f.work).unwrap().1,
+        auto_files: automatic.then(|| project::automatic::Policy::new(false)),
         head: git::head(&f.work).unwrap(),
         ..Default::default()
     };
@@ -383,7 +391,12 @@ fn sibling_worktree(expire: bool) {
     let other = c.wt(&sibling.id).unwrap();
     git::add(&p.root, &owner, &author.branch(), &p.head).unwrap();
     git::add(&p.root, &other, &sibling.branch(), &p.head).unwrap();
-    let obs = Observation::start(&f.home, &owner);
+    let mut obs = Observation::start(&f.home, &owner);
+    if automatic {
+        author.prompt = "@temporary build/out.obj\n@temporary kept.tmp.test.js".into();
+        obs.declare(&author, false).unwrap();
+        obs.report.auto_files = p.auto_files.clone();
+    }
     let own = obs.report.scratch.clone().unwrap();
     let adjacent = Observation::start(&f.home, &other);
     adjacent.report.record(&mut sibling);
@@ -393,6 +406,14 @@ fn sibling_worktree(expire: bool) {
     fs::create_dir(owner.join("build")).unwrap();
     fs::write(owner.join("build/out.obj"), b"build").unwrap();
     fs::write(owner.join("kept.tmp.test.js"), b"tracked\n").unwrap();
+    if automatic {
+        obs.codex_edit(
+            &serde_json::json!({"type":"fileChange","status":"completed","changes":[
+                {"path":"build/out.obj","kind":{"type":"add"},"diff":"build"},
+                {"path":"kept.tmp.test.js","kind":{"type":"add"},"diff":"tracked\n"}
+            ]}),
+        );
+    }
     git::run(&owner, &["add", "-f", "kept.tmp.test.js"]).unwrap();
     git::run(&owner, &["add", "result.txt"]).unwrap();
     commit(&owner);
@@ -453,7 +474,25 @@ fn sibling_worktree(expire: bool) {
         fs::read(owner.join("kept.tmp.test.js")).unwrap(),
         b"tracked\n"
     );
-    project::transfer_one(&c, &task, build, false).unwrap();
+    if automatic {
+        after_accept(&c, &task).unwrap();
+        let saved = Db::open(&c.dir).unwrap();
+        let items = &saved.jobs[0].observations[0].outputs;
+        assert!(matches!(
+            items[0].automatic,
+            Some(project::automatic::Outcome::Moved)
+        ));
+        assert!(matches!(
+            items[1].automatic,
+            Some(project::automatic::Outcome::Kept(_))
+        ));
+        assert_eq!(
+            fs::read(owner.join("kept.tmp.test.js")).unwrap(),
+            b"tracked\n"
+        );
+    } else {
+        project::transfer_one(&c, &task, build, false).unwrap();
+    }
     assert!(absent(&owner.join("build/out.obj")));
     project::transfer_one(&c, &task, build, true).unwrap();
     assert_eq!(fs::read(owner.join("build/out.obj")).unwrap(), b"build");

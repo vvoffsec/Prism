@@ -1,5 +1,17 @@
 # Opt-in desktop validation
 
+## Phase 4I automatic file recovery
+
+Use an instrumented Blood window. The offline run launches four local workers and supplies synthetic file-add events. The live case needs the same installed build tools as Phase 4H and uses four GPT-6 Luna turns. Both use a new disposable profile and two worktrees plus two ordinary folders.
+
+```powershell
+./desktop/build.ps1 -Fixture -UIOnly
+./tests/live/acceptance.ps1 -Case auto_files_ui
+./tests/live/acceptance.ps1 -Case auto_files -Live
+```
+
+The driver cancels setup, enables exact edits, turns the setting off and then enrolls the three projects for edits and builds. It snapshots all eight files before acceptance, exercises verified acceptance with private scratch automation both on and off, and requires automatic moves without per-file clicks. It checks the saved recovery records and restores each file byte-for-byte. Repeating the acceptance hook must leave restored files in place. Review approvals and scratch probes come from the fixture. The live memory gate starts after recovery finishes.
+
 ## Phase 4H build reports
 
 Use Windows with Node, the repository's `npm ci` dependencies, .NET SDK 8 or newer, CMake and Ninja. Add the CMake and Ninja directories from Visual Studio to the current shell's PATH if needed. The tests use installed tools and an empty NuGet source list. The CMake fixture uses a Ninja custom target to package a small data file.

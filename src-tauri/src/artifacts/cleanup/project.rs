@@ -3,6 +3,7 @@
 use super::*;
 use crate::{artifacts::Inventory, git, state::id};
 use std::path::Component;
+pub mod automatic;
 pub mod ownership;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -11,6 +12,8 @@ pub struct Output {
     pub relative: PathBuf,
     pub bytes: u64,
     pub location: Location,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<automatic::Outcome>,
     parents: Vec<(u64, u64)>,
     seal: String,
     #[serde(default)]
@@ -257,6 +260,7 @@ pub(in crate::artifacts) fn observe(
             relative: rel.clone(),
             bytes: size,
             location: Location::Original,
+            automatic: None,
             parents,
             seal,
             approved: None,
@@ -356,6 +360,15 @@ fn item_mut<'a>(d: &'a mut Db, job: &str, attempt: &str, token: &str) -> Result<
 // Only opaque IDs cross the UI boundary. Recovery is outside the scratch
 // expiry namespace. Every move is journaled before the Windows rename.
 pub fn transfer_one(core: &Host, job: &str, token: &str, restore: bool) -> Result<()> {
+    transfer_checked(core, job, token, restore, None)
+}
+fn transfer_checked(
+    core: &Host,
+    job: &str,
+    token: &str,
+    restore: bool,
+    request: Option<&automatic::Request>,
+) -> Result<()> {
     let _queue = core.queue.lock().map_err(err)?;
     let _git = core.git.lock().map_err(err)?;
     if token.len() != 32
@@ -391,6 +404,9 @@ pub fn transfer_one(core: &Host, job: &str, token: &str, restore: bool) -> Resul
             .find_map(|r| r.outputs.iter().find(|x| x.token == token).map(|x| (r, x)))
             .ok_or("File belongs to another task.")?;
         ready(&db, j, r, &root, restore)?;
+        if let Some(request) = request {
+            request.check(p, j, r, x)?;
+        }
         if !restore {
             ownership::verify_binding(r, j, x, &root)?;
         }
@@ -470,6 +486,9 @@ pub fn transfer_one(core: &Host, job: &str, token: &str, restore: bool) -> Resul
             return Err("Task or destination changed.".into());
         }
         ready(d, current, r, &root, restore)?;
+        if let Some(request) = request {
+            request.check(d.project(&current.project)?, current, r, &item)?;
+        }
         if !restore {
             ownership::verify_binding(r, current, &item, &root)?;
         }
@@ -497,6 +516,9 @@ pub fn transfer_one(core: &Host, job: &str, token: &str, restore: bool) -> Resul
         } else {
             Location::Quarantined
         };
+        if !restore {
+            x.automatic = request.map(|_| automatic::Outcome::Moved);
+        }
         if p.direct {
             if !restore {
                 x.approved = match other_held {

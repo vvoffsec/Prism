@@ -315,6 +315,31 @@ impl Desk {
                 run(Action::Accept { id: id.clone() })?;
                 crate::artifacts::cleanup::after_accept(core, &id)?;
             }
+            "ask-auto-files" => self.confirm = format!("auto-files:{pid}"),
+            "stop-auto-files" | "enable-auto-files" => {
+                let _queue = core.queue.lock().map_err(err)?;
+                core.change(|d| {
+                    let p = d
+                        .projects
+                        .iter_mut()
+                        .find(|p| p.id == pid)
+                        .ok_or("Unknown project.")?;
+                    if op == "stop-auto-files" {
+                        p.auto_files = None;
+                    } else if confirm == format!("auto-files:{pid}")
+                        && p.auto_files.is_none()
+                        && matches!(arg, "edits" | "builds")
+                    {
+                        p.auto_files =
+                            Some(crate::artifacts::cleanup::project::automatic::Policy::new(
+                                arg == "builds",
+                            ));
+                    } else {
+                        return Err("Review automatic file recovery again.".into());
+                    }
+                    Ok(())
+                })?;
+            }
             "cleanup-policy" => core.change(|db| {
                 let project = db
                     .projects
