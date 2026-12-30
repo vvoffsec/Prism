@@ -238,7 +238,10 @@ impl Frame {
         if !open {
             return;
         }
-        if j.observations.iter().all(|r| r.outputs.is_empty()) {
+        if j.observations
+            .iter()
+            .all(|r| r.outputs.is_empty() && r.declarations.is_empty())
+        {
             self.text(
                 "note",
                 "Observation only · No project files available to move.",
@@ -254,8 +257,15 @@ impl Frame {
                     clip(&r.attempt, 8)
                 ),
             );
+            for d in r.declarations.iter().filter(|d| d.output.is_none()) {
+                self.text("mono", d.relative.to_string_lossy());
+                self.text("note", d.status.label());
+            }
             if !r.outputs.is_empty() {
-                self.text("note","New during this turn · Prism cannot tell who created these files. Only move files you know are temporary.");
+                self.text(
+                    "note",
+                    "New during this turn · Only move files you know are temporary.",
+                );
                 let gate = crate::artifacts::cleanup::verified(db, j, r);
                 if let Err(reason) = &gate {
                     self.text("note", reason);
@@ -264,6 +274,16 @@ impl Frame {
                 }
                 for x in &r.outputs {
                     self.text("mono", x.relative.to_string_lossy());
+                    let source = r
+                        .declarations
+                        .iter()
+                        .find(|d| d.output.as_deref() == Some(&x.token));
+                    self.text(
+                        "note",
+                        source
+                            .map(|d| d.status.label())
+                            .unwrap_or("Observed only · Creator unknown"),
+                    );
                     let tracked = j.evidence.as_ref().is_some_and(|e| {
                         e.files
                             .iter()
@@ -391,7 +411,14 @@ impl Frame {
                 self.text("warn", &r.cleanup.problem)
             }
             if r.complete {
-                if r.output_hints > 0 {
+                if !r.declarations.is_empty() {
+                    let matched = r
+                        .declarations
+                        .iter()
+                        .filter(|d| d.status == crate::artifacts::ownership::Status::Confirmed)
+                        .count();
+                    self.text("note",format!("Temporary paths declared · {}   /   File additions confirmed · {matched}", r.declarations.len()));
+                } else if r.output_hints > 0 {
                     self.text(
                         "note",
                         format!(
@@ -1304,6 +1331,20 @@ impl Desk {
                 false,
             );
             f.input(self, &format!("task-{k}"), "Instructions", &t.prompt, true);
+            match crate::artifacts::ownership::paths(&t.prompt) {
+                Ok(paths) if !paths.is_empty() => {
+                    f.text("note", format!("Temporary files · {} declared · Review each move", paths.len()));
+                    for path in paths {
+                        f.text("mono", path.to_string_lossy());
+                    }
+                }
+                Ok(_) if n == 0 => f.text(
+                    "note",
+                    "Optional · Declare a temporary file on its own line, e.g. @temporary build/check.obj",
+                ),
+                Err(e) => f.text("warn", e),
+                _ => {}
+            }
             if !t.after.is_empty() {
                 f.text(
                     "note",

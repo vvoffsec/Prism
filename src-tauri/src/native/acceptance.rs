@@ -779,48 +779,71 @@ fn verify_task(live: bool) {
 #[test]
 #[ignore = "Four GPT-6 Luna edits across two linked worktrees and two ordinary folders"]
 fn observation() {
-    run_observation(true, false, false, false);
+    run_observation(true, Scenario::Observe);
 }
 
 #[test]
 #[ignore = "Parallel disposable check processes and the real Blood report, no provider calls"]
 fn artifact_ui() {
-    run_observation(false, false, false, false);
+    run_observation(false, Scenario::Observe);
 }
 
 #[test]
 #[ignore = "Offline reversible cleanup across four disposable workers"]
 fn cleanup_ui() {
-    run_observation(false, true, false, false)
+    run_observation(false, Scenario::Cleanup)
 }
 
 #[test]
 #[ignore = "Four live GPT-6 Luna workers with fixture scratch and simulated review decisions"]
 fn cleanup() {
-    run_observation(true, true, false, false)
+    run_observation(true, Scenario::Cleanup)
 }
 
 #[test]
 #[ignore = "Four offline workers and simulated quarantine expiry"]
 fn retention_ui() {
-    run_observation(false, true, true, false)
+    run_observation(false, Scenario::Retention)
 }
 #[test]
 #[ignore = "Four live GPT-6 Luna edits, test scratch and simulated expiry"]
 fn retention() {
-    run_observation(true, true, true, false)
+    run_observation(true, Scenario::Retention)
 }
 #[test]
 #[ignore = "Offline workers and confirmed project file recovery"]
 fn project_files_ui() {
-    run_observation(false, true, false, true)
+    run_observation(false, Scenario::Files)
 }
 #[test]
 #[ignore = "Four live GPT-6 Luna workers creating project outputs"]
 fn project_files() {
-    run_observation(true, true, false, true)
+    run_observation(true, Scenario::Files)
 }
-fn run_observation(live: bool, cleanup: bool, expire: bool, files: bool) {
+#[test]
+#[ignore = "Four offline workers with declarations and no CLI ownership evidence"]
+fn ownership_ui() {
+    run_observation(false, Scenario::Ownership)
+}
+#[test]
+#[ignore = "Four GPT-6 Luna workers declaring two exact outputs each"]
+fn ownership() {
+    run_observation(true, Scenario::Ownership)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scenario {
+    Observe,
+    Cleanup,
+    Retention,
+    Files,
+    Ownership,
+}
+fn run_observation(live: bool, scenario: Scenario) {
+    let cleanup = scenario != Scenario::Observe;
+    let expire = scenario == Scenario::Retention;
+    let ownership = scenario == Scenario::Ownership;
+    let files = ownership || scenario == Scenario::Files;
     let mut w = Window::new();
     if files {
         fs::write(
@@ -853,7 +876,7 @@ fn run_observation(live: bool, cleanup: bool, expire: bool, files: bool) {
                 title: format!("Fruit {fruit}"),
                 state: "Queued".into(),
                 route: Route {model:"gpt-6-luna".into(),..Default::default()},
-                prompt:if files {format!("Use the file edit tool to add exactly three files in this disposable fixture. fruit.txt contains only {fruit}. build/result.obj is a text build probe containing only {fruit}. probe.tmp.test.js contains only the line // {fruit}. The last two paths are intentionally ignored. No commands, other changes, commits or delegation. Reply briefly.")}else{format!(
+                prompt:if ownership {format!("Use one apply_patch edit to ADD exactly three new files. fruit.txt contains only {fruit}. build/result.obj contains only {fruit}. probe.tmp.test.js contains only the line // {fruit}. The temporary paths below are deliberately ignored. Leave them for the test driver. No commands, delegation, commits or other changes. Reply briefly.\n@temporary build/result.obj\n@temporary probe.tmp.test.js")} else if files {format!("Use the file edit tool to add exactly three files in this disposable fixture. fruit.txt contains only {fruit}. build/result.obj is a text build probe containing only {fruit}. probe.tmp.test.js contains only the line // {fruit}. The last two paths are intentionally ignored. No commands, other changes, commits or delegation. Reply briefly.")}else{format!(
                     "Use your file edit tool to create fruit.txt in the current directory \
                      with only the word {fruit}. No commands, other files or delegation. Reply briefly."
                 )},
@@ -878,6 +901,13 @@ fn run_observation(live: bool, cleanup: bool, expire: bool, files: bool) {
                     }
                     if let Some(r) = j.observations.last() {
                         assert!(!r.complete);
+                        if ownership {
+                            assert_eq!(r.declarations.len(), 2);
+                            assert!(r
+                                .declarations
+                                .iter()
+                                .all(|d| d.status == crate::artifacts::ownership::Status::Pending));
+                        }
                         fs::write(r.scratch.as_ref().unwrap().join("probe.log"), fruits[i])
                             .unwrap();
                         seeded.insert(i);
@@ -901,7 +931,19 @@ fn run_observation(live: bool, cleanup: bool, expire: bool, files: bool) {
                 git::add(&p.root, &wt, &j.branch(), &p.head).unwrap();
                 wt
             };
-            let obs = Observation::start(&w.core.dir, &root);
+            let mut obs = Observation::start(&w.core.dir, &root);
+            if ownership {
+                obs.declare(&j, p.direct).unwrap();
+                w.core
+                    .change(|d| {
+                        artifacts::ownership::reserve(d, &obs.report)?;
+                        let pending = &mut d.jobs[i];
+                        pending.state = "Running".into();
+                        obs.report.record(pending);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
             obs.report.record(&mut j);
             let mut cmd = git::hidden(
                 PathBuf::from(std::env::var_os("SystemRoot").unwrap())
@@ -941,7 +983,12 @@ fn run_observation(live: bool, cleanup: bool, expire: bool, files: bool) {
                 .change(|db| {
                     let j = &mut db.jobs[i];
                     j.state = "Review".into();
-                    r.record(j);
+                    if ownership {
+                        assert_eq!(j.observations[0].attempt, r.attempt);
+                        j.observations[0] = r;
+                    } else {
+                        r.record(j);
+                    }
                     Ok(())
                 })
                 .unwrap();
@@ -961,6 +1008,33 @@ fn run_observation(live: bool, cleanup: bool, expire: bool, files: bool) {
         assert_eq!(j.observations.len(), 1);
         let report = &j.observations[0];
         assert!(report.complete && report.succeeded);
+        if ownership {
+            use crate::artifacts::ownership::Status;
+            assert_eq!(report.declarations.len(), 2);
+            for d in &report.declarations {
+                assert_eq!(
+                    d.status,
+                    if live {
+                        Status::Confirmed
+                    } else {
+                        Status::Declared
+                    },
+                    "{}",
+                    d.relative.display()
+                );
+                assert!(report
+                    .outputs
+                    .iter()
+                    .any(|x| x.relative == d.relative && Some(&x.token) == d.output.as_ref()));
+            }
+            println!(
+                "{} declarations validated for {}",
+                report.declarations.len(),
+                j.title
+            );
+        } else {
+            assert!(report.declarations.is_empty());
+        }
         assert_eq!(
             (report.added, report.changed, report.missing, report.skipped),
             (if files { 3 } else { 1 }, 0, 0, 0),
@@ -1006,6 +1080,20 @@ fn run_observation(live: bool, cleanup: bool, expire: bool, files: bool) {
                 "Observation only"
             }) && frame.data.contains("New · fruit.txt")
         );
+        if ownership {
+            assert!(!frame.data.contains("Ownership unknown"));
+            assert_eq!(
+                frame
+                    .data
+                    .matches(if live {
+                        "Creation matched a Codex edit"
+                    } else {
+                        "Creator unconfirmed"
+                    })
+                    .count(),
+                2
+            );
+        }
         if files {
             assert_eq!(report.outputs.len(), 2);
             assert!(!frame.buttons.iter().any(|k| k.starts_with("hold-file:")));

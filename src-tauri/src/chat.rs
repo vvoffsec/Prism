@@ -367,7 +367,13 @@ fn validate(job: &Job, dir: &Path, response: &Value) -> Result<String> {
     }
     Ok(id.into())
 }
-fn exchange(core: &Core, job: &Job, dir: &Path, pipes: &Pipes) -> Result<()> {
+fn exchange(
+    core: &Core,
+    job: &Job,
+    dir: &Path,
+    pipes: &Pipes,
+    mut observation: Option<&mut crate::artifacts::Observation>,
+) -> Result<()> {
     let mut cmd = git::hidden(git::binary("codex")?);
     crate::artifacts::environment(&mut cmd, job);
     cmd.args(["app-server", "--stdio", "-c", "thread_unload_delay_secs=0"])
@@ -603,6 +609,11 @@ fn exchange(core: &Core, job: &Job, dir: &Path, pipes: &Pipes) -> Result<()> {
                 }
                 continue;
             }
+            if method == "item/completed" && p["turnId"] == turn && !item_id.is_empty() {
+                if let Some(obs) = observation.as_deref_mut() {
+                    obs.codex_edit(&p["item"]);
+                }
+            }
             let mut log = pipes.chat.lock().map_err(err)?;
             match method {
                 "item/started" | "item/completed" => {
@@ -686,7 +697,13 @@ pub fn plan(
     plan.check()?;
     Ok((plan, id))
 }
-pub fn worker(core: &Core, job: &Job, dir: &Path, pipes: Pipes) -> Result<()> {
+pub fn worker(
+    core: &Core,
+    job: &Job,
+    dir: &Path,
+    pipes: Pipes,
+    observation: Option<&mut crate::artifacts::Observation>,
+) -> Result<()> {
     let file = core.chat_path(&job.id)?;
     let mut chat = pipes.chat.lock().map_err(err)?;
     *chat = Chat::load(&file)?;
@@ -697,7 +714,7 @@ pub fn worker(core: &Core, job: &Job, dir: &Path, pipes: Pipes) -> Result<()> {
     drop(chat);
     let _ = core.app.emit("chat", &job.id);
     let outcome = if job.route.cli() == "codex" {
-        exchange(core, job, dir, &pipes)
+        exchange(core, job, dir, &pipes, observation)
     } else {
         vendors::worker(core, job, dir, &pipes)
     };

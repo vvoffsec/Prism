@@ -178,6 +178,7 @@ impl Plan {
             return Err("Plan is too large. Split the goal into smaller steps.".into());
         }
         for (i, t) in self.tasks.iter().enumerate() {
+            crate::artifacts::ownership::paths(&t.prompt)?;
             if t.title.trim().is_empty()
                 || t.title.len() > 180
                 || t.prompt.trim().is_empty()
@@ -365,6 +366,7 @@ impl Db {
         }
         for j in &mut db.jobs {
             for report in &mut j.observations {
+                crate::artifacts::ownership::interrupt(report);
                 crate::artifacts::cleanup::recover(dir, report);
             }
             if j.state == "Testing" {

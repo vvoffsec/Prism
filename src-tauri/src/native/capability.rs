@@ -116,7 +116,7 @@ fn probe(home: &Path, route: Route, c: &chat::Control, pipes: chat::Pipes) -> Re
     };
     let outcome = thread::scope(|s| -> Result<()> {
         let started = Instant::now();
-        let worker = s.spawn(|| chat::worker(&isolated, &job, &wt, pipes));
+        let worker = s.spawn(|| chat::worker(&isolated, &job, &wt, pipes, None));
         let mut stop = None;
         while !worker.is_finished() {
             if c.stop.load(Ordering::Relaxed) {

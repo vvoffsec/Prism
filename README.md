@@ -2,7 +2,7 @@
 
 A Windows desktop workspace for coordinating coding tasks in local folders or isolated Git worktrees. Blood renders the native Vellum interface in light or dark mode. Rust owns scheduling, Git, provider subprocesses and saved state. The two executables communicate through private standard I/O pipes.
 
-**Phase 4E preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
+**Phase 4F preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
 
 The [native desktop](desktop/) is the default. The [earlier prototype](experiments/blood-live/README.md) and the optional Tauri reference build remain available for comparisons.
 
@@ -17,6 +17,28 @@ Open **Project settings → Completion requirements** in the native desktop. The
 3. The runner requires exit zero, a positive passing-test count and a clean, unchanged revision. Prism stores the result locally and discards raw output. These checks depend on the project’s own tests and their reporting. They cannot establish that the implementation meets every requirement.
 4. Use **Open changes → New review** to preview selected changes and start a separate reviewer. Prism never sends a review automatically. Read the response and record your decision. High-risk or audit-flagged work, projects requiring approval and outstanding review requests require independent approval across all files. Multiple packets can cover the same patch. Pending reviews and requests for changes block acceptance. A failed review can be retried. Dismissing a review never counts as approval.
 5. **Accept revision** checks the checkout again. Test results are bound to the commit and patch. Reviews are bound to the task base and patch contents. Only acceptance releases dependents. **Verified** means checks passed and an independent review covered every file. **Accepted** alone indicates manual acceptance or checks without independent approval. Neither merges the branch or deletes artifacts.
+
+## Declaring temporary files
+
+In the desktop, review the planning model’s proposed **Instructions** before approving a batch. The planner can declare known disposable files. You can add, edit or remove those lines or include them in a task reply. List only files the task already needs to create.
+
+```text
+Build the example and run the temporary smoke test. Keep the source.
+@temporary build/example.obj
+@temporary probe.tmp.test.js
+```
+
+Each line names one new project-relative file. Use up to 12 supported paths per turn. Use ASCII letters, digits, spaces, underscores, hyphens and periods with folder separators. Avoid absolute paths, parent traversal, reserved device names, wildcards, hidden directories and alternate data streams. Normal tests and deliverables do not qualify. Do not add declarations to reference notes. They are read only from the current task instructions or reply.
+
+Prism checks the initial inventory and records task, turn, workspace and path before launching the editing CLI. An existing or reserved path, tracked Git entry or incomplete baseline can prevent a declared task from starting. Different worktrees and separate folders can use identical relative names. A file held in recovery reserves its return path. These are coordination checks inside Prism. They do not lock out editors, other processes or undeclared writes.
+
+**Cleanup preview** distinguishes three cases.
+
+- **Creation matched a Codex edit** means a completed file addition on the current CLI turn matched the declared path, exact bytes and final file identity. This records what Prism saw at turn completion. Later changes are checked again at move time.
+- **Creator unconfirmed** means the file was declared and observed without a matching structured creation event. This includes ordinary command output and the current Claude Code and Antigravity adapters.
+- **Observed only** means no declaration was made. Existing project recovery rules still apply.
+
+Contradictory evidence, incomplete or interrupted work and missing outputs do not authorize moves. No declaration permits automatic cleanup, overrides Git or folder approval, or grants the CLI extra access. Scratch retention remains separate.
 
 ## Project file recovery
 

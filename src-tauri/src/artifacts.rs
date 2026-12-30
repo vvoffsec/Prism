@@ -20,9 +20,12 @@ const MAX_SAMPLES: usize = 6;
 const MAX_REPORTS: usize = 5;
 const REPARSE_POINT: u32 = 0x400;
 pub mod cleanup;
+pub use cleanup::project::ownership;
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Report {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declarations: Vec<ownership::Declaration>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<cleanup::project::Output>,
     #[serde(default)]
@@ -192,7 +195,8 @@ impl Observation {
             && self.workspace.is_some()
             && self.workspace == cleanup::identity(&self.root).ok()
         {
-            r.outputs = cleanup::project::observe(&self.root, &self.before, &after);
+            r.outputs =
+                cleanup::project::observe(&self.root, &self.before, &after, &r.declarations);
         }
         // Never infer additions or disappearances from a partial baseline.
         for (path, stamp) in &after.files {
@@ -221,6 +225,7 @@ impl Observation {
                 r.sample("Missing", path);
             }
         }
+        ownership::finish(&mut r, &self.root, &after);
         r
     }
 }

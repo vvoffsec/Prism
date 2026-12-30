@@ -414,6 +414,7 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
             return Ok(id);
         }
         Reply { id, text } => {
+            crate::artifacts::ownership::paths(&text)?;
             let redirect = {
                 let d = core.db.lock().map_err(err)?;
                 let j = d.job(&id)?;

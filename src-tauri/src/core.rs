@@ -278,7 +278,7 @@ impl Core {
             Ok(())
         })?;
         if job.review.is_some() {
-            chat::worker(self, &job, &wt, pipes)?;
+            chat::worker(self, &job, &wt, pipes, None)?;
             let log = chat::Chat::load(&self.chat_path(id)?)?;
             if log.cut
                 || log
@@ -344,12 +344,15 @@ impl Core {
             })
         } else {
             let stop = pipes.stop.clone();
-            // Only the in-flight copy includes memory. Keep routing inputs unchanged.
+            // Only approved task instructions can declare files. Reference notes,
+            // tool output and the previous turn are never parsed for declarations.
+            let mut observation = crate::artifacts::Observation::start(&self.dir, &wt);
+            observation.declare(&job, p.direct)?;
             job.include_memory();
-            let observation = crate::artifacts::Observation::start(&self.dir, &wt);
             observation.report.record(&mut job);
             let id = &job.id;
             self.change(|db| {
+                crate::artifacts::ownership::reserve(db, &observation.report)?;
                 let j = db
                     .jobs
                     .iter_mut()
@@ -358,7 +361,7 @@ impl Core {
                 observation.report.record(j);
                 Ok(())
             })?;
-            let outcome = chat::worker(self, &job, &wt, pipes);
+            let outcome = chat::worker(self, &job, &wt, pipes, Some(&mut observation));
             let report = observation.finish(outcome.is_ok());
             let changes = if p.direct {
                 p.verify_folder()?;

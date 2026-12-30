@@ -3,6 +3,7 @@
 use super::*;
 use crate::{artifacts::Inventory, git, state::id};
 use std::path::Component;
+pub mod ownership;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Output {
@@ -115,6 +116,16 @@ fn identities(dirs: &[File]) -> Result<Vec<(u64, u64)>> {
 }
 
 fn open_sealed(path: &Path, size: u64, for_move: bool, until: Instant) -> Result<(File, String)> {
+    inspect_file(path, size, for_move, until, None)
+}
+
+fn inspect_file(
+    path: &Path,
+    size: u64,
+    for_move: bool,
+    until: Instant,
+    expected: Option<&[u8]>,
+) -> Result<(File, String)> {
     let mut options = File::options();
     options.read(true).share_mode(0).custom_flags(0x00200000);
     if for_move {
@@ -150,6 +161,11 @@ fn open_sealed(path: &Path, size: u64, for_move: bool, until: Instant) -> Result
         if read > size {
             return Err("File grew during verification.".into());
         }
+        if let Some(data) = expected {
+            if data.get(read as usize - n..read as usize) != Some(&buf[..n]) {
+                return Err("File differs from the reported edit.".into());
+            }
+        }
         hash.update(&buf[..n]);
     }
     if read != size {
@@ -162,6 +178,7 @@ pub(in crate::artifacts) fn observe(
     root: &Path,
     before: &Inventory,
     after: &Inventory,
+    declarations: &[ownership::Declaration],
 ) -> Vec<Output> {
     let mut items = Vec::new();
     // A rename can look like a new output. If an old path vanished we
@@ -172,7 +189,15 @@ pub(in crate::artifacts) fn observe(
     let until = Instant::now() + Duration::from_millis(350);
     let mut budget = 32 * 1024 * 1024u64;
     let git_root = !absent(&root.join(".git"));
-    for (rel, &(size, _)) in &after.files {
+    // The bounded preview must not let a large build crowd out explicit paths.
+    let declared = declarations
+        .iter()
+        .filter_map(|d| after.files.get_key_value(&d.relative));
+    let incidental = after
+        .files
+        .iter()
+        .filter(|(path, _)| !declarations.iter().any(|d| &d.relative == *path));
+    for (rel, &(size, _)) in declared.chain(incidental) {
         if items.len() >= 12 || Instant::now() > until {
             break;
         }
@@ -239,27 +264,7 @@ fn check_git(p: &Project, j: &Job, root: &Path, relative: &Path, restore: bool) 
         return Err("Repository changed.".into());
     }
     git::verify(&p.root, root, &j.branch())?;
-    let name = git::path(relative)?.replace('\\', "/");
-    if !git::run(
-        root,
-        &[
-            "--literal-pathspecs",
-            "ls-files",
-            "--cached",
-            "-z",
-            "--",
-            &name,
-        ],
-    )?
-    .is_empty()
-        || !git::run(
-            root,
-            &["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", &name],
-        )?
-        .is_empty()
-    {
-        return Err("Tracked files stay in place.".into());
-    }
+    let name = untracked(root, relative)?;
     if !restore {
         let listed = git::run(
             root,
@@ -283,6 +288,31 @@ fn check_git(p: &Project, j: &Job, root: &Path, relative: &Path, restore: bool) 
         }
     }
     Ok(())
+}
+
+fn untracked(root: &Path, relative: &Path) -> Result<String> {
+    let name = git::path(relative)?.replace('\\', "/");
+    if !git::run(
+        root,
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "--cached",
+            "-z",
+            "--",
+            &name,
+        ],
+    )?
+    .is_empty()
+        || !git::run(
+            root,
+            &["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", &name],
+        )?
+        .is_empty()
+    {
+        return Err("Tracked files stay in place.".into());
+    }
+    Ok(name)
 }
 
 fn item_mut<'a>(d: &'a mut Db, job: &str, attempt: &str, token: &str) -> Result<&'a mut Output> {
@@ -331,6 +361,9 @@ pub fn transfer_one(core: &Host, job: &str, token: &str, restore: bool) -> Resul
             .find_map(|r| r.outputs.iter().find(|x| x.token == token).map(|x| (r, x)))
             .ok_or("File belongs to another task.")?;
         ready(&db, j, r, &root, restore)?;
+        if !restore {
+            ownership::verify_binding(r, j, x, &root)?;
+        }
         if !(restore && x.location == Location::Quarantined
             || !restore && matches!(x.location, Location::Original | Location::Restored))
         {
@@ -407,6 +440,9 @@ pub fn transfer_one(core: &Host, job: &str, token: &str, restore: bool) -> Resul
             return Err("Task or destination changed.".into());
         }
         ready(d, current, r, &root, restore)?;
+        if !restore {
+            ownership::verify_binding(r, current, &item, &root)?;
+        }
         let x = item_mut(d, job, &attempt, token)?;
         if *x != item {
             return Err("Selection changed.".into());

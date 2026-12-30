@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(not(feature = "webview"))]
+mod ownership_tests;
 use crate::{artifacts::Observation, git, state::id};
 
 struct Fixture {

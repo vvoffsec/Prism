@@ -2,6 +2,16 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Phase 4F explicit artifact ownership
+
+Four live GPT-6 Luna workers ran concurrently in two Git worktrees and two ordinary folders. Each turn declared the same two relative paths before launch. Prism matched all eight completed Codex additions to the expected paths, file contents and final identities. It checked persisted records, cancellation, per-file moves and byte-for-byte returns. Deliverables and sibling output remained intact. The offline desktop case required eight declarations without any confirmed creator.
+
+With all workers gone and eight outputs restored, the open desktop averaged **65.5 MiB** of private working set over 59 idle samples, with a **65.5 MiB** peak rounded to one decimal place. The window covered one minute after a 15-second settling period. With four active workers, Prism averaged 63.6 MiB. The 100 MiB idle target excludes provider processes, GPU allocations and committed memory.
+
+Four concurrent reservation attempts in two folders produced one winner per physical path. Other cases covered stale and conflicting declarations, existing paths, missing tracked files, alternate spellings, interrupted work, held return paths and changes after a CLI event. A bounded preview test checked that a declared path retains priority over 24 incidental build files.
+
+The live run used a prepared task batch, text probes and simulated Git review decisions. It did not test a planner generating declarations or call live Claude Code or Antigravity. Preview prioritization, ancestor-path conflict checks and the final summary wording were tested offline after the live run.
+
 ## Phase 4E project file recovery
 
 Four GPT-6 Luna workers overlapped in two isolated Git worktrees and two ordinary folders. They wrote different contents to identical relative paths. Each produced one deliverable, one disposable text probe at `build/result.obj` and a short `probe.tmp.test.js`. The harness supplied private scratch probes and simulated independent review decisions. The Git fixture ignored the two disposable paths. No existing user project was used.
