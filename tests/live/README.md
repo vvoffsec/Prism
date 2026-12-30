@@ -1,5 +1,17 @@
 # Opt-in desktop validation
 
+## Phase 4G compiler and vendor evidence
+
+Run the local Rust tests filtered by `source_tests` for four parallel real builds, Cargo reports and synthetic vendor events. The optional desktop case requires rustc on PATH and signed-in Codex, Claude Code and Antigravity CLIs with remaining usage. It runs two GPT-6 Luna builds, one Claude Haiku task and one Gemini Helium Low task. Luna uses a Git worktree and an ordinary folder. Claude uses a second worktree and Gemini a second folder. The driver checks reported paths separately from byte matches, then exercises the same recovery and memory gates as 4F. Git review decisions and scratch probes are fixtures.
+
+```powershell
+cargo test --manifest-path src-tauri/Cargo.toml --locked source_tests
+./desktop/build.ps1 -Fixture -UIOnly
+./tests/live/acceptance.ps1 -Case sources -Live
+```
+
+The live case expects Luna to use apply_patch followed by a separate compiler call. A combined shell command is intentionally insufficient. Check the saved task chat before retrying a failed assertion because another live run consumes usage.
+
 ## Phase 4F ownership
 
 The four-worker project recovery test now has two additional modes. Both create identical relative names across two Git worktrees and two ordinary folders. The offline case requires all eight declarations to remain unconfirmed. The live case checks that the declarations exist before edits complete, then requires a structured Codex add and matching file contents for every output. It verifies cancellation, move, return and sibling integrity before measuring the idle window. Scratch probes and Git review decisions come from the fixture.

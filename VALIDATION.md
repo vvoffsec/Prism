@@ -2,6 +2,23 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Phase 4G compiler and vendor evidence
+
+Four live workers overlapped in the native desktop. GPT-6 Luna compiled real Rust object files in one Git worktree and one ordinary folder. Claude Haiku 5.5 used the second worktree and Gemini Helium Low used the second ordinary folder. All four workers wrote a deliverable and a temporary test. The two vendor tasks also wrote build logs.
+
+| Evidence in the successful run | Files | What was checked |
+| --- | ---: | --- |
+| Luna compiler reports | 2 | Standalone rustc command, output absent at start, reported artifact, successful exit and unchanged file |
+| Luna file additions | 2 | Structured additions and exact bytes |
+| Claude Code writes | 2 | Write request, matching successful result and exact bytes |
+| Antigravity writes | 2 | Completed write step and matching path. No contents supplied |
+
+The driver checked declarations before completion, distinct sessions, cancellation, individual recovery moves, persistence and byte-for-byte returns for all eight outputs. Sibling outputs and deliverables survived. The prepared task batch, private scratch probes and Git review approvals were fixtures. No extra live reviewers or planners ran. In an earlier attempt Luna used shell writes and combined one compilation with other commands. Prism left those outputs unconfirmed and the test stopped. The successful run explicitly requested separate tool calls.
+
+The open desktop averaged **66.1 MiB** of private working set over 71 idle samples with all eight files restored. The peak also rounded to 66.1 MiB. Sampling covered 60 seconds after 15 seconds of settling. Committed memory averaged 134.6 MiB and GPU allocations peaked at 55.8 MiB, tracked separately. Across five four-worker samples Prism averaged 65.0 MiB and the whole process tree averaged 378.1 MiB. The 100 MiB gate applies only to idle private working set.
+
+Offline tests exercised four concurrent rustc processes, both vendor event formats in both workspace types, real Cargo check and build reports, and rejection of hard links. Other tests covered mismatched workspaces, sessions and tool IDs, failed and overlapping commands, cached artifacts, malformed reports, duplicate writes and files changed during a turn. Antigravity content matching was exercised with synthetic events only. No project files are automatically moved or expired.
+
 ## Phase 4F explicit artifact ownership
 
 Four live GPT-6 Luna workers ran concurrently in two Git worktrees and two ordinary folders. Each turn declared the same two relative paths before launch. Prism matched all eight completed Codex additions to the expected paths, file contents and final identities. It checked persisted records, cancellation, per-file moves and byte-for-byte returns. Deliverables and sibling output remained intact. The offline desktop case required eight declarations without any confirmed creator.

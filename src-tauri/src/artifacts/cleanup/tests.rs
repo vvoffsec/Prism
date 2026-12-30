@@ -1,6 +1,8 @@
 use super::*;
 #[cfg(not(feature = "webview"))]
 mod ownership_tests;
+#[cfg(not(feature = "webview"))]
+mod source_tests;
 use crate::{artifacts::Observation, git, state::id};
 
 struct Fixture {
@@ -11,13 +13,30 @@ struct Fixture {
     bin: PathBuf,
     r: Report,
 }
-fn fixture() -> Fixture {
+struct Workspace {
+    _dir: tempfile::TempDir,
+    home: PathBuf,
+    work: PathBuf,
+}
+fn workspace() -> Workspace {
     let dir = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(dir.path()).unwrap();
     let home = root.join("profile");
     let work = root.join("project");
     fs::create_dir(&home).unwrap();
     fs::create_dir(&work).unwrap();
+    Workspace {
+        _dir: dir,
+        home,
+        work,
+    }
+}
+fn fixture() -> Fixture {
+    let Workspace {
+        _dir: dir,
+        home,
+        work,
+    } = workspace();
     let obs = Observation::start(&home, &work);
     let source = obs.report.scratch.clone().unwrap();
     let bin = home.join("quarantine").join(&obs.report.attempt);

@@ -374,6 +374,7 @@ fn exchange(
     pipes: &Pipes,
     mut observation: Option<&mut crate::artifacts::Observation>,
 ) -> Result<()> {
+    let mut events = crate::artifacts::ownership::Events::default();
     let mut cmd = git::hidden(git::binary("codex")?);
     crate::artifacts::environment(&mut cmd, job);
     cmd.args(["app-server", "--stdio", "-c", "thread_unload_delay_secs=0"])
@@ -609,9 +610,15 @@ fn exchange(
                 }
                 continue;
             }
-            if method == "item/completed" && p["turnId"] == turn && !item_id.is_empty() {
+            if matches!(method, "item/started" | "item/completed")
+                && p["turnId"] == turn
+                && !item_id.is_empty()
+            {
                 if let Some(obs) = observation.as_deref_mut() {
-                    obs.codex_edit(&p["item"]);
+                    if method == "item/completed" {
+                        obs.codex_edit(&p["item"]);
+                    }
+                    events.command(obs, &p["item"], method == "item/started");
                 }
             }
             let mut log = pipes.chat.lock().map_err(err)?;
@@ -691,7 +698,9 @@ pub fn plan(
     if job.route.cli() == "codex" {
         return runner::plan(job, dir, &pipes.stop, context);
     }
-    let (answer, id) = vendors::run(job, dir, &runner::prompt(job, context), pipes, |_| Ok(()))?;
+    let (answer, id) = vendors::run(job, dir, &runner::prompt(job, context), pipes, None, |_| {
+        Ok(())
+    })?;
     let plan: state::Plan = serde_json::from_str(&answer)
         .map_err(|_| "The planning model returned an unreadable plan.")?;
     plan.check()?;
@@ -716,7 +725,7 @@ pub fn worker(
     let outcome = if job.route.cli() == "codex" {
         exchange(core, job, dir, &pipes, observation)
     } else {
-        vendors::worker(core, job, dir, &pipes)
+        vendors::worker(core, job, dir, &pipes, observation)
     };
     let mut log = pipes.chat.lock().map_err(err)?;
     if let Err(ref message) = outcome {

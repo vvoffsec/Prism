@@ -838,13 +838,79 @@ enum Scenario {
     Retention,
     Files,
     Ownership,
+    Sources,
+}
+#[cfg(feature = "economy-tests")]
+#[test]
+#[ignore = "Four live edits. Luna builds with rustc, Haiku and Gemini Helium Low use file tools."]
+fn sources() {
+    assert_eq!(CLAUDE, "claude-haiku-5-5");
+    assert_eq!(GEMINI, "gemini-helium-low");
+    run_observation(true, Scenario::Sources);
+}
+fn source_prompt(model: &str, fruit: &str) -> String {
+    let intro=format!("Disposable fixture. In the current directory create fruit.txt containing only {fruit} and probe.tmp.test.js containing only the line // {fruit} with your file write tool. Ignored paths are intentional. ");
+    if model == "gpt-6-luna" {
+        format!("Disposable fixture. First use the apply_patch tool (one patch, two Add File entries) to ADD fruit.txt containing only {fruit} and probe.tmp.test.js containing only // {fruit}. No shell for file writes. Ignored paths are intentional. Then use a separate shell tool call containing ONLY this literal command, unchanged from the current directory: rustc --crate-type=lib --emit=obj --error-format=json --json=artifacts build/sample.rs -o build/result.obj\nLeave the output in place. No other commands, edits, delegation or commits. Reply briefly.\n@temporary build/result.obj\n@temporary probe.tmp.test.js")
+    } else {
+        format!("{intro}Also use your file write tool to create the text file build/result.log containing only {fruit}. Use one new write per file, no commands, edits to existing files, delegation or commits. Keep the three files and reply briefly.\n@temporary build/result.log\n@temporary probe.tmp.test.js")
+    }
 }
 fn run_observation(live: bool, scenario: Scenario) {
     let cleanup = scenario != Scenario::Observe;
     let expire = scenario == Scenario::Retention;
-    let ownership = scenario == Scenario::Ownership;
+    let sources = scenario == Scenario::Sources;
+    let ownership = scenario == Scenario::Ownership || sources;
+    let models = if sources {
+        ["gpt-6-luna", CLAUDE, GEMINI, "gpt-6-luna"]
+    } else {
+        ["gpt-6-luna"; 4]
+    };
     let files = ownership || scenario == Scenario::Files;
     let mut w = Window::new();
+    let seed = |root: &std::path::Path| {
+        fs::create_dir(root.join("build")).unwrap();
+        fs::write(
+            root.join("build/sample.rs"),
+            "pub fn fruit_count()->u32{4}\n",
+        )
+        .unwrap();
+    };
+    if sources {
+        w.click("panel:usage");
+        w.click("claude");
+        for (cli, model) in [("claude", CLAUDE), ("agy", GEMINI), ("codex", "gpt-6-luna")] {
+            w.click(&format!("usage:{cli}"));
+            w.db().allowance(cli).unwrap().check(Some(model)).unwrap();
+        }
+        w.click("panel:");
+        seed(&w.source);
+        git::run(&w.source, &["add", "-f", "build/sample.rs"]).unwrap();
+        git::run(
+            &w.source,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--only",
+                "-qm",
+                "Build fixture",
+                "--",
+                "build/sample.rs",
+            ],
+        )
+        .unwrap();
+        w.core
+            .change(|d| {
+                d.projects[0].head = git::head(&w.source)?;
+                Ok(())
+            })
+            .unwrap();
+    }
     if files {
         fs::write(
             w.source.join(".git/info/exclude"),
@@ -864,19 +930,22 @@ fn run_observation(live: bool, scenario: Scenario) {
         fs::write(path.join("private.txt"), "original").unwrap();
         fs::create_dir(path.join("target")).unwrap();
         fs::write(path.join("target/existing.bin"), "protected").unwrap();
+        if sources {
+            seed(&path);
+        }
         projects.push(commands::add_folder(&w.core, &path).unwrap());
     }
     let fruits = ["lime", "pear", "kiwi", "plum"];
     w.core.change(|d| {
-        for (project, fruit) in projects.iter().zip(fruits) {
+        for ((project,fruit),model) in projects.iter().zip(fruits).zip(models) {
             d.jobs.push(Job {
                 id: id(),
                 project: project.clone(),
                 base: d.project(project)?.head.clone(),
                 title: format!("Fruit {fruit}"),
                 state: "Queued".into(),
-                route: Route {model:"gpt-6-luna".into(),..Default::default()},
-                prompt:if ownership {format!("Use one apply_patch edit to ADD exactly three new files. fruit.txt contains only {fruit}. build/result.obj contains only {fruit}. probe.tmp.test.js contains only the line // {fruit}. The temporary paths below are deliberately ignored. Leave them for the test driver. No commands, delegation, commits or other changes. Reply briefly.\n@temporary build/result.obj\n@temporary probe.tmp.test.js")} else if files {format!("Use the file edit tool to add exactly three files in this disposable fixture. fruit.txt contains only {fruit}. build/result.obj is a text build probe containing only {fruit}. probe.tmp.test.js contains only the line // {fruit}. The last two paths are intentionally ignored. No commands, other changes, commits or delegation. Reply briefly.")}else{format!(
+                route: Route {model:model.into(),..Default::default()},
+                prompt:if sources {source_prompt(model,fruit)} else if ownership {format!("Use one apply_patch edit to ADD exactly three new files. fruit.txt contains only {fruit}. build/result.obj contains only {fruit}. probe.tmp.test.js contains only the line // {fruit}. The temporary paths below are deliberately ignored. Leave them for the test driver. No commands, delegation, commits or other changes. Reply briefly.\n@temporary build/result.obj\n@temporary probe.tmp.test.js")} else if files {format!("Use the file edit tool to add exactly three files in this disposable fixture. fruit.txt contains only {fruit}. build/result.obj is a text build probe containing only {fruit}. probe.tmp.test.js contains only the line // {fruit}. The last two paths are intentionally ignored. No commands, other changes, commits or delegation. Reply briefly.")}else{format!(
                     "Use your file edit tool to create fruit.txt in the current directory \
                      with only the word {fruit}. No commands, other files or delegation. Reply briefly."
                 )},
@@ -1001,7 +1070,7 @@ fn run_observation(live: bool, scenario: Scenario) {
     assert_eq!(saved.jobs.len(), 4);
     for (index, j) in saved.jobs.iter().enumerate() {
         assert_eq!(j.state, "Review", "{}", j.detail);
-        assert_eq!(j.route.model, "gpt-6-luna");
+        assert_eq!(j.route.model, models[index]);
         if live {
             assert!(sessions.insert(j.session.clone().unwrap()));
         }
@@ -1012,12 +1081,17 @@ fn run_observation(live: bool, scenario: Scenario) {
             use crate::artifacts::ownership::Status;
             assert_eq!(report.declarations.len(), 2);
             for d in &report.declarations {
+                println!("{} {} {:?}", j.route.model, d.relative.display(), d.status);
                 assert_eq!(
                     d.status,
-                    if live {
-                        Status::Confirmed
-                    } else {
-                        Status::Declared
+                    match j.route.model.as_str() {
+                        CLAUDE => Status::ClaudeWrite,
+                        GEMINI if d.status == Status::GeminiWrite => Status::GeminiWrite,
+                        GEMINI => Status::GeminiPath,
+                        _ if sources && d.relative.ends_with("result.obj") =>
+                            Status::CompilerOutput,
+                        _ if live => Status::Confirmed,
+                        _ => Status::Declared,
                     },
                     "{}",
                     d.relative.display()
@@ -1080,7 +1154,11 @@ fn run_observation(live: bool, scenario: Scenario) {
                 "Observation only"
             }) && frame.data.contains("New · fruit.txt")
         );
-        if ownership {
+        if sources {
+            for d in &report.declarations {
+                assert!(frame.data.contains(d.status.label()));
+            }
+        } else if ownership {
             assert!(!frame.data.contains("Ownership unknown"));
             assert_eq!(
                 frame
@@ -1110,12 +1188,21 @@ fn run_observation(live: bool, scenario: Scenario) {
                     } else {
                         w.core.wt(&other.id).unwrap()
                     };
-                    assert_eq!(
-                        fs::read_to_string(root.join("build/result.obj"))
+                    if sources && other.route.model == "gpt-6-luna" {
+                        assert!(fs::read(root.join("build/result.obj"))
                             .unwrap()
-                            .trim(),
-                        fruits[n]
-                    );
+                            .contains(&0));
+                    } else {
+                        let name = if sources {
+                            "build/result.log"
+                        } else {
+                            "build/result.obj"
+                        };
+                        assert_eq!(
+                            fs::read_to_string(root.join(name)).unwrap().trim(),
+                            fruits[n]
+                        );
+                    }
                     assert_eq!(
                         fs::read_to_string(root.join("probe.tmp.test.js"))
                             .unwrap()
@@ -1356,12 +1443,13 @@ fn cleanup_turn(w: &mut Window, j: &Job, p: &Project, fruit: &str, auto: bool) {
         w.core
             .change(|d| {
                 let e = d.job(&j.id)?.evidence.as_ref().unwrap();
+                let claude_author = j.route.model == CLAUDE;
                 let record = crate::review::Record {
                     snapshot: e.snapshot.clone(),
                     files: e.files.clone(),
                     created: now(),
-                    author_publisher: "OpenAI".into(),
-                    reviewer_publisher: "Anthropic".into(),
+                    author_publisher: if claude_author { "Anthropic" } else { "OpenAI" }.into(),
+                    reviewer_publisher: if claude_author { "OpenAI" } else { "Anthropic" }.into(),
                     findings: "Simulated approval for cleanup fixture".into(),
                     disposition: "Approved".into(),
                     decided: Some(now()),
@@ -1376,7 +1464,7 @@ fn cleanup_turn(w: &mut Window, j: &Job, p: &Project, fruit: &str, auto: bool) {
                     review: Some(record),
                     title: "Fixture review".into(),
                     route: Route {
-                        model: CLAUDE.into(),
+                        model: if claude_author { "gpt-6-luna" } else { CLAUDE }.into(),
                         ..Default::default()
                     },
                     ..Default::default()

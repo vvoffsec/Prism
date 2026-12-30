@@ -2,7 +2,7 @@
 
 A Windows desktop workspace for coordinating coding tasks in local folders or isolated Git worktrees. Blood renders the native Vellum interface in light or dark mode. Rust owns scheduling, Git, provider subprocesses and saved state. The two executables communicate through private standard I/O pipes.
 
-**Phase 4F preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
+**Phase 4G preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
 
 The [native desktop](desktop/) is the default. The [earlier prototype](experiments/blood-live/README.md) and the optional Tauri reference build remain available for comparisons.
 
@@ -32,11 +32,15 @@ Each line names one new project-relative file. Use up to 12 supported paths per 
 
 Prism checks the initial inventory and records task, turn, workspace and path before launching the editing CLI. An existing or reserved path, tracked Git entry or incomplete baseline can prevent a declared task from starting. Different worktrees and separate folders can use identical relative names. A file held in recovery reserves its return path. These are coordination checks inside Prism. They do not lock out editors, other processes or undeclared writes.
 
-**Cleanup preview** distinguishes three cases.
+**Cleanup preview** shows what Prism could verify for each file.
 
-- **Creation matched a Codex edit** means a completed file addition on the current CLI turn matched the declared path, exact bytes and final file identity. This records what Prism saw at turn completion. Later changes are checked again at move time.
-- **Creator unconfirmed** means the file was declared and observed without a matching structured creation event. This includes ordinary command output and the current Claude Code and Antigravity adapters.
+- **File contents matched** counts exact byte matches from completed Codex additions, paired [Claude Code](https://code.claude.com/docs/en/headless) Write calls and results, or completed [Antigravity](https://antigravity.google/docs/cli/headless/) writes that include contents.
+- **Contents unconfirmed** means Antigravity reported the path in a completed write but omitted the bytes. Prism never fills the gap from chat text.
+- **Matched a compiler artifact report** means a standalone command in the current [Codex session](https://developers.openai.com/codex/app-server/) reported the output. The file had to be absent at command start, present on successful completion and unchanged at the end of the turn. The report identifies a path. It cannot prove which process wrote every byte.
+- **Creator unconfirmed** covers a declared file without matching evidence, including shell redirection, chained commands and unsupported build tools.
 - **Observed only** means no declaration was made. Existing project recovery rules still apply.
+
+For Rust builds, ask the worker to run a single command from the workspace root. Use [rustc artifact messages](https://doc.rust-lang.org/rustc/command-line-arguments.html#--json-configure-json-messages-printed-by-the-compiler) with `--error-format=json --json=artifacts`, or [Cargo reports](https://doc.rust-lang.org/cargo/reference/external-tools.html) with `cargo build` or `cargo check` and `--quiet --message-format=json`. Cargo must report a new artifact and a successful finish. Mixed or truncated output, cached products and hard-linked files cannot qualify. Prism does not change build flags or rerun commands.
 
 Contradictory evidence, incomplete or interrupted work and missing outputs do not authorize moves. No declaration permits automatic cleanup, overrides Git or folder approval, or grants the CLI extra access. Scratch retention remains separate.
 

@@ -1,23 +1,39 @@
 //! Approval-time intent, a live CLI event, and the final observed bytes are
 //! separate facts. Only the last two together can corroborate creation.
 use super::*;
+mod events;
 use crate::artifacts::{Inventory, Observation};
+pub(crate) use events::Events;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Status {
     Pending,
     Declared,
     Confirmed,
+    ClaudeWrite,
+    GeminiWrite,
+    GeminiPath,
+    CompilerOutput,
     Missing,
     Unverified,
     Interrupted,
 }
 impl Status {
+    pub fn content_matched(self) -> bool {
+        matches!(
+            self,
+            Self::Confirmed | Self::ClaudeWrite | Self::GeminiWrite
+        )
+    }
     pub fn label(self) -> &'static str {
         match self {
             Self::Pending => "Declared before launch",
             Self::Declared => "Declared · Creator unconfirmed",
             Self::Confirmed => "Declared · Creation matched a Codex edit",
+            Self::ClaudeWrite => "Declared · Contents matched a Claude Code write",
+            Self::GeminiWrite => "Declared · Contents matched an Antigravity write",
+            Self::GeminiPath => "Antigravity reported this path · Contents unconfirmed",
+            Self::CompilerOutput => "Declared · Matched a compiler artifact report",
             Self::Missing => "Declared · No file found",
             Self::Unverified => "Declaration unverified · Keep",
             Self::Interrupted => "Declaration interrupted · Keep",
@@ -35,7 +51,7 @@ pub struct Declaration {
     parents: Vec<(u64, u64)>,
     // Ephemeral corroboration. Never store CLI payloads or resume a pending claim.
     #[serde(skip)]
-    edit: Option<String>,
+    edit: Option<(String, Status)>,
 }
 
 // A small, unambiguous Windows path vocabulary. No wildcard expansion,
@@ -189,24 +205,7 @@ impl Observation {
                 d.status = Status::Unverified;
                 continue;
             };
-            let proof = (|| -> Result<String> {
-                let held = parents(&self.root, &d.relative, !absent(&self.root.join(".git")))?;
-                if !identities(&held)?.starts_with(&d.parents) {
-                    return Err("Parent changed.".into());
-                }
-                let (_, seal) = inspect_file(
-                    &self.root.join(&d.relative),
-                    bytes.len() as u64,
-                    false,
-                    Instant::now() + Duration::from_millis(350),
-                    Some(bytes),
-                )?;
-                Ok(seal)
-            })();
-            match proof {
-                Ok(stamp) => d.edit = Some(stamp),
-                Err(_) => d.status = Status::Unverified,
-            }
+            d.capture(&self.root, Some(bytes), Status::Confirmed);
         }
     }
 }
@@ -277,14 +276,10 @@ pub(in crate::artifacts) fn finish(r: &mut Report, root: &Path, after: &Inventor
             Some(output)
                 if valid
                     && output.parents.starts_with(&d.parents)
-                    && proof.as_ref().is_none_or(|s| s == &output.seal) =>
+                    && proof.as_ref().is_none_or(|(s, _)| s == &output.seal) =>
             {
                 d.output = Some(output.token.clone());
-                if proof.is_some() {
-                    Status::Confirmed
-                } else {
-                    Status::Declared
-                }
+                proof.map_or(Status::Declared, |(_, source)| source)
             }
             None if valid
                 && proof.is_none()
@@ -315,7 +310,11 @@ pub fn verify_binding(r: &Report, job: &Job, x: &Output, root: &Path) -> Result<
                 || d.attempt != r.attempt
                 || d.relative != x.relative
                 || d.output.as_deref() != Some(&x.token)
-                || !matches!(d.status, Status::Declared | Status::Confirmed)
+                || !(d.status.content_matched()
+                    || matches!(
+                        d.status,
+                        Status::Declared | Status::GeminiPath | Status::CompilerOutput
+                    ))
                 || !x.parents.starts_with(&d.parents)
             {
                 return Err("Temporary file ownership changed. Keep the file.".into());

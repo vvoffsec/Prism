@@ -415,9 +415,15 @@ impl Frame {
                     let matched = r
                         .declarations
                         .iter()
-                        .filter(|d| d.status == crate::artifacts::ownership::Status::Confirmed)
+                        .filter(|d| d.status.content_matched())
                         .count();
-                    self.text("note",format!("Temporary paths declared · {}   /   File additions confirmed · {matched}", r.declarations.len()));
+                    self.text(
+                        "note",
+                        format!(
+                            "Temporary paths declared · {}   /   File contents matched · {matched}",
+                            r.declarations.len()
+                        ),
+                    );
                 } else if r.output_hints > 0 {
                     self.text(
                         "note",

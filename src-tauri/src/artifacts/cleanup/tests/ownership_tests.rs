@@ -58,7 +58,7 @@ fn exact_paths_are_bounded_and_never_expand() {
 
 #[test]
 fn existing_and_late_paths_are_never_reserved() {
-    let f = fixture();
+    let f = workspace();
     let task = job(TEMP);
     let file = f.work.join("probe.tmp.test.js");
     let mut ob = Observation::start(&f.home, &f.work);
@@ -80,7 +80,7 @@ fn existing_and_late_paths_are_never_reserved() {
 
 #[test]
 fn declared_files_precede_incidental_build_outputs() {
-    let f = fixture();
+    let f = workspace();
     let mut ob = Observation::start(&f.home, &f.work);
     ob.declare(&job(TEMP), true).unwrap();
     fs::create_dir(f.work.join("build")).unwrap();
@@ -96,7 +96,7 @@ fn declared_files_precede_incidental_build_outputs() {
 
 #[test]
 fn tracked_file_is_protected_even_when_absent_from_checkout() {
-    let f = fixture();
+    let f = workspace();
     git::run(&f.work, &["init", "-q"]).unwrap();
     let file = f.work.join("probe.tmp.test.js");
     fs::write(&file, "tracked").unwrap();
@@ -130,7 +130,7 @@ fn tracked_file_is_protected_even_when_absent_from_checkout() {
 #[test]
 fn concurrent_reservations_are_atomic_and_scope_to_the_workspace() {
     use std::sync::{Arc, Barrier};
-    let f = fixture();
+    let f = workspace();
     let c = host(f.home.clone());
     let adjacent = f.work.with_file_name("other");
     fs::create_dir(&adjacent).unwrap();
@@ -174,7 +174,7 @@ fn concurrent_reservations_are_atomic_and_scope_to_the_workspace() {
 #[test]
 fn live_event_must_match_the_final_file_and_a_successful_turn() {
     for i in 0..11 {
-        let f = fixture();
+        let f = workspace();
         let mut ob = Observation::start(&f.home, &f.work);
         let task = job(TEMP);
         ob.declare(&task, true).unwrap();
@@ -226,7 +226,7 @@ fn live_event_must_match_the_final_file_and_a_successful_turn() {
 
 #[test]
 fn recovery_path_remains_reserved_after_restart_and_claims_never_grant_acceptance() {
-    let f = fixture();
+    let f = workspace();
     let c = host(f.home.clone());
     let mut task = job(TEMP);
     let mut ob = Observation::start(&f.home, &f.work);

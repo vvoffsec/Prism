@@ -75,6 +75,8 @@ fn classify(path: &Path) -> Option<&'static str> {
         && matches!(
             ext.as_str(),
             "o" | "obj"
+                | "rlib"
+                | "rmeta"
                 | "pdb"
                 | "pyc"
                 | "class"

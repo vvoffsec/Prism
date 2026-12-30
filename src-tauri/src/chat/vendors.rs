@@ -151,6 +151,7 @@ pub(super) fn run(
     dir: &Path,
     text: &str,
     pipes: &Pipes,
+    mut observation: Option<&mut crate::artifacts::Observation>,
     mut update: impl FnMut(&str) -> Result<()>,
 ) -> Result<(String, Option<String>)> {
     let cli = job.route.cli();
@@ -242,6 +243,7 @@ pub(super) fn run(
             .any(|s| s.to_ascii_lowercase().contains("denied"))
     });
     writeln!(child.0.stdin.take().unwrap(), "{input}").map_err(err)?;
+    let mut events = crate::artifacts::ownership::Events::default();
     let mut stream = Stream::default();
     let start = Instant::now();
     let mut capped = false;
@@ -261,6 +263,11 @@ pub(super) fn run(
         let result = stream.feed(job, &v, &mut chat);
         drop(chat);
         if let Some(id) = &stream.session {
+            if result.is_ok() {
+                if let Some(obs) = observation.as_deref_mut() {
+                    events.vendor(obs, cli, id, &v);
+                }
+            }
             update(id)?
         }
         if result.as_ref().err().is_some_and(|e| e == CAPPED) {
@@ -290,7 +297,13 @@ pub(super) fn run(
         stream.session,
     ))
 }
-pub(super) fn worker(core: &Core, job: &Job, dir: &Path, pipes: &Pipes) -> Result<()> {
+pub(super) fn worker(
+    core: &Core,
+    job: &Job,
+    dir: &Path,
+    pipes: &Pipes,
+    observation: Option<&mut crate::artifacts::Observation>,
+) -> Result<()> {
     if let Some(text) = &job.followup {
         pipes
             .chat
@@ -304,6 +317,7 @@ pub(super) fn worker(core: &Core, job: &Job, dir: &Path, pipes: &Pipes) -> Resul
         dir,
         job.followup.as_ref().unwrap_or(&job.prompt),
         pipes,
+        observation,
         |s| {
             if !recorded {
                 core.change(|db| {
@@ -335,7 +349,7 @@ fn fruit_sessions() {
             "Repeat your previous one-word answer. No tools.",
         ] {
             let (_, pipes) = controls();
-            let (a, id) = run(&j, &wt, prompt, &pipes, |_| Ok(())).unwrap();
+            let (a, id) = run(&j, &wt, prompt, &pipes, None, |_| Ok(())).unwrap();
             assert_eq!(a.trim().to_lowercase(), "plum");
             println!("{model} verified, resumed {}", j.session.is_some());
             j.session = id;
@@ -350,7 +364,7 @@ fn fruit_planners() {
 
         j.planner = true;
         let (_, pipes) = controls();
-        let (a,_)=run(&j,&wt,"Reply in JSON with reply set to plum and tasks an empty array. Do not access any files or delegate.",&pipes,|_|Ok(())).unwrap();
+        let (a,_)=run(&j,&wt,"Reply in JSON with reply set to plum and tasks an empty array. Do not access any files or delegate.",&pipes,None,|_|Ok(())).unwrap();
         let p: state::Plan = serde_json::from_str(&a).unwrap();
         p.check().unwrap();
         assert_eq!(p.reply.trim(), "plum");
@@ -404,7 +418,7 @@ fn fruit_edits() {
         let (tmp, _other, wt, j) = fruit_fixture(model);
 
         let (_, pipes) = controls();
-        let result=run(&j,&wt,"Create fruit.txt with just plum in this directory using the file edit tool, no commands. Do not change any other files.",&pipes,|_|Ok(()));
+        let result=run(&j,&wt,"Create fruit.txt with just plum in this directory using the file edit tool, no commands. Do not change any other files.",&pipes,None,|_|Ok(()));
         assert!(result.is_ok(), "{model} {:?}", result.err());
         git::verify(tmp.path(), &wt, "prism/fruit").unwrap();
         assert_eq!(
