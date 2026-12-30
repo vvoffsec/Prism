@@ -136,6 +136,7 @@ impl Core {
         }
     }
     pub fn before_send(&self, job: &Job, stop: &std::sync::atomic::AtomicBool) -> Result<()> {
+        crate::review::panel::verify_fix(self, job)?;
         if job.round.is_some() || job.review.as_ref().is_some_and(|r| !r.round.is_empty()) {
             let db = self.db.lock().map_err(err)?;
             crate::review::panel::validate_dispatch(&db, job)?;

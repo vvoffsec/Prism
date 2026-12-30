@@ -259,6 +259,29 @@ fn dispatch(tasks: Vec<Item>, enabled: bool) -> (Db, String) {
     (d, id)
 }
 #[test]
+fn revoking_auto_fixes_during_startup_blocks_the_first_prompt() {
+    let (mut db, lead) = dispatch(vec![task("a.txt")], true);
+    let mut fix = db.jobs.iter().find(|j| j.parent == lead).unwrap().clone();
+    // Codex records its new session before sending the first turn.
+    db.update(&fix.id, "Running", "").unwrap().session = Some("started".into());
+    db.projects[0].reviews.auto_fixes = false;
+    let core = Core {
+        db: std::sync::Mutex::new(db),
+        dir: Default::default(),
+        app: Default::default(),
+        active: Default::default(),
+        queue: Default::default(),
+        git: Default::default(),
+        checking: Default::default(),
+    };
+    let stop = Default::default();
+    let reason = core.before_send(&fix, &stop).unwrap_err();
+    assert!(reason.contains("settings changed"), "{reason}");
+    fix.session = Some("started".into());
+    fix.followup = Some("Continue".into());
+    core.before_send(&fix, &stop).unwrap();
+}
+#[test]
 fn hold_overlapping_unreviewed_high_risk_and_sensitive_fixes() {
     let mut high = task("c.txt");
     high.prompt = high.prompt.replace("low", "high");

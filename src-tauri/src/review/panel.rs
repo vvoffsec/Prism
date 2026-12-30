@@ -625,6 +625,9 @@ pub fn verify_fix(core: &Core, job: &Job) -> Result<()> {
     if checked_head(core, &lead)?.as_ref() != Some(&job.base) {
         return Err("Reviewed commit changed before fix launch.".into());
     }
+    // Git can take time. Check the round's original consent again after I/O.
+    let db = core.db.lock().map_err(err)?;
+    source(&db, &lead)?;
     Ok(())
 }
 pub fn check_commit(core: &Core, id: &str) -> Result<()> {
