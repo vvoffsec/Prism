@@ -88,6 +88,14 @@ async function fixture(page: Page, empty = false) {
           if (cmd === "terminal") keys.push(a.key);
           if (cmd === "memory_hint") hints.push(a.idle);
           if (cmd === "act") {
+            if (a.action.kind === "usage")
+              Object.assign(db, {
+                capacity: {
+                  checked: 1733500000,
+                  windows: [],
+                  models: ["gpt-6-luna"],
+                },
+              });
             if (a.action.kind === "stop")
               db.jobs.find((j) => j.id === a.action.id)!.state = "Stopped";
             if (a.action.kind === "theme")
@@ -120,6 +128,16 @@ test("empty workspace", async ({ page }) => {
   await fixture(page, true);
   await expect(page.getByText("Choose repository")).toBeVisible();
   await page.screenshot({ path: "test-results/empty.png" });
+});
+test("fixture model is selectable after the usage check", async ({ page }) => {
+  await fixture(page);
+  await page.locator(".story").first().click();
+  await page.getByRole("button", { name: "Usage", exact: true }).click();
+  await page.getByRole("button", { name: "Check usage" }).click();
+  await page.keyboard.press("Escape");
+  const picker = page.getByLabel("Hosted model");
+  await picker.selectOption("gpt-6-luna");
+  await expect(picker).toHaveValue("gpt-6-luna");
 });
 test("idle hints preserve drafts and stay off during live work", async ({
   page,

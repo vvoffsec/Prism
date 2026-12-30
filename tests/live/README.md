@@ -4,12 +4,14 @@ Run only on a trusted Windows development machine. This suite interacts with a *
 
 ## Build
 
+Use the account-free Rust and Playwright tests for routine checks. Reserve live runs for integration work. The dedicated build pins hosted plans and workers to GPT-6 Luna at low reasoning effort. If the model is unavailable, stop the test. The harness never falls back to a larger model.
+
 Run from the repository root after `npm ci`. Use PowerShell 7 and a clean test profile. The default Prism app and its data directory are separate.
 
 ```powershell
 '{"identifier":"dev.prism.phaseonetest","productName":"Prism Test"}' | Set-Content -Encoding utf8 measurement.local
 Copy-Item measurement.local src-tauri/measurement.local
-.\node_modules\.bin\tauri.cmd build --no-bundle --config measurement.local
+.\node_modules\.bin\tauri.cmd build --no-bundle --config measurement.local --features live-fixtures
 if ($LASTEXITCODE -ne 0) { throw 'Test build failed' }
 Move-Item -LiteralPath src-tauri/target/release/prism.exe -Destination src-tauri/target/release/phaseone.exe
 node tests/live/desktop.mjs start --live

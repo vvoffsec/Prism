@@ -13,6 +13,7 @@ const state = join(dir, "state.json");
 const base = join(process.env.LOCALAPPDATA, "PrismPhase1Test");
 const nonce = () => randomUUID().replaceAll("-", "");
 const app = resolve("src-tauri/target/release/phaseone.exe");
+const testModel = "gpt-6-luna";
 const git = (cwd, ...args) =>
   execFileSync("git.exe", ["-c", "core.hooksPath=NUL", ...args], {
     cwd,
@@ -177,7 +178,12 @@ try {
     assert([1, 2, 4].includes(n));
     await all();
     await repo();
-    await page.getByLabel("Hosted model").selectOption("gpt-6-sol");
+    await button("Usage").click();
+    await button("Check usage").click();
+    await page.keyboard.press("Escape");
+    const picker = page.getByLabel("Hosted model");
+    await picker.selectOption(testModel, { timeout: 25000 });
+    assert.equal(await picker.inputValue(), testModel);
     const values = ["ocean", "forest", "ridge", "delta"].slice(0, n);
     await page
       .getByLabel("Message coordinator")
@@ -195,6 +201,12 @@ try {
       .jobs.filter((j) => j.planner && j.state === "Proposed")
       .at(-1);
     assert(parent);
+    assert.equal(
+      parent.route.model,
+      testModel,
+      "Refusing higher-cost fixture plan",
+    );
+    assert.equal(parent.route.local, false);
     const n = Number(process.argv[3]);
     assert.equal(parent.plan.tasks.length, n);
     const values = process.argv.slice(4).filter((s) => s !== "--live");

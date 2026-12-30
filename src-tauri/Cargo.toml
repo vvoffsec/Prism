@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 default-run = "prism"
 
+[features]
+live-fixtures = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -74,13 +74,20 @@ impl Drop for Managed {
         let _ = self.0.wait();
     }
 }
-fn model_args(job: &Job) -> Vec<String> {
-    vec![
+fn model_args(model: &str, fixture: bool) -> Result<Vec<String>> {
+    let mut args = vec![
         "-m".into(),
-        job.route.model.clone(),
+        model.into(),
         "-c".into(),
         "model_provider=\"openai\"".into(),
-    ]
+    ];
+    if fixture {
+        if model != "gpt-6-luna" {
+            return Err("Live fixture builds only run GPT-6 Luna.".into());
+        }
+        args.extend(["-c".into(), "model_reasoning_effort=\"low\"".into()]);
+    }
+    Ok(args)
 }
 pub fn plan(
     job: &Job,
@@ -96,7 +103,10 @@ pub fn plan(
         hidden(git::binary("codex")?)
             .current_dir(dir)
             .arg("exec")
-            .args(model_args(job))
+            .args(model_args(
+                &job.route.model,
+                cfg!(feature = "live-fixtures"),
+            )?)
             .args(["--sandbox", "read-only", "--json", "--output-schema"])
             .arg(schema)
             .arg("-o")
@@ -250,7 +260,10 @@ pub fn worker(job: &Job, dir: &Path, pipes: Pipes, channel: Channel<Frame>) -> R
     let _engine = if job.route.local {
         Some(engine(job, &mut cmd, &pipes.stop)?)
     } else {
-        cmd.args(model_args(job));
+        cmd.args(model_args(
+            &job.route.model,
+            cfg!(feature = "live-fixtures"),
+        )?);
         None
     };
     cmd.args([
@@ -358,6 +371,15 @@ fn run_pty(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_fixtures_never_upgrade_or_inherit_high_effort() {
+        assert!(model_args("gpt-6-sol", true).is_err());
+        let args = model_args("gpt-6-luna", true).unwrap();
+        assert_eq!(args[1], "gpt-6-luna");
+        assert!(args.ends_with(&["-c".into(), "model_reasoning_effort=\"low\"".into()]));
+        assert_eq!(model_args("gpt-6-sol", false).unwrap().len(), 4);
+    }
+
     // Exercise the real Windows terminal using fixed offline I/O, independent of any account.
     fn burst(cancel: bool) {
         let mut cmd = CommandBuilder::new(git::binary("node").unwrap());
