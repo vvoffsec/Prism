@@ -69,7 +69,15 @@ impl Chat {
         if !file.try_exists().map_err(err)? {
             return Ok(Self::default());
         }
-        serde_json::from_slice(&fs::read(file).map_err(err)?).map_err(err)
+        let mut chat: Self = serde_json::from_slice(&fs::read(file).map_err(err)?).map_err(err)?;
+        // Antigravity 1.6.6 emits write_file for edits. Older transcripts
+        // stored that event as a generic tool.
+        for e in &mut chat.entries {
+            if e.kind == "tool" && e.text == "write_file" {
+                e.kind = "edit".into();
+            }
+        }
+        Ok(chat)
     }
     fn save(&mut self, file: &Path) -> Result<()> {
         self.requests.clear();
@@ -283,6 +291,11 @@ fn read_packets(input: impl Read, tx: SyncSender<Result<Value>>) {
     }
 }
 
+fn is_usage_stop(turn: &Value, chat: &Chat) -> bool {
+    turn["status"] == "failed"
+        && turn["error"]["codexErrorInfo"] == "usageLimitExceeded"
+        && chat.requests.is_empty()
+}
 fn thread_request(job: &Job, dir: &Path) -> Value {
     let provider = if job.route.local {
         "prism_local"
@@ -291,6 +304,14 @@ fn thread_request(job: &Job, dir: &Path) -> Value {
     };
     let mut params = json!({"cwd":dir,"model":job.route.model,"modelProvider":provider,
         "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":"workspace-write"});
+    if job.route.local {
+        // Smaller models sometimes supply a placeholder or a Unix path in
+        // tool calls. Give them the actual checkout without changing sandbox policy.
+        let workdir = dir.to_string_lossy().replace('\\', "/");
+        params["developerInstructions"]=json!(format!(
+            "Work only in the assigned Windows Git worktree. The shell is PowerShell. For any shell tool, set workdir to exactly {workdir}. Use relative file names inside it. Never use a placeholder directory. Check tool results before reporting success."
+        ));
+    }
     let method = if let Some(id) = &job.session {
         params["threadId"] = json!(id);
         params["excludeTurns"] = json!(true);
@@ -333,7 +354,8 @@ fn exchange(core: &Core, job: &Job, dir: &Path, pipes: &Pipes) -> Result<()> {
         Some(runner::engine(job, &mut cmd, &pipes.stop)?)
     } else {
         // app-server takes configuration overrides, not the interactive -m flag.
-        let args = runner::model_args(&job.route.model, cfg!(feature = "live-fixtures"))?;
+        let args =
+            runner::model_args(&job.route.model, cfg!(any(test, feature = "live-fixtures")))?;
         cmd.args(&args[2..]);
         None
     };
@@ -447,7 +469,7 @@ fn exchange(core: &Core, job: &Job, dir: &Path, pipes: &Pipes) -> Result<()> {
                         })?;
                         let text = job.followup.as_ref().unwrap_or(&job.prompt);
                         let mut params = json!({"threadId":session,"input":[{"type":"text","text":text,"text_elements":[]}]});
-                        if cfg!(feature = "live-fixtures") && !job.route.local {
+                        if cfg!(any(test, feature = "live-fixtures")) && !job.route.local {
                             params["effort"] = json!("low")
                         }
                         if pipes.stop.load(Ordering::Relaxed) {
@@ -563,10 +585,7 @@ fn exchange(core: &Core, job: &Job, dir: &Path, pipes: &Pipes) -> Result<()> {
                     continue;
                 }
                 "turn/completed" if p["turn"]["id"] == turn => {
-                    if p["turn"]["status"] == "failed"
-                        && p["turn"]["error"]["codexErrorInfo"] == "usageLimitExceeded"
-                        && log.requests.is_empty()
-                    {
+                    if is_usage_stop(&p["turn"], &log) {
                         return Err(crate::quota::CAPPED.into());
                     }
                     if p["turn"]["status"] != "completed" {

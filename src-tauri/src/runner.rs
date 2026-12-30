@@ -74,7 +74,10 @@ fn structured(
         hidden(git::binary("codex")?)
             .current_dir(dir)
             .arg("exec")
-            .args(model_args(model, rules || cfg!(feature = "live-fixtures"))?)
+            .args(model_args(
+                model,
+                rules || cfg!(any(test, feature = "live-fixtures")),
+            )?)
             .args(if rules {
                 vec![
                     "--ephemeral",

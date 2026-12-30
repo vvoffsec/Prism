@@ -190,3 +190,104 @@ fn transcript_preview_keeps_original_text_and_restores_unsent_draft() {
     fs::write(path, "{").unwrap();
     assert!(render(&c, &d).data.contains("Cannot read this transcript"));
 }
+
+#[test]
+fn turning_off_resume_cancels_all_waits_even_after_a_restart() {
+    let (dir, core, mut d) = fixture();
+    d.panel = "usage".into();
+    let at = now();
+    {
+        let mut db = core.db.lock().unwrap();
+        let template = db.jobs.remove(0);
+        db.auto_resume = true;
+        for model in ["gpt-6-luna", crate::quota::CLAUDE, crate::quota::GEMINI] {
+            db.jobs.push(Job {
+                id: id(),
+                state: "Waiting".into(),
+                reset: Some(at + 2),
+                route: Route {
+                    model: model.into(),
+                    ..Default::default()
+                },
+                ..template.clone()
+            });
+        }
+    }
+    let f = render(&core, &d);
+    handle(&mut d, &f, &core, &event(&f, "resume", "", "")).unwrap();
+    let f = render(&core, &d);
+    assert_eq!(f.data.matches("Check and retry").count(), 3);
+    handle(&mut d, &f, &core, &event(&f, "resume", "", "")).unwrap();
+    tick(&core, at + 10).unwrap();
+    let after = Db::open(dir.path()).unwrap();
+    assert!(
+        after.auto_resume
+            && after
+                .jobs
+                .iter()
+                .all(|j| j.state == "Held" && j.reset.is_none())
+    );
+    assert!(after.next().is_none() && core.active.lock().unwrap().is_empty());
+}
+
+#[test]
+fn disabled_claude_at_wake_stops_before_the_cli_or_worktree() {
+    let (_dir, core, d) = fixture();
+    let at = now();
+    {
+        let mut db = core.db.lock().unwrap();
+        db.auto_resume = true;
+        db.claude_enabled = false;
+        let j = &mut db.jobs[0];
+        j.route.model = crate::quota::CLAUDE.into();
+        j.state = "Waiting".into();
+        j.reset = Some(at);
+    }
+    tick(&core, at).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !core.active.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let db = core.db.lock().unwrap();
+    let job = db.job(&d.thread).unwrap();
+    assert_eq!(job.state, "Held");
+    assert!(job.detail.contains("Enable Claude Code") && job.session.is_none());
+    assert!(!core.wt(&job.id).unwrap().exists());
+}
+
+#[test]
+fn replacing_local_weights_after_approval_prevents_launch() {
+    let (dir, core, d) = fixture();
+    let exe = dir.path().join("llama-server.exe");
+    let file = dir.path().join("dummy.gguf");
+    fs::write(&exe, b"identity fixture").unwrap();
+    fs::write(&file, b"GGUF version 1").unwrap();
+    let mut route = Route {
+        model: "prism-gguf".into(),
+        local: true,
+        engine: Some(exe),
+        weights: Some(file.clone()),
+        ..Default::default()
+    };
+    route.fingerprint = Some(crate::profiles::inspect(&route).unwrap());
+    fs::write(&file, b"GGUF version 2").unwrap();
+    {
+        let mut db = core.db.lock().unwrap();
+        let j = &mut db.jobs[0];
+        j.planner = false;
+        j.state = "Queued".into();
+        j.route = route;
+    }
+    core.pump().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !core.active.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let db = core.db.lock().unwrap();
+    let job = db.job(&d.thread).unwrap();
+    assert_eq!(job.state, "Held");
+    assert!(job.detail.contains("identity changed"));
+    assert!(!core.wt(&job.id).unwrap().exists());
+}

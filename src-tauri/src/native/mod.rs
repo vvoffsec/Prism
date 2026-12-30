@@ -178,6 +178,16 @@ fn handle(d: &mut Desk, f: &Frame, core: &Host, request: &str) -> Result<()> {
     d.act(core, f, op)
 }
 
+fn tick(core: &Host, at: u64) -> Result<()> {
+    if core.db.lock().map_err(err)?.due(at) {
+        core.change(|db| {
+            db.wake(at);
+            Ok(())
+        })?;
+        core.pump()?;
+    }
+    Ok(())
+}
 fn serve(core: &Host, child: &mut std::process::Child) -> Result<()> {
     let mut input = child.stdout.take().ok_or("No window output")?;
     let mut out = child.stdin.take().ok_or("No window input")?;
@@ -213,14 +223,7 @@ fn serve(core: &Host, child: &mut std::process::Child) -> Result<()> {
         }
         if scheduler && due <= Instant::now() {
             due = Instant::now() + Duration::from_secs(5);
-            let at = now();
-            if core.db.lock().map_err(err)?.due(at) {
-                core.change(|db| {
-                    db.wake(at);
-                    Ok(())
-                })?;
-                core.pump()?;
-            }
+            tick(core, now())?;
         }
         let dirty = core.app.dirty.swap(false, Ordering::AcqRel);
         if refresh || dirty {
@@ -343,5 +346,7 @@ pub fn run() -> Result<()> {
         return result;
     }
 }
+#[cfg(all(test, not(feature = "live-fixtures")))]
+mod acceptance;
 #[cfg(test)]
 mod tests;

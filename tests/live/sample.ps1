@@ -1,10 +1,18 @@
-param([int] $Seconds = 600, [switch]$Blood, [switch]$Native)
+param([int] $Seconds = 600, [switch]$Blood, [switch]$Native,[string]$Acceptance)
 $ErrorActionPreference='Stop'
 $profileName = if($Native){"dev.prism.nativebatch"}elseif($Blood){'dev.prism.bloodtest'}else{'dev.prism.phaseonetest'}
 $expected = if($Native){"prism"}elseif($Blood){'prism-fixture'}else{'phaseone'}
 $dir = Join-Path $env:LOCALAPPDATA $profileName
+if($Acceptance){
+  if($Acceptance -notmatch '^[0-9a-f]{32}$'){throw 'Expected an acceptance run ID'}
+  $dir = Join-Path $env:LOCALAPPDATA "PrismHybridQA/$Acceptance"
+}
 $rootId = [int](Get-Content -Raw -LiteralPath (Join-Path $dir 'driver.json') | ConvertFrom-Json).pid
-if ((Get-Process -Id $rootId).ProcessName -ne $expected) {throw 'Test build required'}
+if ($Acceptance){
+  $hostPath=(Get-Process -Id $rootId).Path
+  if((Split-Path $hostPath) -ne (Resolve-Path "$PSScriptRoot/../../src-tauri/target/release/deps").Path -or
+     (Split-Path $hostPath -Leaf) -notmatch '^prism-[0-9a-f]+\.exe$'){throw 'Release test binary required'}
+}elseif ((Get-Process -Id $rootId).ProcessName -ne $expected) {throw 'Test build required'}
 if ($Native -and (Get-Process -Id $rootId).Path -ne (Resolve-Path "$PSScriptRoot/../../src-tauri/target/fixture/prism.exe").Path){throw 'Native fixture required'}
 $path = Join-Path $dir "load-$rootId.csv"
 $previous=@{}
@@ -18,7 +26,7 @@ while($clock.Elapsed.TotalSeconds -lt $Seconds){
       $id=[int]$proc.IDProcess
       $parent=[int]$proc.CreatingProcessID
       if($id -gt 0 -and !$groups.ContainsKey($id) -and $groups.ContainsKey($parent)){
-        $groups[$id]=if($proc.Name -match '^llama-server'){'engine'}elseif($proc.Name -match '^codex'){'cli'}else{$groups[$parent]}
+        $groups[$id]=if($proc.Name -match '^(llama-server|prism-kev)'){'engine'}elseif($proc.Name -match '^(codex|agy|claude)'){'cli'}else{$groups[$parent]}
       }
     }
     if($groups.Count -eq $n){break}

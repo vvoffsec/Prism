@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-function check(t, profile, uiOnly = false) {
+function check(t, profile, uiOnly = false, mode = "", engine = 0) {
   const dir = mkdtempSync(join(tmpdir(), "prism-samples-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "test.csv");
@@ -14,7 +14,9 @@ function check(t, profile, uiOnly = false) {
     "time,processes,appMiB,cliMiB,engineMiB,privateMiB,cpu,gpuMiB,dedicatedMiB,workers,running",
   ];
   for (let i = uiOnly ? 0 : -3; i <= 75; i++) {
-    const active = uiOnly ? 0 : ([1, 2, 4][i + 3] ?? 0);
+    const active = uiOnly
+      ? 0
+      : ((mode === "--hosted" ? [1, 2, 3] : [1, 2, 4])[i + 3] ?? 0);
     const app = i < 15 ? 300 : profile(i);
     if (app === null) continue;
     rows.push(
@@ -23,12 +25,12 @@ function check(t, profile, uiOnly = false) {
         7,
         app,
         active * 100,
-        0,
+        active ? engine : 0,
         350,
         0,
         20,
         0,
-        active,
+        mode === "--hosted" ? Math.min(active, 2) : active,
         active,
       ].join(","),
     );
@@ -39,7 +41,7 @@ function check(t, profile, uiOnly = false) {
     [
       fileURLToPath(new URL("./report.mjs", import.meta.url)),
       file,
-      ...(uiOnly ? ["--ui-only"] : []),
+      ...(uiOnly ? ["--ui-only"] : mode ? [mode] : []),
     ],
     { encoding: "utf8" },
   );
@@ -68,4 +70,13 @@ test("UI-only mode labels samples and still enforces the mean", (t) => {
   assert.equal(pass.status, 0, pass.stderr);
   assert.match(pass.stdout, /UI-only/);
   assert.equal(check(t, () => 105, true).status, 1);
+});
+test("provider and GGUF profiles enforce the same idle gates", (t) => {
+  for (const mode of ["--hosted", "--local"]) {
+    const engine = mode === "--local" ? 4100 : 0;
+    const result = check(t, () => 68, false, mode, engine);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(check(t, () => 101, false, mode, engine).status, 1);
+  }
+  assert.match(check(t, () => 68, false, "--local").stderr, /No local engine/);
 });

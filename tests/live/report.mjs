@@ -60,14 +60,38 @@ if (uiOnly) {
   );
   console.log("UI-only idle measurement. No hosted load.");
 }
+// Preflight can finish after a faster provider has already returned.
+// Check that all three jobs were in flight, and report only observed overlaps.
+const hosted = process.argv[3] === "--hosted";
+if (hosted) {
+  assert(
+    samples.some((x) => x.running === 3),
+    "Expected three hosted jobs including preflight",
+  );
+  assert(
+    samples.some((x) => x.workers && x.cli),
+    "Missing hosted worker processes",
+  );
+}
 const workloads = uiOnly
   ? []
-  : [1, 2, 4].map((count) =>
+  : (hosted
+      ? [1, 2, 3].filter((n) => samples.some((x) => x.workers === n))
+      : process.argv[3] === "--local"
+        ? [1]
+        : [1, 2, 4]
+    ).map((count) =>
       describe(
         count,
         samples.filter((x) => x.workers === count),
       ),
     );
+if (process.argv[3] === "--local") {
+  assert(
+    samples.some((x) => x.engine > 0 && x.workers === 1),
+    "No local engine observed",
+  );
+}
 for (const [i, sample] of samples.entries()) {
   assert(
     Object.values(sample).every((v) => Number.isFinite(v) && v >= 0) &&

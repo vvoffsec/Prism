@@ -192,7 +192,7 @@ impl Desk {
                 self.project, self.thread, self.panel, self.page
             ),
         );
-        #[cfg(feature = "live-fixtures")]
+        #[cfg(any(test, feature = "live-fixtures"))]
         {
             f.zone = "fixture";
             f.emit("native", "", "");

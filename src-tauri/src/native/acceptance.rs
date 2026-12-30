@@ -1,0 +1,622 @@
+//! Opt-in integration tests. Drive the instrumented Blood window with test data,
+//! decode its real event packets and use the release desktop's actions and scheduler.
+use super::*;
+use crate::quota::{CLAUDE, GEMINI};
+use std::{path::PathBuf, process::ChildStdin};
+
+fn path(key: &str) -> PathBuf {
+    dunce::canonicalize(std::env::var_os(key).expect(key)).expect(key)
+}
+struct Window {
+    core: Host,
+    desk: Desk,
+    _child: crate::runner::Managed,
+    input: ChildStdin,
+    packets: mpsc::Receiver<String>,
+    source: PathBuf,
+    _lock: std::fs::File,
+}
+impl Drop for Window {
+    fn drop(&mut self) {
+        let _ = close(&self.core);
+    }
+}
+impl Window {
+    fn new() -> Self {
+        let run = std::env::var("PRISM_QA_RUN").expect("Run via tests/live/acceptance.ps1");
+        assert!(run.len() == 32 && run.bytes().all(|b| b.is_ascii_hexdigit()));
+        let base = path("LOCALAPPDATA").join("PrismHybridQA");
+        fs::create_dir_all(&base).unwrap();
+        let dir = base.join(run);
+        let resume = std::env::var_os("PRISM_QA_CONTINUE").is_some();
+        if !resume {
+            fs::create_dir(&dir).unwrap();
+        }
+        let lock = crate::profile_lock(&dir).unwrap();
+        let source = dir.join("Fruit");
+        let db = if resume {
+            let db = Db::open(&dir).unwrap();
+            assert!(
+                db.projects.len() == 1
+                    && db.projects[0].root == source
+                    && db.jobs.len() == 4
+                    && db.jobs[0].state == "Dispatched"
+                    && db.auto_resume
+                    && db.claude_enabled
+            );
+            assert!(db.jobs[1..].iter().all(|j| j.project == db.projects[0].id
+                && !j.route.local
+                && j.state == "Review"
+                && !j.planner
+                && j.session.is_some()
+                && j.followup.is_none()));
+            db
+        } else {
+            fs::create_dir(dir.join("wt")).unwrap();
+            fs::create_dir(&source).unwrap();
+            let git = |args: &[&str]| git::run(&source, args).unwrap();
+            git(&["init", "-q"]);
+            fs::write(source.join("list.txt"), "pear\n").unwrap();
+            git(&["add", "list.txt"]);
+            git(&[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "Fruit",
+            ]);
+            fs::write(source.join("list.txt"), "staged\n").unwrap();
+            git(&["add", "list.txt"]);
+            fs::write(source.join("list.txt"), "private\n").unwrap();
+            fs::write(source.join("private.txt"), "untouched").unwrap();
+            let mut db = Db::open(&dir).unwrap();
+            let (root, common) = git::identity(&source).unwrap();
+            db.projects.push(Project {
+                id: id(),
+                name: "Fruit".into(),
+                head: git::head(&root).unwrap(),
+                root,
+                common,
+                limit: 4,
+                ..Default::default()
+            });
+            db.save(&dir).unwrap();
+            db
+        };
+        fs::write(
+            dir.join("driver.json"),
+            serde_json::json!({"pid":std::process::id()}).to_string(),
+        )
+        .unwrap();
+        let ui = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/fixture/Prism-UI.exe");
+        let mut child = crate::runner::Managed(
+            crate::git::hidden(ui)
+                .current_dir(&dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut output = child.0.stdout.take().unwrap();
+        let input = child.0.stdin.take().unwrap();
+        let (tx, packets) = mpsc::sync_channel(8);
+        thread::spawn(move || {
+            while let Ok(data) = read_request(&mut output) {
+                if tx.send(data).is_err() {
+                    break;
+                }
+            }
+        });
+        let core = Arc::new(Core {
+            dir,
+            db: Mutex::new(db),
+            app: Default::default(),
+            active: Default::default(),
+            git: Default::default(),
+            queue: Default::default(),
+            checking: Default::default(),
+        });
+        let mut w = Self {
+            core,
+            desk: Desk {
+                model: "gpt-6-luna".into(),
+                ..Default::default()
+            },
+            _child: child,
+            input,
+            packets,
+            source,
+            _lock: lock,
+        };
+        w.show();
+        w.click(&format!("project:{}", w.db().projects[0].id));
+        w
+    }
+    fn db(&self) -> Db {
+        self.core.db.lock().unwrap().clone()
+    }
+    fn frame(&self) -> Frame {
+        self.desk.view(&self.core, &self.db()).unwrap()
+    }
+    fn packet(&self) -> String {
+        self.packets
+            .recv_timeout(Duration::from_secs(12))
+            .expect("Blood window did not respond")
+    }
+    fn show(&mut self) {
+        let f = self.frame();
+        send(&mut self.input, &f.data).unwrap();
+        assert_eq!(self.packet(), "@seen");
+    }
+    fn click(&mut self, key: &str) {
+        self.submit(key, "", "")
+    }
+    fn submit(&mut self, key: &str, field: &str, text: &str) {
+        let f = self.frame();
+        assert!(f.buttons.contains(key), "Missing control {key}");
+        let mut data = f.data.clone();
+        data.push_str(&format!("drive\0{key}\0\0\0"));
+        if !field.is_empty() {
+            assert!(f.inputs.contains_key(field));
+            data.push_str(&format!("edit\0\0{field}\0{text}\0"));
+        }
+        send(&mut self.input, &data).unwrap();
+        let mut msg = self.packet();
+        if msg == "@seen" {
+            msg = self.packet()
+        } else {
+            assert_eq!(self.packet(), "@seen")
+        }
+        assert_eq!(msg.split('\0').nth(1), Some(key));
+        handle(&mut self.desk, &f, &self.core, &msg).unwrap();
+        self.desk.seq += 1;
+        self.show();
+    }
+    fn approve(&mut self, models: &[&str]) {
+        let f = self.frame();
+        for d in &f.decisions {
+            println!("{} {} {:?}", d.source, d.route.model, d.blocked);
+            assert!(d.blocked.is_none() && d.risk_level != "high");
+        }
+        assert_eq!(
+            f.decisions
+                .iter()
+                .map(|d| d.route.model.as_str())
+                .collect::<Vec<_>>(),
+            models
+        );
+        self.click(
+            f.buttons
+                .iter()
+                .find(|k| k.starts_with("approve:"))
+                .expect("No approval"),
+        );
+    }
+    fn finish(&mut self) {
+        let start = Instant::now();
+        let mut previous = vec![];
+        while !self.core.active.lock().unwrap().is_empty() {
+            assert!(start.elapsed().as_secs() < 600, "Test turn timed out");
+            let db = self.db();
+            let states = db.jobs.iter().map(|j| j.state.clone()).collect::<Vec<_>>();
+            if previous != states {
+                println!("States {states:?}");
+                previous = states
+            }
+            assert!(
+                !db.jobs.iter().any(|j| j.state == "Approval"),
+                "Manual permission needed, stopping."
+            );
+            if self.core.app.dirty.swap(false, Ordering::AcqRel) {
+                self.show()
+            }
+            thread::sleep(Duration::from_millis(120));
+        }
+        self.show();
+        for j in self.db().jobs.iter().filter(|j| !j.planner) {
+            println!("{} {} {}", j.route.model, j.state, j.detail);
+        }
+    }
+    fn verify(&mut self, j: &Job, fruit: &str, turns: usize) {
+        assert_eq!(j.state, "Review", "{} {}", j.route.model, j.detail);
+        self.click(&format!("thread:{}", j.id));
+        let wt = self.core.wt(&j.id).unwrap();
+        git::verify(&self.source, &wt, &j.branch()).unwrap();
+        assert_eq!(git::head(&wt).unwrap(), j.base);
+        assert_eq!(
+            git::run(&wt, &["status", "--porcelain"]).unwrap().trim(),
+            "?? fruit.txt"
+        );
+        assert_eq!(
+            fs::read_to_string(wt.join("fruit.txt")).unwrap().trim(),
+            fruit
+        );
+        assert_eq!(
+            fs::read_to_string(wt.join("list.txt")).unwrap().trim(),
+            "pear"
+        );
+        assert!(!wt.join("private.txt").exists());
+        assert_eq!(
+            git::run(&self.source, &["show", ":list.txt"])
+                .unwrap()
+                .trim(),
+            "staged"
+        );
+        assert_eq!(
+            fs::read_to_string(self.source.join("list.txt")).unwrap(),
+            "private\n"
+        );
+        assert_eq!(
+            fs::read_to_string(self.source.join("private.txt")).unwrap(),
+            "untouched"
+        );
+        assert!(!self.source.join("fruit.txt").exists());
+        let chat = commands::read_chat(&self.core, &j.id).unwrap();
+        assert_eq!(
+            chat.entries.iter().filter(|e| e.kind == "user").count(),
+            turns
+        );
+        assert!(
+            chat.entries
+                .iter()
+                .filter(|e| e.kind == "assistant" && e.status == "completed")
+                .count()
+                >= turns
+        );
+        assert!(chat
+            .entries
+            .iter()
+            .any(|e| matches!(e.kind.as_str(), "edit" | "command") && e.status == "completed"));
+        self.click("expand:checkout");
+        assert!(self.frame().data.contains(&j.branch()));
+        println!(
+            "{} isolated edit and {turns} turn(s) verified",
+            j.route.model
+        );
+    }
+    fn idle(&mut self) {
+        assert!(self.core.active.lock().unwrap().is_empty());
+        println!("Measuring idle in the open window.");
+        for _ in 0..17 {
+            tick(&self.core, now()).unwrap();
+            if self.core.app.dirty.swap(false, Ordering::AcqRel) {
+                self.show()
+            }
+            thread::sleep(Duration::from_secs(5));
+        }
+        assert!(self.core.active.lock().unwrap().is_empty());
+    }
+}
+
+fn local_window() -> Window {
+    let mut w = Window::new();
+    let weights = path("PRISM_GGUF");
+    let engine = path("PRISM_LLAMA");
+    w.core
+        .change(|db| {
+            db.weights = Some(weights);
+            db.engine = Some(engine);
+            Ok(())
+        })
+        .unwrap();
+    w.click("panel:settings");
+    w.click("panel:local");
+    w.submit("save-profile", "profile-name", "Test GGUF");
+    assert!(w.db().selected().fingerprint.is_some());
+    w.click("panel:");
+    w.click("pick:model");
+    w.click("models:local/gguf");
+    w
+}
+
+#[test]
+#[ignore = "One short CPU-only turn and a switch between two saved profiles"]
+fn profiles() {
+    let mut w = local_window();
+    let original = w.db().selected();
+    w.click("panel:settings");
+    w.click("panel:local");
+    w.core
+        .change(|db| {
+            db.weights = Some(path("PRISM_SECOND_GGUF"));
+            db.selected_profile = None;
+            Ok(())
+        })
+        .unwrap();
+    w.submit("save-profile", "profile-name", "Second GGUF");
+    assert_ne!(w.db().selected().fingerprint, original.fingerprint);
+    w.click("profile:0");
+    assert_eq!(w.db().selected(), original);
+    w.click("panel:");
+    w.submit(
+        "plan",
+        &format!("goal-{}", w.desk.project),
+        "Reply exactly plum. Do not use any tool, delegate, or edit files. /no_think",
+    );
+    w.approve(&["prism-gguf"]);
+    let j = w.db().jobs[1].clone();
+    w.click("panel:settings");
+    w.click("panel:local");
+    w.click("profile:1");
+    assert_ne!(w.db().selected().fingerprint, original.fingerprint);
+    w.click("panel:");
+    w.click(&format!("thread:{}", j.id));
+    w.finish();
+    let db = Db::open(&w.core.dir).unwrap();
+    let job = db.job(&j.id).unwrap();
+    assert_eq!(job.route, original);
+    assert_ne!(db.selected().fingerprint, job.route.fingerprint);
+    assert!(job.session.is_some());
+    assert_eq!(job.state, "No changes");
+    let chat = commands::read_chat(&w.core, &job.id).unwrap();
+    let answer = chat
+        .entries
+        .iter()
+        .rev()
+        .find(|e| e.kind == "assistant" && e.status == "completed")
+        .unwrap();
+    assert!(w.frame().data.contains(&answer.text));
+    assert!(db.capacity.is_none() && db.allowances.is_empty());
+    git::verify(&w.source, &w.core.wt(&j.id).unwrap(), &j.branch()).unwrap();
+    println!(
+        "Local CPU reply, isolated worktree, immutable route and persisted profile switch passed"
+    );
+    w.idle();
+    assert_eq!(
+        answer.text.trim(),
+        "plum",
+        "Saved and rendered reply failed the exact-output check"
+    );
+}
+
+#[test]
+#[ignore = "Runs a local GGUF through llama.cpp and Codex in the native window"]
+fn local() {
+    let mut w = local_window();
+    w.submit("plan",&format!("goal-{}",w.desk.project),"Use the shell tool in the assigned worktree to run exactly this PowerShell command once: Set-Content -LiteralPath fruit.txt -Value plum -NoNewline. No other actions or delegation. Report its result briefly. /no_think");
+    assert_eq!(w.db().jobs[0].state, "Proposed");
+    w.approve(&["prism-gguf"]);
+    let job = w.db().jobs[1].clone();
+    assert!(job.route.local);
+    w.click(&format!("thread:{}", job.id));
+    w.finish();
+    let completed = w.db().jobs[1].clone();
+    w.verify(&completed, "plum", 1);
+    assert!(completed.session.is_some());
+    w.submit(
+        "reply",
+        &format!("reply-{}", job.id),
+        "Reply with only the fruit you just wrote, no tools or changes. /no_think",
+    );
+    w.finish();
+    let resumed = w.db().jobs[1].clone();
+    assert_eq!(completed.session, resumed.session);
+    assert!(resumed.route == completed.route);
+    w.verify(&resumed, "plum", 2);
+    assert!(commands::read_chat(&w.core, &job.id)
+        .unwrap()
+        .entries
+        .iter()
+        .rev()
+        .find(|e| e.kind == "assistant")
+        .unwrap()
+        .text
+        .to_lowercase()
+        .contains("plum"));
+    w.idle();
+}
+
+fn propose(w: &mut Window, items: Vec<Item>) {
+    let key = id();
+    w.core
+        .change(|db| {
+            let p = &db.projects[0];
+            db.jobs.push(Job {
+                id: key.clone(),
+                project: p.id.clone(),
+                base: p.head.clone(),
+                planner: true,
+                state: "Proposed".into(),
+                route: Route {
+                    model: "gpt-6-luna".into(),
+                    ..Default::default()
+                },
+                title: "Fixture".into(),
+                prompt: "Update the fruit list".into(),
+                plan: Some(Plan {
+                    reply: "Prepared test tasks".into(),
+                    tasks: items,
+                }),
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+    w.click(&format!("thread:{key}"));
+}
+
+#[test]
+#[ignore = "One live edit and one controlled continuation on each official provider"]
+fn hosted() {
+    let mut w = Window::new();
+    let lanes = [
+        ("claude", "claude-opus", CLAUDE, "plum"),
+        ("agy", "antigravity", GEMINI, "lime"),
+        ("codex", "codex-luna", "gpt-6-luna", "kiwi"),
+    ];
+    if w.db().jobs.is_empty() {
+        w.click("panel:usage");
+        w.click("claude");
+        w.click("resume");
+        for (cli, _, model, _) in lanes {
+            w.click(&format!("usage:{cli}"));
+            let db = w.db();
+            let cap = db.allowance(cli).unwrap();
+            println!(
+                "{cli} windows {}, dated resets {}",
+                cap.windows.len(),
+                cap.windows.iter().filter(|x| x.2.is_some()).count()
+            );
+            cap.check(Some(model)).unwrap();
+        }
+        w.click("panel:");
+        propose(&mut w,lanes.iter().map(|(_,_,_,fruit)|Item{
+        title:format!("Fruit {fruit}"),
+        prompt:format!("In this directory create fruit.txt with only the word {fruit} using your file edit tool. No commands, other files or delegation. If already complete, reply with just {fruit} and do nothing else. Reply briefly."),
+        after:vec![]
+    }).collect());
+        for (i, (_, lane, _, _)) in lanes.iter().enumerate() {
+            w.click(&format!("pick:lane-{i}"));
+            w.click(&format!("choose:{i}:{lane}"));
+        }
+        w.approve(&[CLAUDE, GEMINI, "gpt-6-luna"]);
+        w.click(&format!("thread:{}", w.db().jobs[1].id));
+        w.finish();
+    }
+    let jobs = w.db().jobs.split_off(1);
+    assert_eq!(jobs.len(), 3);
+    let mut sessions = HashSet::new();
+    for (job, (_, _, model, fruit)) in jobs.iter().zip(lanes) {
+        assert_eq!(job.route.model, model);
+        assert!(sessions.insert(job.session.clone().unwrap()));
+        w.verify(job, fruit, 1);
+    }
+    // Simulate a confirmed terminal cap only after validating the original
+    // checkout and session. Real preflight is still mandatory after the timer.
+    let at = now();
+    let end = at + 6;
+    w.core
+        .change(|db| {
+            for j in &jobs {
+                let cap = Capacity {
+                    checked: at,
+                    models: vec![j.route.model.clone()],
+                    windows: vec![
+                        (100, Some(300), Some(at + 2)),
+                        (100, Some(10080), Some(end)),
+                    ],
+                };
+                let cli = j.route.cli();
+                if cli == "codex" {
+                    db.capacity = Some(cap.clone())
+                } else {
+                    db.allowances.insert(cli.into(), cap.clone());
+                }
+                db.update(&j.id, "Running", "Controlled interruption")?;
+                assert!(db.schedule(&j.id, &cap, true, at)?);
+            }
+            Ok(())
+        })
+        .unwrap();
+    w.click("panel:usage");
+    assert_eq!(w.frame().data.matches("Next check").count(), 3);
+    let saved = Db::open(&w.core.dir).unwrap();
+    assert!(!saved.due(end - 1) && saved.due(end));
+    while now() < end {
+        let t = now();
+        if t >= end {
+            break;
+        }
+        tick(&w.core, t).unwrap();
+        assert!(w
+            .db()
+            .jobs
+            .iter()
+            .skip(1)
+            .all(|j| j.state == "Waiting" && j.reset == Some(end)));
+        thread::sleep(Duration::from_millis(250));
+    }
+    println!("Overlapping windows expired. Checking actual allowance before resuming.");
+    tick(&w.core, now()).unwrap();
+    tick(&w.core, now()).unwrap();
+    w.finish();
+    w.click("panel:");
+    let db = w.db();
+    assert_eq!(db.jobs.len(), 4);
+    for (first, (cli, _, model, fruit)) in jobs.iter().zip(lanes) {
+        let j = db.job(&first.id).unwrap();
+        assert_eq!(j.session, first.session);
+        assert!(j.route == first.route && j.reset.is_none() && j.followup.is_none());
+        let cap = db.allowance(cli).unwrap();
+        assert!(cap.checked >= end);
+        cap.check(Some(model)).unwrap();
+        w.verify(j, fruit, 2);
+        println!("{cli} fresh recheck and same-session continuation passed");
+    }
+    w.idle();
+}
+
+#[test]
+#[ignore = "CPU Kev inference with a mixed batch and synthetic allowance windows"]
+fn routing() {
+    let mut w = Window::new();
+    w.core
+        .change(|db| {
+            db.kev = Some(path("PRISM_KEV_DIR"));
+            db.engine = Some(path("PRISM_LLAMA"));
+            db.weights = Some(path("PRISM_GGUF"));
+            let cap = |models: Vec<&str>| Capacity {
+                models: models.into_iter().map(String::from).collect(),
+                windows: vec![(2, Some(300), Some(now() + 600))],
+                checked: now(),
+            };
+            db.capacity = Some(cap(vec!["gpt-6-luna", "gpt-6.3-astra"]));
+            db.allowances.insert("agy".into(), cap(vec![GEMINI]));
+            db.allowances.insert("claude".into(), cap(vec![CLAUDE]));
+            db.claude_enabled = true;
+            Ok(())
+        })
+        .unwrap();
+    w.click("panel:settings");
+    w.click("panel:local");
+    w.submit("save-profile", "profile-name", "Test offline model");
+    w.click("automatic");
+    assert!(w.db().auto_kev);
+    w.click("panel:rules");
+    w.click("local-policy");
+    w.click("save-rules");
+    let items = [
+        "Fix a typo in the README documentation",
+        "Prove that the greedy algorithm always returns an optimal answer",
+        "Use a web browser to click through the signup form and take screenshots",
+        "Local only, keep this document offline",
+        "Browser automation",
+    ]
+    .map(|prompt| Item {
+        title: "Work".into(),
+        prompt: prompt.into(),
+        after: vec![],
+    });
+    propose(&mut w, items.to_vec());
+    w.click("ask");
+    let f = w.frame();
+    assert_eq!(f.decisions.len(), 5);
+    for (i, d) in f.decisions.iter().enumerate() {
+        println!("{i} {} {} {:?}", d.source, d.mode, d.confidence);
+        assert!(d.blocked.is_none());
+        assert_eq!(d.source, if i == 4 { "rule" } else { "kev" });
+    }
+    assert_eq!(w.db().suggestions.len(), 4);
+    assert_eq!(f.decisions[0].mode, "codex-luna");
+    assert_eq!(f.decisions[1].mode, "codex-astra");
+    assert_eq!(f.decisions[2].mode, "antigravity");
+    assert!(f.decisions[3].route.local);
+    w.core
+        .change(|db| {
+            db.allowances.get_mut("agy").unwrap().windows[0].0 = 100;
+            Ok(())
+        })
+        .unwrap();
+    let blocked = w.frame();
+    for i in [2, 4] {
+        assert!(blocked.decisions[i].blocked.is_some())
+    }
+    assert!(blocked.buttons.iter().all(|op| !op.starts_with("approve:")));
+    assert!(w.db().jobs.len() == 1 && w.core.active.lock().unwrap().is_empty());
+    w.show();
+    println!("Mixed recommendations, explicit rule and exhaustion gate verified.");
+}

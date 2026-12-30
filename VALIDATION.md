@@ -2,6 +2,39 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Hybrid provider and reset checks
+
+Windows x64 on an Intel Core Ultra 7 155H with integrated Arc graphics. The release-optimized Rust tests drove the instrumented Blood window in isolated profiles. They verified real event packets, app actions, Git and CLI processes. The native workflow used disposable fruit examples. No Prism source or user project was provided to the hosted task workers.
+
+| Check | Evidence |
+| --- | --- |
+| Claude Code 2.1.358 | Standard Opus 5.6. One usage window with a reset. Structured plan, isolated edit and same-session continuation passed. |
+| Antigravity 1.6.6 | Gemini 4 Neon Medium. Two Gemini windows with resets. Structured plan, isolated edit and same-session continuation passed. The adapter now recognizes `write_file` in live and previously saved transcripts. |
+| Codex 0.180.0 | One usage window with a reset. Both hosted turns used GPT-6 Luna at low effort. The local provider was tested separately. |
+| Kev 4B | All five labeled prompts matched. With the real CPU sidecar, the mixed batch selected Luna for documentation, Astra for reasoning, Gemini for browser work and GGUF for local-only work. A fifth item kept its explicit rule. Classifications did not launch any models as task workers. A simulated exhausted Gemini bucket blocked approval. |
+
+The native hosted case used three manually chosen destinations on a prepared plan. The two live structured-planning checks used the separate adapter test. Three workers wrote different words to the same relative filename in three branches. Antigravity's first edit revealed a generic tool label. After fixing the mapping, the test reopened the three original conversations, verified all three edits and ran the continuation checks in that window. Staged, unstaged and untracked source files remained intact.
+
+The reset test injected two exhausted windows ending two and six seconds later into the test profile. It called the same scheduling and timer logic used by the desktop. It checked saved state, waited through the earlier boundary, triggered duplicate timer ticks at the later boundary, and required fresh CLI usage data and exactly one real continuation in each original session and worktree. The three resumed turns left the original files intact. Live accounts were never deliberately exhausted. Real provider limit messages can vary. Offline tests cover the terminal signal parsers, ambiguous errors, pending permissions, missing times, cancellation, stale models, changed weights, app restarts and another exhausted window after wake.
+
+### Local workers and memory
+
+The test used llama.cpp b13810 and checksum-verified public GGUF weights from [Qwen3 4B](https://huggingface.co/Qwen/Qwen3-4B-GGUF/tree/bc640142c66e1fdd12af0bd68f40445458f3869b) and [Qwen3 0.6B](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/tree/23749fefcc72300e3a2ad315e1317431b06b590a). The official Codex CLI handled local worker sessions with workspace-write protection and on-request approvals. The local endpoint used the selected GGUF. The 4B CPU attempt exceeded the original six-minute test limit. The first Vulkan attempt reported Windows directory error 267. With explicit checkout guidance and a precise PowerShell task, Vulkan wrote the expected file. The initial and final requests differed, so the directory hint alone cannot be credited for the result. Some runs overlapped. These checks establish compatibility for the tested tasks, with no controlled speed comparison.
+
+The 4B Q4_K_M Vulkan worker wrote `plum` to `fruit.txt` and recalled it in the same session on follow-up. Git showed only the intended edit. The two-turn test took 822 seconds including the idle observation. Peak active private working set across the app and its subprocesses reached 5,620 MiB. GPU allocations peaked at 5,214.9 MiB, measured separately because integrated graphics share system memory.
+
+The 0.6B Q8_0 CPU test failed its output check twice. The model returned generic status text instead of the requested word. The real response reached the native chat, the worker stayed in its original checkout on the original GGUF while another profile was selected, and the new selection survived reopening the profile. The idle sample comes from the repeat attempt. Keep this model out of unattended routing on this setup.
+
+| Window kept open after exit | Idle samples | Mean private working set | Peak private working set |
+| --- | ---: | ---: | ---: |
+| Hosted continuations | 80 | 63.0 MiB | 63.0 MiB |
+| Local CPU profile switch | 78 | 62.7 MiB | 62.7 MiB |
+| Local Vulkan edit and follow-up | 100 | 63.4 MiB | 63.4 MiB |
+
+The sampler counts the host, window and their descendants. Each idle interval starts 15 seconds after workers exit and lasts 60 seconds. All three windows passed the 100 MiB mean private working set gate. Mean private commit ranged from 131.4 to 132.2 MiB. GPU memory is tracked separately. See the [test instructions](tests/live/README.md#cross-provider-checks-in-the-native-window).
+
+The offline Rust suite passed 48 tests with 12 opt-in tests skipped by default. All six memory reporter tests passed. The production release also opened in a clean profile, ran its four update checks and closed normally.
+
 ## Native Phase 2 desktop
 
 The default desktop now pairs Blood 0.0.27 with the existing Rust core. The release-optimized Windows fixture ran two GPT-6 Luna plans, six workers and one directed follow-up, all at low effort. The verifier checked eight distinct session IDs and branches, six worker logs, commands, file contents and markers, one steering file and all six original dirty repositories. No provider other than Codex received a live prompt in this run.

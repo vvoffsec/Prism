@@ -105,9 +105,10 @@ impl Stream {
                 self.denied |= name == "ask_permission" || step["is_error"] == true;
                 let kind = match name {
                     "run_command" => "command",
-                    "write_to_file" | "replace_file_content" | "multi_replace_file_content" => {
-                        "edit"
-                    }
+                    "write_file"
+                    | "write_to_file"
+                    | "replace_file_content"
+                    | "multi_replace_file_content" => "edit",
                     _ => "tool",
                 };
                 chat.put(
@@ -115,7 +116,11 @@ impl Stream {
                     kind,
                     name,
                     &step["tool_info"].to_string(),
-                    "completed",
+                    if step["is_error"] == true {
+                        "failed"
+                    } else {
+                        "completed"
+                    },
                 )
             }
             if v["event"] == "result" {
@@ -445,4 +450,23 @@ fn fruit_fixture(
     j.route.model = model.into();
 
     (tmp, other, wt, j)
+}
+#[test]
+fn gemini_write_file_is_an_edit_in_new_and_saved_chats() {
+    let mut j = Job::default();
+    j.route.model = GEMINI.into();
+    let mut chat = Chat::default();
+    for failed in [false, true] {
+        let mut s = Stream::default();
+        s.feed(&j,&json!({"step_update":{"step_type":"tool","state":"DONE","tool_name":"write_file","is_error":failed}}),&mut chat).unwrap();
+        let e = chat.entries.last().unwrap();
+        assert_eq!(e.kind, "edit");
+        assert_eq!(e.status, if failed { "failed" } else { "completed" });
+        assert_eq!(s.denied, failed);
+    }
+    chat.entries[0].kind = "tool".into();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("saved.json");
+    chat.save(&file).unwrap();
+    assert_eq!(Chat::load(&file).unwrap().entries[0].kind, "edit");
 }

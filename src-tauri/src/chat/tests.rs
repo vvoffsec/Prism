@@ -217,3 +217,51 @@ fn incomplete_actions_are_never_offered_for_approval() {
         .is_err());
     assert!(chat.requests.is_empty());
 }
+
+#[test]
+fn only_confirmed_usage_stops_without_pending_decisions_are_resumable() {
+    let mut chat = Chat::default();
+    let mut turn = json!({"status":"failed","error":{"codexErrorInfo":"usageLimitExceeded"}});
+    assert!(is_usage_stop(&turn, &chat));
+    for status in ["running", "interrupted", "completed"] {
+        turn["status"] = json!(status);
+        assert!(!is_usage_stop(&turn, &chat));
+    }
+    turn["status"] = json!("failed");
+    for reason in ["rateLimit", "httpConnectionFailed", "other"] {
+        turn["error"] = json!({"codexErrorInfo":reason,"message":"429 usage limit exceeded"});
+        assert!(!is_usage_stop(&turn, &chat));
+    }
+    turn["error"] = json!({"codexErrorInfo":"usageLimitExceeded"});
+    chat.ask(
+        json!(1),
+        "item/commandExecution/requestApproval",
+        &json!({"command":"cargo test","cwd":"fixture"}),
+        "a",
+    )
+    .unwrap();
+    assert!(!is_usage_stop(&turn, &chat));
+}
+#[test]
+fn local_checkout_guidance_preserves_the_provider_and_sandbox_on_resume() {
+    let dir = Path::new(r"C:\Fruit test\wt\abc");
+    let mut j = Job::default();
+    assert!(thread_request(&j, dir)["params"]
+        .get("developerInstructions")
+        .is_none());
+    j.route.local = true;
+    j.route.model = "prism-gguf".into();
+    for session in [None, Some(crate::state::id())] {
+        j.session = session;
+        let request = thread_request(&j, dir);
+        let p = &request["params"];
+        assert_eq!(p["modelProvider"], "prism_local");
+        assert_eq!(p["approvalPolicy"], "on-request");
+        assert_eq!(p["sandbox"], "workspace-write");
+        assert_eq!(p["cwd"], dir.to_str().unwrap());
+        assert!(p["developerInstructions"]
+            .as_str()
+            .unwrap()
+            .contains("C:/Fruit test/wt/abc"));
+    }
+}

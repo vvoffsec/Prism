@@ -165,24 +165,73 @@ fn decode(scores: &[Vec<f32>], modes: &[&str]) -> Result<Suggestion> {
         risk,
     })
 }
-fn questions(items: &[Item], options: &[&str]) -> Value {
-    let requests = items
+fn question(i: &Item, options: &[&str]) -> Value {
+    json!([
+        format!("{}\n{}", i.title, i.prompt),
+        [
+            ["Which specialty best fits this development task?", options],
+            ["Does this change require a security review?", ["no", "yes"]],
+            [
+                "What is the operational risk of the change?",
+                ["low", "medium", "high"]
+            ]
+        ]
+    ])
+}
+
+fn description(mode: &str) -> &'static str {
+    match mode {
+        "codex-astra" => "reasoning: proofs, algorithms, verification and mathematical logic",
+        "codex-luna" => "general: small changes, tests, formatting and documentation",
+        "antigravity" => "browser: web UI, browser tests, broad research",
+        "claude-opus" => "engineering: architecture, complex coding and multi-file refactors",
+        "local/gguf" => "local: private, offline or explicitly local development",
+        _ => "engineering: software design, implementation and refactoring",
+    }
+}
+
+// Evaluate each lane against the full batch to preserve shared AI restrictions,
+// but keep only destinations that are eligible for this particular item.
+fn candidates(
+    db: &Db,
+    project: &str,
+    parent: Option<&str>,
+    items: &[Item],
+    rules: &Rules,
+) -> Result<Vec<Vec<&'static str>>> {
+    let base = db.preview(
+        project,
+        parent,
+        items,
+        &vec![None; items.len()],
+        Some(rules),
+    )?;
+    let mut by_item = vec![vec![]; items.len()];
+    if base
         .iter()
-        .map(|i| {
-            json!([
-                format!("{}\n{}", i.title, i.prompt),
-                [
-                    ["Which specialty best fits this development task?", options],
-                    ["Does this change require a security review?", ["no", "yes"]],
-                    [
-                        "What is the operational risk of the change?",
-                        ["low", "medium", "high"]
-                    ]
-                ]
-            ])
-        })
-        .collect();
-    Value::Array(requests)
+        .all(|d| matches!(d.source.as_str(), "rule" | "manual"))
+    {
+        return Ok(by_item);
+    }
+    for l in &LANES {
+        if l.id == "coordinator"
+            || l.unavailable.is_some()
+            || (l.id == "local/gguf" && rules.local_workers != crate::routing::LocalWorkers::Rules)
+        {
+            continue;
+        }
+        let choices = vec![Some(l.id.to_owned()); items.len()];
+        for (n, decision) in db
+            .preview(project, parent, items, &choices, Some(rules))?
+            .iter()
+            .enumerate()
+        {
+            if decision.blocked.is_none() && !matches!(base[n].source.as_str(), "rule" | "manual") {
+                by_item[n].push(l.id);
+            }
+        }
+    }
+    Ok(by_item)
 }
 pub fn ask(
     core: &Core,
@@ -201,57 +250,39 @@ pub fn ask(
             .as_ref()
             .is_some_and(|p| db.job(p).is_ok_and(|j| is_ai(&j.prompt)))
         || items.iter().any(|i| is_ai(&i.title) || is_ai(&i.prompt));
-    if !db
-        .preview(
-            &project,
-            parent.as_deref(),
-            &items,
-            &vec![None; items.len()],
-            draft.as_ref(),
-        )?
+    let candidates = candidates(&db, &project, parent.as_deref(), &items, rules)?;
+    let eligible: Vec<_> = items
         .iter()
-        .any(|d| d.source != "rule")
-    {
-        return Ok(());
-    }
-    let mut modes = vec![];
-    let mut options = vec![];
-    for l in &LANES {
-        if l.id == "coordinator"
-            || l.unavailable.is_some()
-            || (l.id == "local/gguf" && rules.local_workers != crate::routing::LocalWorkers::Rules)
-        {
-            continue;
-        }
-        let choices = vec![Some(l.id.to_owned()); items.len()];
+        .zip(&candidates)
+        .filter(|(_, modes)| !modes.is_empty())
+        .collect();
+    if eligible.is_empty() {
         if db
             .preview(
                 &project,
                 parent.as_deref(),
                 &items,
-                &choices,
-                draft.as_ref(),
+                &vec![None; items.len()],
+                Some(rules),
             )?
             .iter()
-            .any(|d| d.blocked.is_some())
+            .all(|d| matches!(d.source.as_str(), "rule" | "manual"))
         {
-            continue;
+            return Ok(());
         }
-        modes.push(l.id);
-        options.push(match l.id {
-            "codex-astra" => "reasoning: proofs, algorithms, verification and mathematical logic",
-            "codex-luna" => "general: small changes, tests, formatting and documentation",
-            "antigravity" => "browser: web UI, browser tests, broad research",
-            "claude-opus" => "engineering: architecture, complex coding and multi-file refactors",
-            "local/gguf" => "local: private, offline or explicitly local development",
-            _ => "engineering: software design, implementation and refactoring",
-        });
-    }
-    if modes.is_empty() {
         return Err("No eligible worker. Check Usage or enable a local profile.".into());
     }
-    let answers = infer(root, questions(&items, &options))?;
-    if answers.len() != items.len() {
+    let requests = eligible
+        .iter()
+        .map(|(item, modes)| {
+            question(
+                item,
+                &modes.iter().map(|m| description(m)).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let answers = infer(root, Value::Array(requests))?;
+    if answers.len() != eligible.len() {
         return Err("Incomplete batch.".into());
     }
     core.change(|d| {
@@ -267,7 +298,7 @@ pub fn ask(
         if d.suggestions.len() > 56 {
             d.suggestions.clear();
         }
-        for (item, scores) in items.iter().zip(answers) {
+        for ((item, modes), scores) in eligible.into_iter().zip(answers) {
             d.suggestions.insert(
                 key(
                     &project,
@@ -277,7 +308,7 @@ pub fn ask(
                     policy.revision,
                     restricted,
                 ),
-                decode(&scores, &modes)?,
+                decode(&scores, modes)?,
             );
         }
         d.kev_generation += 1;
@@ -313,7 +344,11 @@ fn labeled_batch() {
         "engineering: architecture, complex coding and multi-file refactors",
         "local: private, offline or explicitly local development",
     ];
-    let actual = infer(Path::new(&path), questions(&items, &options)).unwrap();
+    let actual = infer(
+        Path::new(&path),
+        Value::Array(items.iter().map(|i| question(i, &options)).collect()),
+    )
+    .unwrap();
     assert_eq!(actual.len(), items.len());
     let mut correct = 0;
     for (i, scores) in actual.iter().enumerate() {
@@ -322,4 +357,58 @@ fn labeled_batch() {
         correct += usize::from(prediction.mode == options[i]);
     }
     assert!(correct >= 4);
+}
+
+#[test]
+fn eligibility_varies_by_task_without_losing_batch_restrictions() {
+    let mut db = Db {
+        claude_enabled: true,
+        ..Default::default()
+    };
+    db.projects.push(Project {
+        id: "fruit".into(),
+        ..Default::default()
+    });
+    let cap = |model: &str| Capacity {
+        models: vec![model.into()],
+        windows: vec![(4, Some(300), Some(now() + 600))],
+        checked: now(),
+    };
+    db.capacity = Some(cap("gpt-6-luna"));
+    db.allowances
+        .insert("claude".into(), cap(crate::quota::CLAUDE));
+    let mut gemini = cap(crate::quota::GEMINI);
+    gemini.windows[0].0 = 100;
+    db.allowances.insert("agy".into(), gemini);
+    db.engine = Some("llama-server.exe".into());
+    db.weights = Some("test.gguf".into());
+    let mut route = db.selected();
+    route.fingerprint = Some("verified".into());
+    db.profiles.push(crate::profiles::Profile {
+        name: "test".into(),
+        route,
+    });
+    db.selected_profile = Some("test".into());
+    let mut tasks = [
+        "Fix a spelling error",
+        "Local only, edit this text",
+        "Browser automation",
+    ]
+    .map(|prompt| Item {
+        prompt: prompt.into(),
+        ..Default::default()
+    });
+    let mut rules = Rules::default();
+    let choices = candidates(&db, "fruit", None, &tasks, &rules).unwrap();
+    assert_eq!(choices[0], ["codex-luna", "claude-opus"]);
+    assert!(choices[1].is_empty() && choices[2].is_empty());
+    rules.local_workers = crate::routing::LocalWorkers::Rules;
+    let choices = candidates(&db, "fruit", None, &tasks, &rules).unwrap();
+    assert_eq!(choices[0], ["codex-luna", "claude-opus", "local/gguf"]);
+    assert_eq!(choices[1], ["local/gguf"]);
+    assert!(choices[2].is_empty());
+    tasks[1].prompt = "Local only AI task".into();
+    let choices = candidates(&db, "fruit", None, &tasks, &rules).unwrap();
+    assert_eq!(choices[0], ["codex-luna"]);
+    assert!(choices[1].is_empty());
 }

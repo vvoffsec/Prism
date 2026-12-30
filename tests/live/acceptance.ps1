@@ -1,0 +1,51 @@
+#requires -Version 7
+param(
+    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles')][string]$Case,
+    [switch]$Live, [ValidatePattern('^[a-f0-9]{32}$')][string]$ContinueHosted,
+    [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev
+)
+$ErrorActionPreference='Stop'
+if($Case -eq 'hosted' -and !$Live){throw 'The hosted run uses allowance. Pass -Live to opt in.'}
+$root=(Resolve-Path "$PSScriptRoot/../..").Path
+Push-Location $root
+try{
+    if(!(Test-Path src-tauri/target/fixture/Prism-UI.exe)){throw 'Build ./desktop/build.ps1 -Fixture -UIOnly first.'}
+    $run=[guid]::NewGuid().ToString('N')
+    if($ContinueHosted){
+        if($Case -ne 'hosted'){throw 'Only a hosted fixture can continue.'}
+        $run=$ContinueHosted
+    }
+    $dir="$env:LOCALAPPDATA/PrismHybridQA/$run"
+    Write-Host "Run $run"
+    $s=[Diagnostics.ProcessStartInfo]::new('cargo')
+    $s.WorkingDirectory=$root
+    $s.UseShellExecute=$false
+    $s.CreateNoWindow=$true
+    $s.Environment['PRISM_QA_RUN']=$run
+    if($Engine){$s.Environment['PRISM_LLAMA']=(Resolve-Path -LiteralPath $Engine).Path}
+    if($SecondWeights){$s.Environment['PRISM_SECOND_GGUF']=(Resolve-Path -LiteralPath $SecondWeights).Path}
+    if($Weights){$s.Environment['PRISM_GGUF']=(Resolve-Path -LiteralPath $Weights).Path}
+    if($Kev){$s.Environment['PRISM_KEV_DIR']=(Resolve-Path -LiteralPath $Kev).Path}
+    $old=0
+    if($ContinueHosted){
+        $s.Environment['PRISM_QA_CONTINUE']='1'
+        $old=(Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json).pid
+    }else{$null=$s.Environment.Remove("PRISM_QA_CONTINUE")}
+    $s.Arguments="test --offline --locked --release --manifest-path src-tauri/Cargo.toml --bin prism native::acceptance::$Case -- --ignored --exact --nocapture"
+    $p=[Diagnostics.Process]::Start($s)
+    while(!$p.HasExited){
+        Start-Sleep -Milliseconds 250
+        if((Test-Path "$dir/driver.json") -and (Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json).pid -ne $old){break}
+    }
+    if($p.HasExited -or !(Test-Path "$dir/driver.json")){throw 'The integration test did not start.'}
+    & "$PSScriptRoot/sample.ps1" -Acceptance $run -Seconds 1500
+    $p.WaitForExit()
+    $failed=$p.ExitCode
+    $driver=Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json
+    if($Case -ne 'routing'){
+        $mode=if($Case -eq 'profiles'){'--local'}else{"--$Case"}
+        node tests/live/report.mjs "$dir/load-$($driver.pid).csv" $mode
+        if(!$failed -and $LASTEXITCODE){throw 'Memory gate failed.'}
+    }
+    if($failed){throw "Test failed, review $dir"}
+}finally{Pop-Location}
