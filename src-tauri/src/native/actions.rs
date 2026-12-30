@@ -338,6 +338,18 @@ impl Desk {
             "updates" => {
                 run(Action::Updates)?;
             }
+            "update-now" => self.confirm = format!("upgrade:{arg}"),
+            "enqueue" | "upgrade" => {
+                let (name, version) = arg.split_once(':').ok_or("Missing release")?;
+                if op == "upgrade" && confirm != key {
+                    return Err("Confirm this update first.".into());
+                }
+                run(Action::Update {
+                    name: name.into(),
+                    version: version.into(),
+                    immediate: op == "upgrade",
+                })?;
+            }
             "later" => {
                 run(Action::Later { name: arg.into() })?;
             }

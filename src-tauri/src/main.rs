@@ -10,6 +10,7 @@ mod review;
 mod routing;
 mod runner;
 mod state;
+mod updates;
 type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -41,6 +42,16 @@ fn profile_lock(dir: &std::path::Path) -> Result<std::fs::File> {
 }
 
 fn main() {
+    #[cfg(not(feature = "webview"))]
+    if std::env::args().nth(1).as_deref() == Some("--finish-upgrade") {
+        if let Err(e) = updates::portable::finish(&std::env::args().nth(2).unwrap_or_default()) {
+            rfd::MessageDialog::new()
+                .set_title("Prism update")
+                .set_description(e)
+                .show();
+        }
+        return;
+    }
     #[cfg(feature = "webview")]
     webview::run();
     #[cfg(not(feature = "webview"))]

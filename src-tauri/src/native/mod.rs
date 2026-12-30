@@ -216,6 +216,7 @@ fn handle(d: &mut Desk, f: &Frame, core: &Host, request: &str) -> Result<()> {
 }
 
 fn tick(core: &Host, at: u64) -> Result<()> {
+    core.maintain()?;
     if core.db.lock().map_err(err)?.due(at) {
         core.change(|db| {
             db.wake(at);
@@ -323,7 +324,9 @@ fn close(core: &Host) -> Result<()> {
             c.stop.store(true, Ordering::Relaxed)
         }
     }
-    while !core.active.lock().map_err(err)?.is_empty() {
+    while !core.active.lock().map_err(err)?.is_empty()
+        || core.db.lock().map_err(err)?.installing.is_some()
+    {
         thread::sleep(Duration::from_millis(50))
     }
     Ok(())
@@ -380,6 +383,8 @@ pub fn run() -> Result<()> {
             continue;
         }
         close(&core)?;
+        #[cfg(not(feature = "live-fixtures"))]
+        crate::updates::portable::on_close(&core)?;
         return result;
     }
 }

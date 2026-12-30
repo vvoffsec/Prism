@@ -140,6 +140,11 @@ pub enum Action {
         enabled: bool,
     },
     Updates,
+    Update {
+        name: String,
+        version: String,
+        immediate: bool,
+    },
     Later {
         name: String,
     },
@@ -190,46 +195,80 @@ fn coordinator(model: &str, ai: bool) -> Result<Route> {
     route.validate(ai, true)?;
     Ok(route)
 }
+pub(crate) fn add_folder(core: &Host, dir: &std::path::Path) -> Result<String> {
+    let root = dunce::canonicalize(dir).map_err(err)?;
+    if !root.is_dir() || root.starts_with(&core.dir) || core.dir.starts_with(&root) {
+        return Err("Choose a folder separate from Prism's data directory.".into());
+    }
+    // Never widen a selected subdirectory to its parent repository.
+    let git_root = root.join(".git").try_exists().map_err(err)?;
+    let mut common = std::path::PathBuf::new();
+    let mut head = String::new();
+    if git_root && git::binary("git").is_ok() {
+        let (actual, metadata) = git::identity(&root)?;
+        if actual != root {
+            return Err("Unexpected Git root.".into());
+        }
+        if let Ok(commit) = git::head(&root) {
+            common = metadata;
+            head = commit;
+        } else {
+            // An unborn branch has no worktree base. Do not silently grant
+            // direct writes on a malformed or inaccessible checkout.
+            let branch = git::run(&root, &["symbolic-ref", "HEAD"])?;
+            if !git::run(&root, &["for-each-ref", "--format=%(refname)", &branch])?.is_empty() {
+                return Err("Cannot read the current commit.".into());
+            }
+        }
+    }
+    let direct = head.is_empty();
+    let name = root
+        .file_name()
+        .unwrap_or(root.as_os_str())
+        .to_string_lossy()
+        .into_owned();
+    core.change(|db| {
+        if let Some(p) = db
+            .projects
+            .iter()
+            .find(|p| p.root == root || (!direct && p.common == common))
+        {
+            return Ok(p.id.clone());
+        }
+        let key = id();
+        db.projects.push(Project {
+            id: key.clone(),
+            name,
+            root,
+            common,
+            head,
+            direct,
+            limit: if direct { 1 } else { 2 },
+            ..Default::default()
+        });
+        Ok(key)
+    })
+}
 pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
     use Action::*;
     match action {
         Add => {
             let Some(dir) = rfd::FileDialog::new()
-                .set_title("Choose a trusted Git checkout")
+                .set_title("Choose a trusted project folder")
                 .pick_folder()
             else {
                 return Ok(String::new());
             };
-            let (root, common) = git::identity(&dir)?;
-            let head = git::head(&root)?;
-            if root.starts_with(&core.dir) || core.dir.starts_with(&root) {
-                return Err("Choose a repository outside Prism data.".into());
-            }
-            let name = root
-                .file_name()
-                .ok_or("Select a repository folder.")?
-                .to_string_lossy()
-                .into_owned();
-            return core.change(|d| {
-                if let Some(p) = d.projects.iter().find(|p| p.common == common) {
-                    return Ok(p.id.clone());
-                }
-                let key = id();
-                d.projects.push(Project {
-                    id: key.clone(),
-                    name,
-                    root,
-                    common,
-                    head,
-                    limit: 2,
-                    ..Default::default()
-                });
-                Ok(key)
-            });
+            return add_folder(&core, &dir);
         }
         Open { id } => {
             let p = core.db.lock().map_err(err)?.project(&id)?.clone();
-            let head = git::head(&p.root).unwrap_or_default();
+            let head = if p.direct {
+                p.verify_folder()?;
+                String::new()
+            } else {
+                git::head(&p.root).unwrap_or_default()
+            };
             core.change(|d| {
                 let project = d
                     .projects
@@ -255,7 +294,7 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
                 .find(|p| p.id == id)
                 .ok_or("Unknown project")?;
             p.notes = notes;
-            p.limit = limit;
+            p.limit = if p.direct { 1 } else { limit };
             Ok(())
         })?,
         Plan {
@@ -292,7 +331,12 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
             if !direct && crate::routing::local_only(&prompt) {
                 return Err("Local-only requests cannot be sent to a hosted coordinator. Use the local task option.".into());
             }
-            if git::head(&p.root)? != base {
+            if p.direct {
+                p.verify_folder()?;
+                if !base.is_empty() {
+                    return Err("Reopen this folder before planning.".into());
+                }
+            } else if git::head(&p.root)? != base {
                 return Err("HEAD changed. Reopen the project to review the new base.".into());
             }
             let key = id();
@@ -448,6 +492,19 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
             {
                 return Err("Cannot modify this checkout. Verify its state in Git.".into());
             }
+            if p.direct {
+                p.verify_folder()?;
+                if !matches!(action, Accept { .. }) || j.planner || j.state != "Review" {
+                    return Err("Folder projects have no Git checkout to inspect or remove.".into());
+                }
+                core.change(|d| {
+                    d.update(id, "Accepted", "Folder work accepted")?;
+                    Ok(())
+                })?;
+                drop(_git);
+                core.pump()?;
+                return Ok(String::new());
+            }
             let wt = core.wt(id)?;
             if git::identity(&p.root)?.1 != p.common {
                 return Err("Repository identity changed.".into());
@@ -511,7 +568,19 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
             Ok(())
         })?,
         Updates => core.releases(),
+        Update {
+            name,
+            version,
+            immediate,
+        } => {
+            core.change(|d| d.queue_update(&name, &version, immediate))?;
+            core.maintain()?;
+        }
         Later { name } => core.change(|d| {
+            if d.installing.as_ref() == Some(&name) {
+                return Err("Update already started.".into());
+            }
+            d.updates.remove(&name);
             if let Some(r) = d.releases.iter().find(|x| x.name == name) {
                 d.later.insert(name, r.offered.clone());
             }
@@ -577,6 +646,10 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
                 return Err("Enter a request up to 2,000 bytes.".into());
             }
             core.capacity("codex", false)?.check(Some("gpt-6-luna"))?;
+            let _probe = core.checking.lock().map_err(err)?;
+            if core.db.lock().map_err(err)?.installing.as_deref() == Some("codex") {
+                return Err("Codex is updating. Try again when it finishes.".into());
+            }
             let proposal = crate::runner::propose(rules, &text)?;
             current()?;
             return serde_json::to_string(&proposal).map_err(err);

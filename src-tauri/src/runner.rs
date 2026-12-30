@@ -74,6 +74,7 @@ fn structured(
         hidden(git::binary("codex")?)
             .current_dir(dir)
             .arg("exec")
+            .args((!dir.join(".git").exists()).then_some("--skip-git-repo-check"))
             .args(model_args(
                 model,
                 rules || cfg!(any(test, feature = "live-fixtures")),

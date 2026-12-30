@@ -50,6 +50,8 @@ pub fn persist(mut tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Project {
+    #[serde(default)]
+    pub direct: bool,
     pub id: String,
     pub name: String,
     pub root: PathBuf,
@@ -62,6 +64,17 @@ pub struct Project {
     pub limit: usize,
     #[serde(default)]
     pub routing: crate::routing::Policy,
+}
+impl Project {
+    pub fn verify_folder(&self) -> Result<()> {
+        if !self.direct
+            || !self.root.is_dir()
+            || dunce::canonicalize(&self.root).map_err(err)? != self.root
+        {
+            return Err("Project folder moved or is unavailable. Reopen the folder.".into());
+        }
+        Ok(())
+    }
 }
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 pub struct Route {
@@ -228,6 +241,10 @@ pub struct Release {
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Db {
     #[serde(default)]
+    pub updates: HashMap<String, crate::updates::Update>,
+    #[serde(skip_deserializing)]
+    pub installing: Option<String>,
+    #[serde(default)]
     pub local_tests: HashMap<String, crate::profiles::TestResult>,
     #[serde(skip)]
     pub testing: Option<String>,
@@ -290,14 +307,17 @@ impl Capacity {
 }
 impl Db {
     pub fn record_release(&mut self, mut info: Release) {
-        if let Some(prev) = self.releases.iter_mut().find(|x| x.name == info.name) {
+        if let Some(index) = self.releases.iter().position(|x| x.name == info.name) {
+            let prev = &self.releases[index];
             if info.checked == 0 {
                 info.checked = prev.checked;
             }
             if info.checked >= prev.checked {
-                *prev = info;
+                self.offer_update(&info);
+                self.releases[index] = info;
             }
         } else {
+            self.offer_update(&info);
             self.releases.push(info)
         }
     }
@@ -430,12 +450,21 @@ impl Db {
             .iter()
             .filter(|j| {
                 j.state == "Queued"
+                    && self.installing.as_deref() != Some(j.route.cli())
                     && !j.archived
                     && j.after.iter().all(|d| done.contains(d))
                     && (!j.route.local
                         || (self.testing.is_none() && !live.iter().any(|x| x.route.local)))
                     && self.project(&j.project).is_ok_and(|p| {
                         live.iter().filter(|x| x.project == j.project).count() < p.limit
+                            && (!p.direct
+                                || !live.iter().any(|other| {
+                                    self.project(&other.project).is_ok_and(|q| {
+                                        q.direct
+                                            && (q.root.starts_with(&p.root)
+                                                || p.root.starts_with(&q.root))
+                                    })
+                                }))
                     })
             })
             .min_by_key(|j| j.session.is_none())

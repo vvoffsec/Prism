@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 export type Project = {
+  direct?: boolean;
   id: string;
   root: string;
   name: string;
@@ -97,6 +98,8 @@ export type DB = {
   engine: string | null;
   weights: string | null;
   releases: Release[];
+  updates?: Record<string, { version: string; status: string }>;
+  installing?: string;
   later: Record<string, string>;
   capacity?: {
     models?: string[];
@@ -157,6 +160,7 @@ export type Action =
   | { kind: "saveRules"; id: string; revision: number; rules: Rules }
   | { kind: "reply"; id: string; text: string }
   | { kind: "decide"; id: string; token: string; allow: boolean }
+  | { kind: "update"; name: string; version: string; immediate: boolean }
   | { kind: "later"; name: string };
 export type Entry = {
   id: string;

@@ -13,6 +13,9 @@ pub(super) fn start(host: &Host, route: Route) -> Result<()> {
         return Err("A capability test is running.".into());
     }
     host.change(|db| {
+        if db.installing.as_deref() == Some("codex") {
+            return Err("Codex is updating. Retry after installation.".into());
+        }
         if db.jobs.iter().any(|j| j.route.local && j.live()) {
             return Err("Finish the current local turn before testing a profile.".into());
         }

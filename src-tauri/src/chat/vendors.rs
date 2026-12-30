@@ -156,7 +156,7 @@ pub(super) fn run(
     let cli = job.route.cli();
     let mut cmd = git::hidden(git::binary(cli)?);
     let schema = include_str!("../plan.schema.json");
-    let prompt=format!("Work only in this checkout. Do not delegate, use other models or start other agents.\n{text}");
+    let prompt=format!("Work only in the assigned folder. Do not delegate, use other models or start other agents.\n{text}");
     let input = match job.route.model.as_str() {
         CLAUDE => {
             cmd.args([

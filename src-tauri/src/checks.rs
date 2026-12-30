@@ -127,7 +127,7 @@ fn version(s: &str) -> Option<Version> {
     s.split_whitespace()
         .find_map(|s| Version::parse(s.trim_start_matches("rust-v").trim_start_matches('v')).ok())
 }
-fn installed(name: &str) -> Result<Version> {
+pub(crate) fn installed(name: &str) -> Result<Version> {
     let tmp = tempfile::tempdir().map_err(err)?;
     let child = hidden(binary(name)?)
         .arg("--version")
@@ -171,7 +171,6 @@ pub fn check(name: &str) -> Release {
     };
     // Google's Windows installer reads this public manifest. Use only the version field.
     let endpoint = if name == "agy" {
-        info.url = "https://antigravity.google/docs/changelog/?tab=cli".into();
         let arch = if cfg!(target_arch = "aarch64") {
             "arm64"
         } else {
@@ -179,7 +178,6 @@ pub fn check(name: &str) -> Release {
         };
         format!("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/windows_{arch}.json")
     } else {
-        info.url = format!("https://github.com/{repo}/releases");
         format!("https://api.github.com/repos/{repo}/releases/latest")
     };
     if !ver.pre.is_empty() {

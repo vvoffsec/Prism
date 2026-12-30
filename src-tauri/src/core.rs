@@ -59,6 +59,11 @@ impl Core {
     }
     pub fn capacity(&self, cli: &str, fresh: bool) -> Result<Capacity> {
         let _guard = self.checking.lock().map_err(err)?;
+        if self.db.lock().map_err(err)?.installing.as_deref() == Some(cli) {
+            return Err(format!(
+                "{cli} is updating. Check usage after installation."
+            ));
+        }
         if !fresh {
             if let Some(c) = self.db.lock().map_err(err)?.allowance(cli).filter(|c| {
                 (c.checked..=c.checked + 5).contains(&now())
@@ -132,7 +137,7 @@ impl Core {
     }
     fn run(&self, mut job: Job, pipes: chat::Pipes) -> Result<()> {
         let id = &job.id;
-        let wt = self.wt(id)?;
+        let mut wt = self.wt(id)?;
         let (p, context) = {
             let db = self.db.lock().map_err(err)?;
             let p = db.project(&job.project)?.clone();
@@ -214,7 +219,13 @@ impl Core {
         if pipes.stop.load(Ordering::Relaxed) {
             return Err("Stopped before launch.".into());
         }
-        {
+        if p.direct {
+            p.verify_folder()?;
+            if !job.base.is_empty() || job.review.is_some() {
+                return Err("Git review jobs cannot run directly in a folder.".into());
+            }
+            wt = p.root.clone();
+        } else {
             let _git = self.git.lock().map_err(err)?;
             if git::identity(&p.root)?.1 != p.common {
                 return Err("Project identity changed. Verify the checkout.".into());
@@ -337,14 +348,25 @@ impl Core {
             job.include_memory();
             let id = &job.id;
             let outcome = chat::worker(self, &job, &wt, pipes);
-            git::verify(&p.root, &wt, &job.branch())?;
-            let changes = git::status(&wt, &job.base)?;
+            let changes = if p.direct {
+                p.verify_folder()?;
+                String::new()
+            } else {
+                git::verify(&p.root, &wt, &job.branch())?;
+                git::status(&wt, &job.base)?
+            };
             self.change(|db| {
                 let j = if outcome.is_err() {
                     db.jobs
                         .iter_mut()
                         .find(|j| j.id == *id)
                         .ok_or("Missing worker.")?
+                } else if p.direct {
+                    db.update(
+                        id,
+                        "Review",
+                        "Turn complete. Check the files in your folder.",
+                    )?
                 } else if changes.is_empty() {
                     db.update(id, "No changes", "Turn complete. No file changes.")?
                 } else {
@@ -370,8 +392,18 @@ impl Core {
         for name in ["Prism", "codex", "claude", "agy"] {
             let core = self.clone();
             thread::spawn(move || {
+                if core
+                    .db
+                    .lock()
+                    .is_ok_and(|db| db.installing.as_deref() == Some(name))
+                {
+                    return;
+                }
                 let info = checks::check(name);
                 let _ = core.change(|db| {
+                    if db.installing.as_deref() == Some(name) {
+                        return Ok(());
+                    }
                     db.record_release(info);
                     Ok(())
                 });

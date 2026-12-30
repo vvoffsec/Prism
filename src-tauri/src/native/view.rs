@@ -498,7 +498,7 @@ impl Desk {
             if count == 0 {
                 f.text("gap", "");
                 f.text("head", "What would you like to change?");
-                f.text("body","Describe a goal. Your coordinator will read a separate checkout and propose tasks for your approval.");
+                f.text("body",if p.direct {"Describe a goal. Your coordinator will read this folder and propose tasks for approval."}else{"Describe a goal. Your coordinator will read a separate checkout and propose tasks for your approval."});
                 f.text("note", p.root.to_string_lossy());
             }
         }
@@ -554,7 +554,7 @@ impl Desk {
                     },
                 ),
             ]);
-            f.text("note",if model=="local/gguf"{"Local execution only. Review before launch."}else{"Shares your goal and repository with the CLI. AI development uses GPT.    Ctrl+Enter to plan."});
+            f.text("note",if p.direct {"Folder mode · Workers edit files here, one at a time. No automatic rollback."}else if model=="local/gguf"{"Local execution only. Review before launch."}else{"Shares your goal and repository with the CLI. AI development uses GPT.    Ctrl+Enter to plan."});
         }
         Ok(())
     }
@@ -612,6 +612,30 @@ impl Desk {
             self.chat(f, j, core)?;
         }
         f.zone = "feed";
+        let project = db.project(&j.project)?;
+        if project.direct {
+            f.line();
+            f.text("label", "Project folder");
+            f.text("copy", project.root.to_string_lossy());
+            f.text(
+                "note",
+                "Workers edit files in place. Review changes in your editor.",
+            );
+            if !j.live() {
+                if !j.planner && j.state == "Review" {
+                    f.button("accept", "Accept work");
+                }
+                f.button(
+                    "archive",
+                    if j.archived {
+                        "Restore thread"
+                    } else {
+                        "Archive thread"
+                    },
+                );
+            }
+            return Ok(());
+        }
         if self.page == 0 && review_ui::can_open(j) {
             self.patch.render(f, j, core);
         } else {
@@ -949,13 +973,17 @@ impl Desk {
                 f.text("title", "Project settings");
                 f.text("head", &p.name);
                 f.text("copy", p.root.to_string_lossy());
-                f.input(
-                    self,
-                    &format!("limit-{}", p.id),
-                    "Parallel workers    /    1 to 4",
-                    &p.limit.to_string(),
-                    false,
-                );
+                if p.direct {
+                    f.text("note", "Folder mode · One worker at a time");
+                } else {
+                    f.input(
+                        self,
+                        &format!("limit-{}", p.id),
+                        "Parallel workers    /    1 to 4",
+                        &p.limit.to_string(),
+                        false,
+                    );
+                }
                 let k = format!("notes-{}", p.id);
                 f.input(self, &k, "Project notes", &p.notes, true);
 
@@ -1042,23 +1070,97 @@ impl Desk {
                 f.text("title", "Updates");
                 f.text(
                     "body",
-                    "Checks run at startup. You can keep working on the installed versions.",
+                    "Updates queue on launch and wait for 30 idle seconds. Defer skips this version.",
                 );
                 f.button("updates", "Check again");
-                for r in &db.releases {
-                    f.line();
-                    f.text("head", format!("{}    {}", r.name, r.installed));
-                    f.text("body", format!("{}   {}", r.status, r.offered));
-                    f.text("note", format!("Checked {}", stamp(r.checked)));
-                    if !r.url.is_empty() {
-                        f.text("copy", &r.url);
+                for name in ["Prism", "codex", "claude", "agy"] {
+                    let Some(r) = db.releases.iter().find(|r| r.name == name) else {
+                        f.emit("release", name, "\x1fChecking…");
+                        continue;
+                    };
+                    let label = match r.name.as_str() {
+                        "claude" => "Claude Code",
+                        "agy" => "Antigravity",
+                        "codex" => "Codex",
+                        other => other,
+                    };
+                    let queued = db.updates.get(&r.name);
+                    let installing = db.installing.as_ref() == Some(&r.name);
+                    let new = r.status.starts_with("New");
+                    let version = if new {
+                        format!("{} → {}", r.installed, r.offered)
+                    } else {
+                        r.installed.clone()
+                    };
+                    let status = if installing {
+                        "Updating…"
+                    } else if new && db.later.get(&r.name) == Some(&r.offered) {
+                        "Deferred"
+                    } else if !new {
+                        &r.status
+                    } else if let Some(u) = queued {
+                        u.status.split(" · ").next().unwrap_or("Queued")
+                    } else {
+                        "Available"
+                    };
+                    let time = if r.checked == 0 {
+                        String::new()
+                    } else {
+                        format!("Checked {}", stamp(r.checked))
+                    };
+                    f.emit(
+                        "release",
+                        label,
+                        &format!("{version}\x1f{status}\x1f{time}"),
+                    );
+                    if installing {
+                        continue;
                     }
-                    if r.status.starts_with("New") {
-                        if db.later.get(&r.name) == Some(&r.offered) {
-                            f.text("note", "Deferred")
-                        } else {
-                            f.button(&format!("later:{}", r.name), "Later");
+                    if let Some(u) = queued {
+                        if let Some((_, why)) = u.status.split_once(" · ") {
+                            f.text(
+                                if u.status.starts_with("Failed") {
+                                    "warn"
+                                } else {
+                                    "note"
+                                },
+                                why,
+                            )
                         }
+                    }
+                    if new {
+                        let n = &r.name;
+                        let later = format!("later:{n}");
+                        if queued.is_some_and(|u| u.stage.is_some()) {
+                            f.button(&later, "Defer");
+                            continue;
+                        }
+                        if self.confirm == format!("upgrade:{n}:{}", r.offered) {
+                            f.text("warn", crate::updates::warning(n));
+                            f.row(&[
+                                (
+                                    &format!("*upgrade:{n}:{}", r.offered),
+                                    if n == "Prism" {
+                                        "Stage update"
+                                    } else {
+                                        "Force update"
+                                    },
+                                ),
+                                ("dismiss", "Cancel"),
+                            ]);
+                            continue;
+                        }
+                        let queue = format!("enqueue:{n}:{}", r.offered);
+                        let update = format!("update-now:{n}:{}", r.offered);
+                        let mut buttons = vec![];
+                        if queued.is_none_or(|u| u.due == 0) {
+                            buttons.push((queue.as_str(), "Queue"));
+                        }
+                        buttons.push((update.as_str(), "Update now"));
+                        if queued.is_some() {
+                            buttons.push((later.as_str(), "Defer"))
+                        }
+                        f.row(&buttons);
                     }
                 }
             }

@@ -346,14 +346,14 @@ function Home() {
               <path d="M23 80 36 56 117 9 168 18 185 37 260 50 260 62M36 56 170 85 260 50M170 85 165 118" />
             </g>
           </svg>
-          <h2>Start with a repository</h2>
+          <h2>Open a project folder</h2>
           <p>
-            Choose a trusted local Git project. Each thread gets its own branch
-            and worktree, leaving your checkout in place.
+            Open a trusted folder to edit files directly. Git projects with
+            commits use isolated worktrees.
           </p>
           <button className="primary" onClick={add} disabled={busy}>
             <FolderOpen />
-            Choose repository
+            Choose folder
           </button>
           <small>Requires at least one commit</small>
         </section>
@@ -424,7 +424,7 @@ function Workspace({
     end.current?.previousElementSibling?.scrollIntoView({ block: "start" });
   }, [plans.length, selected, plans.at(-1)?.state]);
   async function submit() {
-    if (!draft.trim() || !p.head) return;
+    if (!draft.trim() || (!p.direct && !p.head)) return;
     const value = await run({
       kind: "plan",
       id: p.id,
@@ -507,7 +507,7 @@ function Workspace({
             draft={draft}
             edit={edit}
             j={job}
-            wt={worktrees + "\\" + job.id}
+            wt={p.direct ? p.root : worktrees + "\\" + job.id}
           />
         ) : (
           <>
@@ -517,8 +517,8 @@ function Workspace({
                   <GitBranch />
                   <h2>What would you like to change?</h2>
                   <p>
-                    Describe a goal. Your coordinator will read a separate
-                    checkout and propose tasks for your approval.
+                    Describe a goal. Your coordinator will propose tasks for
+                    approval.
                   </p>
                   <small>{p.root}</small>
                 </div>
@@ -598,12 +598,15 @@ function Workspace({
                 </select>
                 <small>
                   {model === "local/gguf" ? "Local" : "Hosted · plan"} ·{" "}
-                  {p.head.slice(0, 7) || "HEAD missing"}
+                  {p.direct ? "Folder" : p.head.slice(0, 7) || "HEAD missing"}
                 </small>
                 <button
                   className="primary ml-auto"
                   disabled={
-                    busy || !p.head || !draft.trim() || plans.some(live)
+                    busy ||
+                    (!p.direct && !p.head) ||
+                    !draft.trim() ||
+                    plans.some(live)
                   }
                   onClick={submit}
                 >
@@ -613,7 +616,9 @@ function Workspace({
               <small>
                 {model === "local/gguf"
                   ? "No hosted planner. Review before launching."
-                  : "Shares the goal and repository with the selected CLI. AI development requires GPT."}
+                  : p.direct
+                    ? "Workers edit this folder in place, one task at a time."
+                    : "Shares the goal and repository with the selected CLI. AI development requires GPT."}
               </small>
             </div>
           </>
@@ -759,12 +764,14 @@ function Thread({
   );
 }
 function Checkout({ j, wt }: { j: Job; wt: string }) {
-  const { run, open } = useApp();
+  const { run, open, db } = useApp();
+  const direct = db.projects.find((p) => p.id === j.project)?.direct;
   const [confirm, set] = useState(false);
   return (
     <details className="checkout">
       <summary>
-        <GitBranch /> Worktree {j.changes && "and changes"} <ChevronRight />
+        <GitBranch /> {direct ? "Project folder" : "Worktree"}{" "}
+        {j.changes && "and changes"} <ChevronRight />
       </summary>
       {j.changes && <pre>{j.changes}</pre>}
       {j.removed ? (
@@ -773,7 +780,7 @@ function Checkout({ j, wt }: { j: Job; wt: string }) {
         !["Held", "Checking", "Queued", "Waiting"].includes(j.state) && (
           <>
             <div className="path">
-              prism/{j.id}
+              {direct ? "Files are edited directly" : "prism/" + j.id}
               <br />
               {wt}
             </div>
@@ -782,7 +789,7 @@ function Checkout({ j, wt }: { j: Job; wt: string }) {
                 <Copy />
                 Copy path
               </button>
-              {!live(j) && (
+              {!direct && !live(j) && (
                 <button onClick={() => run({ kind: "inspect", id: j.id })}>
                   <RefreshCw />
                   Check files
@@ -791,7 +798,7 @@ function Checkout({ j, wt }: { j: Job; wt: string }) {
               {j.state === "Review" && (
                 <button onClick={() => run({ kind: "accept", id: j.id })}>
                   <Check />
-                  Accept commit
+                  {direct ? "Accept work" : "Accept commit"}
                 </button>
               )}
             </div>
@@ -810,7 +817,7 @@ function Checkout({ j, wt }: { j: Job; wt: string }) {
             <Archive />
             {j.archived ? "Restore" : "Archive"}
           </button>
-          {j.archived && !j.removed && (
+          {!direct && j.archived && !j.removed && (
             <button
               className="warn"
               onClick={() => {
@@ -1006,10 +1013,7 @@ function Drawer({
         )}
         {title === "Updates" && (
           <>
-            <p>
-              Checked in the background on launch. No updates install
-              automatically.
-            </p>
+            <p>New CLI releases queue automatically. Prism waits until idle.</p>
             {[...db.releases]
               .sort((a, b) => a.name.localeCompare(b.name))
               .map((r) => (
@@ -1024,22 +1028,63 @@ function Drawer({
                     <small>Last checked {stamp(r.checked)}</small>
                   )}
                   <div className="row wrap">
-                    {r.url && (
-                      <button
-                        onClick={() => navigator.clipboard.writeText(r.url)}
-                      >
-                        <Copy />
-                        Copy release link
-                      </button>
-                    )}
-                    {r.status.startsWith("New") && (
-                      <button
-                        disabled={db.later[r.name] === r.offered}
-                        onClick={() => run({ kind: "later", name: r.name })}
-                      >
-                        {db.later[r.name] === r.offered ? "Deferred" : "Later"}
-                      </button>
-                    )}
+                    <small>
+                      {db.installing === r.name
+                        ? "Updating…"
+                        : db.updates?.[r.name]?.status}
+                    </small>
+                    {r.status.startsWith("New") &&
+                      db.installing !== r.name &&
+                      (r.name === "Prism" ? (
+                        <small>Update from the native desktop.</small>
+                      ) : (
+                        <>
+                          {(!db.updates?.[r.name] ||
+                            db.updates[r.name].status.startsWith("Failed")) && (
+                            <button
+                              onClick={() =>
+                                run({
+                                  kind: "update",
+                                  name: r.name,
+                                  version: r.offered,
+                                  immediate: false,
+                                })
+                              }
+                            >
+                              Queue
+                            </button>
+                          )}
+                          <button
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  "Update " +
+                                    r.name +
+                                    " now? This can interrupt active or queued work, including sessions outside Prism.",
+                                )
+                              ) {
+                                void run({
+                                  kind: "update",
+                                  name: r.name,
+                                  version: r.offered,
+                                  immediate: true,
+                                });
+                              }
+                            }}
+                          >
+                            Update now
+                          </button>
+                          {db.updates?.[r.name] && (
+                            <button
+                              onClick={() =>
+                                run({ kind: "later", name: r.name })
+                              }
+                            >
+                              Defer
+                            </button>
+                          )}
+                        </>
+                      ))}
                   </div>
                 </section>
               ))}
@@ -1059,6 +1104,7 @@ function Drawer({
             <label>
               Concurrent threads
               <select
+                disabled={p.direct}
                 value={limit}
                 onChange={(e) => setLimit(Number(e.target.value))}
               >

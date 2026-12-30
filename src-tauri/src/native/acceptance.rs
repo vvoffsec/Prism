@@ -172,6 +172,9 @@ impl Window {
             "review-setup" => "changes",
             "review-start" => "preview",
             "patch:0" => "markdown",
+            "update-now:codex:1.1.0" => "updates-queued",
+            "later:codex" => "updates-defer",
+            "enqueue:codex:1.1.0" => "updates-manual",
             _ => "",
         };
         if !capture.is_empty() || action.starts_with('@') {
@@ -888,6 +891,43 @@ fn phase3() {
     w.core
         .change(|db| {
             db.queue_hold(&j.id, true)?;
+            Ok(())
+        })
+        .unwrap();
+    // Exercise the same folder add path as the picker. No hosted or installer calls.
+    let plain = tempfile::tempdir().unwrap();
+    let folder = commands::add_folder(&w.core, plain.path()).unwrap();
+    w.click(&format!("project:{folder}"));
+    assert!(w.frame().data.contains("Folder mode"));
+    assert!(!plain.path().join(".git").exists());
+    w.core
+        .change(|db| {
+            for name in ["Prism", "codex", "claude", "agy"] {
+                db.record_release(Release {
+                    name: name.into(),
+                    installed: "1.0.0".into(),
+                    offered: "1.1.0".into(),
+                    checked: now(),
+                    status: "New upstream release".into(),
+                    ..Default::default()
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+    w.click("panel:updates");
+    w.click("update-now:codex:1.1.0");
+    assert!(w.frame().buttons.contains("upgrade:codex:1.1.0"));
+    w.click("dismiss");
+    w.click("later:codex");
+    assert!(!w.db().updates.contains_key("codex"));
+    w.click("enqueue:codex:1.1.0");
+    assert_eq!(w.db().updates.len(), 4);
+    w.click("panel:");
+    w.core
+        .change(|db| {
+            db.releases.clear();
+            db.updates.clear();
             Ok(())
         })
         .unwrap();

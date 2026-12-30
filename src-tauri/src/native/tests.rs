@@ -49,6 +49,112 @@ fn render(c: &Host, d: &Desk) -> Frame {
     let db = c.db.lock().unwrap().clone();
     d.view(c, &db).unwrap()
 }
+#[test]
+fn plain_folder_is_direct_and_never_exposes_checkout_removal() {
+    let (_dir, c, mut d) = fixture();
+    let plain = tempfile::tempdir().unwrap();
+    let path = plain.path().join("untracked.txt");
+    fs::write(&path, "original").unwrap();
+    let project = commands::add_folder(&c, plain.path()).unwrap();
+    assert_eq!(commands::add_folder(&c, plain.path()).unwrap(), project);
+    let worker = id();
+    c.change(|db| {
+        let p = db.project(&project)?;
+        assert!(p.direct && p.head.is_empty() && p.limit == 1);
+        p.verify_folder()?;
+        db.jobs.push(Job {
+            id: worker.clone(),
+            project: project.clone(),
+            state: "Review".into(),
+            ..Default::default()
+        });
+        Ok(())
+    })
+    .unwrap();
+    d.open(&project, &worker);
+    let f = render(&c, &d);
+    assert!(
+        f.buttons.contains("accept")
+            && !f.buttons.contains("review-open")
+            && !f.buttons.contains("remove")
+    );
+    commands::apply(c.clone(), Action::Accept { id: worker.clone() }).unwrap();
+    assert_eq!(c.db.lock().unwrap().job(&worker).unwrap().state, "Accepted");
+    assert!(commands::apply(c.clone(), Action::Remove { id: worker }).is_err());
+    assert_eq!(fs::read(path).unwrap(), b"original");
+    assert!(!plain.path().join(".git").exists());
+}
+#[test]
+fn selecting_a_subfolder_never_promotes_it_to_the_parent_repository() {
+    let (_dir, c, _) = fixture();
+    let repo = tempfile::tempdir().unwrap();
+    git::run(repo.path(), &["init", "-q"]).unwrap();
+    let empty = commands::add_folder(&c, repo.path()).unwrap();
+    assert!(c.db.lock().unwrap().project(&empty).unwrap().direct);
+    git::run(
+        repo.path(),
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "base",
+        ],
+    )
+    .unwrap();
+    let child = repo.path().join("nested");
+    fs::create_dir(&child).unwrap();
+    let nested = commands::add_folder(&c, &child).unwrap();
+    let mut db = c.db.lock().unwrap();
+    let p = db.project(&nested).unwrap();
+    assert!(p.direct && p.root == dunce::canonicalize(&child).unwrap());
+    db.jobs.push(Job {
+        state: "Running".into(),
+        project: empty,
+        ..Default::default()
+    });
+    db.jobs.push(Job {
+        id: id(),
+        state: "Queued".into(),
+        project: nested,
+        ..Default::default()
+    });
+    assert!(db.next().is_none());
+    db.jobs[1].state = "Accepted".into();
+    assert!(db.next().is_some());
+}
+#[test]
+fn update_drawer_requires_confirmation_and_never_shows_release_urls() {
+    let (_dir, c, mut d) = fixture();
+    c.change(|db| {
+        db.record_release(Release {
+            name: "codex".into(),
+            installed: "1.0.0".into(),
+            offered: "1.1.0".into(),
+            status: "New upstream release".into(),
+            checked: 1,
+            url: "https://example.org/releases".into(),
+        });
+        Ok(())
+    })
+    .unwrap();
+    d.panel = "updates".into();
+    let f = render(&c, &d);
+    assert!(!f.data.contains("https://") && f.data.contains("Queued"));
+    assert!(!f.buttons.contains("upgrade:codex:1.1.0"));
+    handle(&mut d, &f, &c, &event(&f, "update-now:codex:1.1.0", "", "")).unwrap();
+    let f = render(&c, &d);
+    assert!(f.data.contains("interrupt") && f.buttons.contains("upgrade:codex:1.1.0"));
+    handle(&mut d, &f, &c, &event(&f, "dismiss", "", "")).unwrap();
+    let f = render(&c, &d);
+    handle(&mut d, &f, &c, &event(&f, "later:codex", "", "")).unwrap();
+    assert!(render(&c, &d).buttons.contains("enqueue:codex:1.1.0"));
+}
 fn event(f: &Frame, op: &str, edit: &str, value: &str) -> String {
     let mut s = format!("0\0{op}\0");
     for (k, v) in &f.inputs {

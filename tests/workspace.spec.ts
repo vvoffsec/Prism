@@ -315,7 +315,7 @@ async function fixture(page: Page, empty = false) {
 }
 test("empty workspace", async ({ page }) => {
   await fixture(page, true);
-  await expect(page.getByText("Choose repository")).toBeVisible();
+  await expect(page.getByText("Choose folder")).toBeVisible();
   await page.screenshot({ path: "test-results/empty.png" });
 });
 test("fixture model is selectable after the usage check", async ({ page }) => {

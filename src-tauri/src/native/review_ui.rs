@@ -391,7 +391,10 @@ impl Desk {
         f.inputs.insert("command-query".into(), String::new());
         if !self.project.is_empty() {
             f.button("thread:", "New task · Coordinator");
-            if db.job(&self.thread).is_ok_and(can_open) {
+            if db
+                .job(&self.thread)
+                .is_ok_and(|j| can_open(j) && db.project(&j.project).is_ok_and(|p| !p.direct))
+            {
                 f.button("review-open", "Changes")
             }
             f.button("panel:memory", "Shared Memory");

@@ -524,6 +524,25 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
     let area = s.rows[i]
     if kind=="composer" || kind=="history" || kind=="modal" || kind=="child" {return}
     if kind=="date" || kind=="send" {return}
+    if kind=="release" {
+        let a=split(value,31)
+        if a.len()<2 {return}
+        let rule=surface(mut v,p.line)
+        v.col_ix(i,ui.Box {gap:4.0}) {mut v =>
+            v.rect("edge",ui.Box {h:fixed(1.0),style:rule})
+            v.row("release",ui.Box {h:fixed(26.0),align:.Center,gap:8.0}) {mut v =>
+                text(mut v,key,15.0,p.label,ui.FACE_SEMIBOLD)
+                v.spacer("gap",.Fill,fixed(1.0))
+                text(mut v,a[0],12.5,p.soft,ui.FACE_MONO)
+            }
+            v.row("availability",ui.Box {align:.Center,gap:4.0}) {mut v =>
+                text(mut v,a[1],12.5,if a[1]=="Queued" {p.positive}else{p.soft},ui.FACE_MEDIUM)
+                v.spacer("space",.Fill,fixed(1.0))
+                if a.len()>2 {text(mut v,a[2],12.0,p.soft,ui.FACE_REGULAR)}
+            }
+        }
+        return
+    }
     if kind=="rich" {rich(mut v,p,s,i)
         return}
     if kind=="code" {
@@ -717,7 +736,7 @@ fn clamp(x:f32,lo:f32,hi:f32) -> f32 { if x < lo { lo } else if x > hi { hi } el
 fn command(mut v:ui.View<Msg>, p:Palette, key:str, name:str, symbol:str) {
     let outlined = key == "add"
     let st = v.style(ui.Style { radius:5.0, hover_bg:.Some(color(p.hover)), border_w:if outlined {1.0}else{0.0}, border:.Some(color(p.line)) })
-    v.row(key,ui.Box {w:.Hug, h:fixed(30.0),style:st,pad:ui.Insets.xy(8.0,0.0),align:.Center,gap:6.0}) { mut v =>
+    v.row(key,ui.Box {w:.Hug, h:fixed(30.0),style:st,pad:ui.Insets.xy(if outlined {8.0}else{5.0},0.0),align:.Center,gap:5.0}) { mut v =>
         v.on_click(.Click(key.clone()))
         if symbol != "" {glyph(mut v,symbol,p.soft)}
         if name != "" {text(mut v,name,13.0,if outlined {p.label}else{p.soft},ui.FACE_MEDIUM)}
@@ -866,13 +885,12 @@ fn draw(s: Desktop, mut v: ui.View<Msg>) {
                         v.col("empty",ui.Box {h:.Fill,align:.Center,justify:.Center,gap:16.0}) {mut v =>
                             zone(mut v,s,p,"feed")
                             engraving(mut v,p)
-                            text(mut v,"Start with a repository",25.0,p.label,16u8)
+                            text(mut v,"Open a project folder",25.0,p.label,16u8)
                             v.col("intro",ui.Box {align:.Center,gap:3.0}) {mut v =>
-                                text(mut v,"Choose a trusted local Git project. Each thread gets its own",15.0,p.soft,16u8)
-                                text(mut v,"branch and worktree, leaving your checkout in place.",15.0,p.soft,16u8)
+                                text(mut v,"Work directly in a trusted folder, one task at a time.",15.0,p.soft,16u8)
+                                text(mut v,"Git projects with commits use separate worktrees.",15.0,p.soft,16u8)
                             }
-                            button(mut v,p,"choose","Choose repository",.Click("add"),true)
-                            text(mut v,"Requires at least one commit",12.0,p.soft,ui.FACE_REGULAR)
+                            button(mut v,p,"choose","Choose folder",.Click("add"),true)
                         }
                     } else {
                         v.row("columns",ui.Box {h:.Fill}) {mut v =>

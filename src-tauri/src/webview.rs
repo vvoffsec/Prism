@@ -27,6 +27,7 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
     core.releases();
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_secs(5));
+        let _ = core.maintain();
         let at = state::now();
         if core.db.lock().is_ok_and(|db| db.due(at)) {
             if let Err(e) = core
