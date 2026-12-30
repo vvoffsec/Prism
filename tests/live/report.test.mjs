@@ -6,12 +6,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-function check(t, profile, uiOnly = false, mode = "", engine = 0) {
+function check(t, profile, uiOnly = false, mode = "", engine = 0, overlap = 2) {
   const dir = mkdtempSync(join(tmpdir(), "prism-samples-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "test.csv");
   const rows = [
-    "time,processes,appMiB,cliMiB,engineMiB,privateMiB,cpu,gpuMiB,dedicatedMiB,workers,running",
+    "time,processes,appMiB,cliMiB,engineMiB,privateMiB,cpu,gpuMiB,dedicatedMiB,workers,running,repairs",
   ];
   for (let i = uiOnly ? 0 : -3; i <= 75; i++) {
     const active = uiOnly
@@ -32,6 +32,7 @@ function check(t, profile, uiOnly = false, mode = "", engine = 0) {
         0,
         mode === "--hosted" ? Math.min(active, 2) : active,
         active,
+        mode === "--panel_live" && active === 2 ? overlap : 0,
       ].join(","),
     );
   }
@@ -79,4 +80,13 @@ test("provider and GGUF profiles enforce the same idle gates", (t) => {
     assert.equal(check(t, () => 101, false, mode, engine).status, 1);
   }
   assert.match(check(t, () => 68, false, "--local").stderr, /No local engine/);
+});
+test("review load needs local inference, two concurrent repairs and a passing idle minute", (t) => {
+  const panel = (idle, engine, overlap) =>
+    check(t, () => idle, false, "--panel_live", engine, overlap);
+  const pass = panel(66, 3800, 2);
+  assert.equal(pass.status, 0, pass.stderr);
+  assert.match(panel(66, 3800, 1).stderr, /parallel repairs/);
+  assert.match(panel(66, 0, 2).stderr, /local engine/);
+  assert.match(panel(101, 3800, 2).stderr, /averaged over 100/);
 });

@@ -21,7 +21,7 @@ assert.deepEqual(header.slice(0, 11), [
   "running",
 ]);
 const samples = rows.map(([time, ...counters]) => {
-  const [processes, app, cli, engine, commit, cpu, gpu, , workers, running] =
+  const [processes, app, cli, engine, commit, cpu, gpu, , workers, running, repairs = 0] =
     counters.map(Number);
   return {
     time: Date.parse(time),
@@ -35,6 +35,7 @@ const samples = rows.map(([time, ...counters]) => {
     gpu,
     workers,
     running,
+    repairs,
   };
 });
 function describe(label, set) {
@@ -64,6 +65,14 @@ if (uiOnly) {
 // Check that all three jobs were in flight, and report only observed overlaps.
 const hosted = process.argv[3] === "--hosted";
 const observation = ["--observation", "--cleanup", "--retention", "--project_files", "--ownership", "--sources", "--toolchains", "--auto_files", "--file_expiry"].includes(process.argv[3]);
+const panel = process.argv[3] === "--panel_live";
+if (panel) {
+  assert.equal(header[11], "repairs");
+  assert(samples.some((x) => x.engine && x.workers), "No local engine observed");
+  const fixes = samples.filter((x) => x.repairs === 2 && x.workers === 2 && x.cli);
+  assert(fixes.length, "No parallel repairs observed");
+  console.table([describe("parallel repairs", fixes)]);
+}
 const verification = process.argv[3] === "--verification";
 if (verification) {
   assert(
@@ -89,7 +98,7 @@ if (hosted) {
 }
 const workloads = uiOnly
   ? []
-  : (hosted || observation
+  : (panel || hosted || observation
       ? [1, 2, 3, 4].filter((n) => samples.some((x) => x.workers === n))
       : process.argv[3] === "--local" || verification
         ? [1]

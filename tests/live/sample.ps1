@@ -1,4 +1,4 @@
-param([int] $Seconds = 600, [switch]$Blood, [switch]$Native,[string]$Acceptance,[switch]$Probe,[switch]$Cleanup,[switch]$Retention,[switch]$ProjectFiles,[switch]$FileExpiry)
+param([int] $Seconds = 600, [switch]$Blood, [switch]$Native,[string]$Acceptance,[switch]$Probe,[switch]$Cleanup,[switch]$Retention,[switch]$ProjectFiles,[switch]$FileExpiry,[switch]$Panel)
 $ErrorActionPreference='Stop'
 $profileName = if($Native){"dev.prism.nativebatch"}elseif($Blood){'dev.prism.bloodtest'}else{'dev.prism.phaseonetest'}
 $expected = if($Native){"prism"}elseif($Blood){'prism-fixture'}else{'phaseone'}
@@ -58,6 +58,12 @@ while($clock.Elapsed.TotalSeconds -lt $Seconds){
   $db=Get-Content -LiteralPath (Join-Path $dir 'state.json') -Raw | ConvertFrom-Json
   $sample.running=@($db.jobs|Where-Object state -in 'Starting','Checking','Approval','Running','Testing').Count
   $sample.workers=@($db.jobs|Where-Object {$_.state -in 'Approval','Running' -and !$_.planner}).Count
+  if($Panel){
+    # Two concurrent reviewer processes alone do not establish parallel repairs.
+    $fixes=@($db.jobs | Where-Object { $_.fix_paths -and $_.session -and $_.state -eq 'Running' })
+    $codex=@($owned | Where-Object Name -Match '^codex(?:#\d+)?$')
+    $sample.repairs=[Math]::Min($fixes.Count,$codex.Count)
+  }
   # Acceptance and restore are part of the workload even after all CLIs exit.
   if($FileExpiry -and @($db.jobs | Where-Object {
     $_.observations -and @($_.observations[0].outputs | Where-Object location -eq 'Reclaimed').Count -eq 1 -and

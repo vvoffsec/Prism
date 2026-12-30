@@ -1,11 +1,11 @@
 #requires -Version 7
 param(
-    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui','completion_ui','verification','cleanup_ui','cleanup','retention_ui','retention','project_files_ui','project_files','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui','panel_idle','ownership','sources','toolchains','auto_files','file_expiry')][string]$Case,
+    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui','completion_ui','verification','cleanup_ui','cleanup','retention_ui','retention','project_files_ui','project_files','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui','panel_idle','panel_live','ownership','sources','toolchains','auto_files','file_expiry')][string]$Case,
     [switch]$Live, [ValidatePattern('^[a-f0-9]{32}$')][string]$ContinueHosted,
-    [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev
+    [string]$Evidence, [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev
 )
 $ErrorActionPreference='Stop'
-if($Case -in 'hosted','blind_review','observation','verification','cleanup','retention','project_files','ownership','sources','toolchains','auto_files','file_expiry' -and !$Live){throw 'The hosted run uses allowance. Pass -Live to opt in.'}
+if($Case -in 'hosted','blind_review','observation','verification','cleanup','retention','project_files','ownership','sources','toolchains','auto_files','file_expiry','panel_live' -and !$Live){throw 'The hosted run uses allowance. Pass -Live to opt in.'}
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
 Push-Location $root
 try{
@@ -34,12 +34,17 @@ try{
     if($SecondWeights){$s.Environment['PRISM_SECOND_GGUF']=(Resolve-Path -LiteralPath $SecondWeights).Path}
     if($Weights){$s.Environment['PRISM_GGUF']=(Resolve-Path -LiteralPath $Weights).Path}
     if($Kev){$s.Environment['PRISM_KEV_DIR']=(Resolve-Path -LiteralPath $Kev).Path}
+    if($Case -eq 'panel_live'){
+        if(!$Engine -or !$Weights -or !$Evidence){throw 'Supply -Engine, -Weights and -Evidence for a qualified local model.'}
+        $s.Environment['PRISM_PANEL_EVIDENCE']=(Resolve-Path -LiteralPath $Evidence).Path
+        $s.Environment['PRISM_PANEL_LIVE']='1'
+    }
     $old=0
     if($ContinueHosted){
         $s.Environment['PRISM_QA_CONTINUE']='1'
         $old=(Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json).pid
     }else{$null=$s.Environment.Remove("PRISM_QA_CONTINUE")}
-    $features=if($Case -in 'hosted','blind_review','verification','sources'){'--features economy-tests'}else{''}
+    $features=if($Case -in 'hosted','blind_review','verification','sources','panel_live'){'--features economy-tests'}else{''}
     $s.Arguments="test --offline --locked --release $features --manifest-path src-tauri/Cargo.toml --bin prism native::acceptance::$Case -- --ignored --exact --nocapture"
     $p=[Diagnostics.Process]::Start($s)
     if ($Case -in 'artifact_ui','completion_ui','cleanup_ui','retention_ui','project_files_ui','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui') {
@@ -52,7 +57,8 @@ try{
         if((Test-Path "$dir/driver.json") -and (Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json).pid -ne $old){break}
     }
     if($p.HasExited -or !(Test-Path "$dir/driver.json")){throw 'The integration test did not start.'}
-    & "$PSScriptRoot/sample.ps1" -Acceptance $run -Seconds 1500 -Probe:($Case -eq 'capability_check') -Cleanup:($Case -eq 'cleanup') -Retention:($Case -eq 'retention') -ProjectFiles:($Case -in 'project_files','ownership','sources','toolchains','auto_files') -FileExpiry:($Case -eq 'file_expiry')
+    $seconds=if($Case -eq 'panel_live'){2400}else{1500}
+    & "$PSScriptRoot/sample.ps1" -Acceptance $run -Seconds $seconds -Panel:($Case -eq 'panel_live') -Probe:($Case -eq 'capability_check') -Cleanup:($Case -eq 'cleanup') -Retention:($Case -eq 'retention') -ProjectFiles:($Case -in 'project_files','ownership','sources','toolchains','auto_files') -FileExpiry:($Case -eq 'file_expiry')
     $p.WaitForExit()
     $failed=$p.ExitCode
     $driver=Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json
