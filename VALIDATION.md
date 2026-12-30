@@ -2,6 +2,21 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Phase 4C reversible cleanup
+
+Four GPT-6 Luna sessions overlapped in the native Windows desktop. Two edited separate Git worktrees, and two edited ordinary folders. Each wrote a different value to the same relative path. The harness wrote a probe into each live worker's private scratch directory and supplied simulated independent review records for the Git tasks. The Phase 4B workflow below covers the live reviewer separately. The two folder tasks used the local fingerprint comparison and explicit approval.
+
+In each workspace type, one task used project-level automatic quarantine and the other used confirmation in the chat. All four scratch probes were restored byte-for-byte. Reloaded state reflected each move. The source checkout, pre-existing files, user build outputs and sibling scratch directories stayed intact. The offline desktop case repeated the exercise using four local processes that wrote their own probes.
+
+| Private working set | Samples | Mean | Peak |
+|---|---:|---:|---:|
+| Four live workers, Prism and subprocesses | 12 | 548.3 MiB | 785.0 MiB |
+| Idle after all four restores | 92 | 66.3 MiB | 73.5 MiB |
+
+Prism stayed open through the 15-second settling period and the next 60 seconds. Average private commit was 133.7 MiB. The memory gate uses private working set, with a 100 MiB mean limit and a 200 MiB spike limit.
+
+Separate tests kept sibling output handles open during quarantine and restore, checked active overlapping folders, and exercised simultaneous moves. Other cases covered stale approvals and edits, hard links and junctions, locked files, same-size edits with preserved timestamps, interrupted moves, restore collisions, incomplete inventories, ownership mismatches, and failed or pending work. An offline Cargo test verified private build output. Quarantine keeps data on disk. The tests do not claim disk reclamation, automatic removal of project files or isolation against arbitrary external filesystem races.
+
 ## Phase 4B verified completion preview
 
 The native Windows fixture ran one GPT-6 Luna edit followed by a read-only Claude Haiku 5.5 review. The harness added a deterministic Node test and committed the fixture. Prism checked the patch and ran one passing test. Acceptance remained blocked until the independent review covered both files and the harness recorded approval. The saved task referenced the verified commit and reviewer. The original checkout stayed unchanged.

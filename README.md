@@ -2,7 +2,7 @@
 
 A Windows desktop workspace for coordinating coding tasks in local folders or isolated Git worktrees. Blood renders the native Vellum interface in light or dark mode. Rust owns scheduling, Git, provider subprocesses and saved state. The two executables communicate through private standard I/O pipes.
 
-**Phase 4B preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
+**Phase 4C preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
 
 The [native desktop](desktop/) is the default. The [earlier prototype](experiments/blood-live/README.md) and the optional Tauri reference build remain available for comparisons.
 
@@ -10,7 +10,7 @@ In a finished worker chat, expand a filename to preview its first change. **Revi
 
 ## Verified completion
 
-Open **Project settings → Completion requirements** in the native desktop. The default runs built-in Git checks. You can require independent approval and select a Node or Cargo suite per Git project. Policy changes apply immediately to open tasks. Ordinary folders still use manual acceptance.
+Open **Project settings → Completion requirements** in the native desktop. The default runs built-in Git checks. You can require independent approval and select a Node or Cargo suite per Git project. Policy changes apply immediately to open tasks. Ordinary folders use separate user approval and file comparisons.
 
 1. After a successful edit, expand **Completion** in the worker chat. Prism checks the registered checkout and the patch from the task base, including untracked files. It checks whitespace, conflict markers and strict JSON syntax. Binary, oversized, unreadable and incomplete patches block verification. Split large changes when necessary.
 2. Commit in the worker checkout and choose **Check again**. If a suite is required, inspect the command and path before clicking **Run tests**. Prism runs `node --test --test-reporter=tap` or `cargo test --locked --offline` with your Windows permissions, outside the agent sandbox. Only run trusted projects. Project code can modify files, start other programs or use the network. The five-minute timeout and Stop control apply to the runner. Descendant programs can outlive it.
@@ -18,14 +18,20 @@ Open **Project settings → Completion requirements** in the native desktop. The
 4. Use **Open changes → New review** to preview selected changes and start a separate reviewer. Prism never sends a review automatically. Read the response and record your decision. High-risk or audit-flagged work, projects requiring approval and outstanding review requests require independent approval across all files. Multiple packets can cover the same patch. Pending reviews and requests for changes block acceptance. A failed review can be retried. Dismissing a review never counts as approval.
 5. **Accept revision** checks the checkout again. Test results are bound to the commit and patch. Reviews are bound to the task base and patch contents. Only acceptance releases dependents. **Verified** means checks passed and an independent review covered every file. **Accepted** alone indicates manual acceptance or checks without independent approval. Neither merges the branch or deletes artifacts.
 
-## Cleanup preview
+## Reversible cleanup
 
-Expand **Cleanup preview** below a coding worker’s messages to see its recent turns. This is observation only. The observer never moves or deletes files, runs cleanup commands, or changes a worker’s permissions. The normal worker can still edit files as instructed.
+Expand **Cleanup preview** in a native worker chat. Prism can move one verified private scratch folder into quarantine and return it to the original path. **Project files stay in place**, including ignored files, new tests, build outputs and untracked edits. File names and Git status cannot prove ownership.
 
-- Each coding turn, including a reply, gets a fresh scratch folder under `%LOCALAPPDATA%\dev.prism.workspace\scratch` when available. Prism passes its path as `PRISM_SCRATCH` to the CLI process. Tools must explicitly use it and their environment and sandbox may restrict access. Prism leaves existing build, cache and temp settings alone. Scratch files and empty directories remain after the turn.
-- At turn boundaries Prism compares file sizes and modification times in the assigned folder or checkout. It records counts and up to six sample paths per turn for the last five turns in the local profile. Ignored files can appear. Build and test directory names give hints only. A change might come from an external editor. Files created and removed between snapshots or edits preserving both size and timestamp can be missed.
-- There is no idle sweep. Each inventory has a budget of 4,096 entries, 12 levels and 350 ms between filesystem calls. Git metadata is excluded. Skipped dependency trees, reparse points, access errors and scan limits can produce partial reports. Incomplete observations never authorize cleanup. The native view explains retention for pending reviews, scheduled continuations and dependent tasks.
-- Overlapping ordinary folders run one Prism worker at a time. Separate folders and separate worktrees can run concurrently. Prism cannot certify that another process has released a file. A preview is neither ownership proof nor a complete audit.
+- Choose **Quarantine scratch** and confirm the move, or turn on **Project settings → Quarantine verified scratch** for future acceptances. The setting is per project and off by default. Prism checks once at acceptance. If another task still needs the output, inspect the preview again after it finishes. There is no background sweep.
+- **Git worktrees** require an accepted, clean, unchanged commit with independent approval of all changed files and passing required checks. Acceptance without independent review leaves scratch in place.
+- **Ordinary folders** require your review. Use **Check folder**, then **Approve checked folder**. This reads local file contents and compares fingerprints again before approval and cleanup. Prism stores a digest in the local profile. The comparison confirms stability, not correctness. It does not provide Git history or independent model review. **Accept manually** leaves scratch in place.
+- **Restore scratch** reverses the move. Prism refuses to overwrite a recreated path, merge directories or automatically move back modified quarantine contents. Both locations are under `%LOCALAPPDATA%\dev.prism.workspace`, in `scratch` and `quarantine`, keyed by turn ID. Interrupted transfers reconcile on restart. A conflict requires manual inspection. No expiry or permanent deletion runs, so quarantine does not reclaim disk space.
+
+Each turn can use a fresh directory through `PRISM_SCRATCH`. The official CLI and its sandbox decide whether tools can use it. Prism's own confirmed Node and Cargo tests use private `TEMP` and `TMP`, with a separate `CARGO_TARGET_DIR` for Cargo. Other commands can still create files in the project. Private test output is scoped to each run, which may require Cargo to rebuild dependencies.
+
+**Limits.** At turn boundaries Prism compares file sizes and modification times in the workspace and records up to six sample paths per report for the latest five worker or test turns. These hints can miss short-lived or same-size edits. Workspace inventories stop at 4,096 entries, 12 levels or 350 ms between filesystem calls. Incomplete observations, stopped or failed turns, pending reviews, unfinished dependents and overlapping folder workers block cleanup. Earlier reports without a fingerprint remain observation only.
+
+Scratch fingerprints and requested folder checks cover file identity, names, sizes, timestamps and contents. Each scan is limited to 64 MiB, 4,096 entries, 12 levels and three seconds between reads. Unsupported names, inaccessible files, active scratch handles, links, junctions, Git metadata and dependency trees can prevent verification. Prism coordinates its own workers. External programs can still race filesystem checks. Use trusted folders and keep backups.
 
 ## Updates
 

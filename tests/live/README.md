@@ -1,5 +1,18 @@
 # Opt-in desktop validation
 
+## Phase 4C reversible cleanup
+
+Run from PowerShell 7 on Windows. Both cases use a new profile with two worktrees and two ordinary folders. The offline workers are local PowerShell processes. The live workers are four GPT-6 Luna edits on the installed Codex CLI. The live fixture supplies private probes so it never asks Codex to write outside the workspace. Both cases simulate the independent review records. Use the separate verification case below to test a live reviewer.
+
+```powershell
+./desktop/build.ps1 -Fixture -UIOnly
+./tests/live/acceptance.ps1 -Case cleanup_ui
+# Optional, uses four short Codex turns
+./tests/live/acceptance.ps1 -Case cleanup -Live
+```
+
+The desktop checks automatic and confirmed moves, journal persistence, byte-for-byte restore and unchanged sibling files. The live sampler requires four overlapping workers. The 15-second settling period starts only after all four restores and worker exit. The next minute must average at most 100 MiB with no sample at or over 200 MiB. Dedicated QA profiles, worktrees, samples and screenshots remain under `%LOCALAPPDATA%\PrismHybridQA`.
+
 ## Phase 4B verified completion
 
 Use PowerShell 7 with Git and Node 22 installed. The offline case drives the native window in a disposable profile. It runs a failing Node test, corrects the fixture, proves acceptance is still blocked after a passing test, simulates an independent response without starting a provider and records approval. The live case uses one GPT-6 Luna edit and one read-only Haiku review. It consumes allowance and enforces the same 100 MiB idle mean and 200 MiB spike limits.

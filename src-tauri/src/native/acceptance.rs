@@ -174,6 +174,7 @@ impl Window {
             "patch:0" => "markdown",
             "update-now:codex:1.1.0" => "updates-queued",
             "accept" => "verified",
+            op if op.starts_with("restore-scratch:") => "quarantine",
             "later:codex" => "updates-defer",
             "enqueue:codex:1.1.0" => "updates-manual",
             "expand:observations" if self.desk.expanded.contains("observations") => "observation",
@@ -774,16 +775,28 @@ fn verify_task(live: bool) {
 #[test]
 #[ignore = "Four GPT-6 Luna edits across two linked worktrees and two ordinary folders"]
 fn observation() {
-    run_observation(true);
+    run_observation(true, false);
 }
 
 #[test]
 #[ignore = "Parallel disposable check processes and the real Blood report, no provider calls"]
 fn artifact_ui() {
-    run_observation(false);
+    run_observation(false, false);
 }
 
-fn run_observation(live: bool) {
+#[test]
+#[ignore = "Offline reversible cleanup across four disposable workers"]
+fn cleanup_ui() {
+    run_observation(false, true)
+}
+
+#[test]
+#[ignore = "Four live GPT-6 Luna workers with fixture scratch and simulated review decisions"]
+fn cleanup() {
+    run_observation(true, true)
+}
+
+fn run_observation(live: bool, cleanup: bool) {
     let mut w = Window::new();
     let original = w.db().projects[0].clone();
     let mut projects = vec![original.id.clone(), original.id.clone()];
@@ -821,6 +834,29 @@ fn run_observation(live: bool) {
     }).unwrap();
     if live {
         w.core.pump().unwrap();
+        if cleanup {
+            // Exercise real provider lifecycles without expanding their sandbox.
+            // The fixture acts as a local tool and writes one scratch probe per job.
+            let start = Instant::now();
+            let mut seeded = HashSet::new();
+            while seeded.len() != 4 {
+                assert!(start.elapsed().as_secs() < 120);
+                for (i, j) in w.db().jobs.iter().enumerate() {
+                    if seeded.contains(&i) {
+                        continue;
+                    }
+                    if let Some(r) = j.observations.last() {
+                        assert!(!r.complete);
+                        fs::write(r.scratch.as_ref().unwrap().join("probe.log"), fruits[i])
+                            .unwrap();
+                        seeded.insert(i);
+                    } else {
+                        assert!(j.live() || j.state == "Queued", "{}", j.detail)
+                    }
+                }
+                thread::sleep(Duration::from_millis(30));
+            }
+        }
         w.finish();
     } else {
         use crate::artifacts::{self, Observation};
@@ -928,6 +964,16 @@ fn run_observation(live: bool) {
         let frame = w.frame();
         assert!(frame.data.contains("Observation only") && frame.data.contains("New · fruit.txt"));
         w.click("expand:observations");
+        if cleanup {
+            cleanup_turn(&mut w, j, project, fruits[index], index % 2 == 0);
+            for (n, other) in saved.jobs.iter().enumerate() {
+                let r = &other.observations[0];
+                assert_eq!(
+                    fs::read_to_string(r.scratch.as_ref().unwrap().join("probe.log")).unwrap(),
+                    fruits[n]
+                );
+            }
+        }
         println!(
             "Verified {} · {} retained",
             if project.direct {
@@ -941,6 +987,135 @@ fn run_observation(live: bool) {
     if live {
         w.idle();
     }
+}
+
+fn cleanup_turn(w: &mut Window, j: &Job, p: &Project, fruit: &str, auto: bool) {
+    use crate::artifacts::cleanup::{self, Location};
+    let report = &j.observations[0];
+    let attempt = &report.attempt;
+    let src = report.scratch.as_ref().unwrap();
+    let bin = w.core.dir.join("quarantine").join(attempt);
+    assert!(!report.cleanup.seal.is_empty(), "No seal for {fruit}");
+    assert!(cleanup::change(&w.core, &j.id, attempt, false).is_err());
+    if w.db().project(&p.id).unwrap().auto_quarantine != auto {
+        w.click("panel:settings");
+        w.click("cleanup-policy");
+        w.click("panel:");
+    }
+    let workspace = if p.direct {
+        w.click("check-folder");
+        w.click("accept-folder");
+        p.root.clone()
+    } else {
+        let wt = w.core.wt(&j.id).unwrap();
+        git::run(&wt, &["add", "fruit.txt"]).unwrap();
+        git::run(
+            &wt,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "Fixture",
+            ],
+        )
+        .unwrap();
+        w.click("expand:completion");
+        w.click("check-patch");
+        // The full live blind review path has its own verification case.
+        w.core
+            .change(|d| {
+                let e = d.job(&j.id)?.evidence.as_ref().unwrap();
+                let record = crate::review::Record {
+                    snapshot: e.snapshot.clone(),
+                    files: e.files.clone(),
+                    created: now(),
+                    author_publisher: "OpenAI".into(),
+                    reviewer_publisher: "Anthropic".into(),
+                    findings: "Simulated approval for cleanup fixture".into(),
+                    disposition: "Approved".into(),
+                    decided: Some(now()),
+                };
+                d.jobs.push(Job {
+                    id: id(),
+                    parent: j.id.clone(),
+                    project: p.id.clone(),
+                    state: "Answered".into(),
+                    base: j.base.clone(),
+                    approved: true,
+                    review: Some(record),
+                    title: "Fixture review".into(),
+                    route: Route {
+                        model: CLAUDE.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                Ok(())
+            })
+            .unwrap();
+        w.click("accept");
+        wt
+    };
+    w.click("expand:observations");
+    if !auto {
+        assert!(src.is_dir() && !bin.exists());
+        w.click(&format!("quarantine:{attempt}"));
+        assert!(src.is_dir());
+        w.click(&format!("quarantine-now:{attempt}"));
+    }
+    assert!(
+        !src.exists(),
+        "{}",
+        w.db().job(&j.id).unwrap().observations[0].cleanup.problem
+    );
+    assert_eq!(fs::read_to_string(bin.join("probe.log")).unwrap(), fruit);
+    assert_eq!(
+        Db::open(&w.core.dir)
+            .unwrap()
+            .job(&j.id)
+            .unwrap()
+            .observations[0]
+            .cleanup
+            .location,
+        Location::Quarantined
+    );
+    assert!(cleanup::change(&w.core, &j.id, attempt, false).is_err());
+    w.click(&format!("restore-scratch:{attempt}"));
+    assert!(src.is_dir() && !bin.exists());
+    assert_eq!(
+        fs::read_to_string(workspace.join("fruit.txt"))
+            .unwrap()
+            .trim(),
+        fruit
+    );
+    assert_eq!(
+        Db::open(&w.core.dir)
+            .unwrap()
+            .job(&j.id)
+            .unwrap()
+            .observations[0]
+            .cleanup
+            .location,
+        Location::Restored
+    );
+    if p.direct {
+        assert_eq!(
+            fs::read(workspace.join("target/existing.bin")).unwrap(),
+            b"protected"
+        );
+        assert_eq!(
+            fs::read(workspace.join("private.txt")).unwrap(),
+            b"original"
+        );
+    }
+    cleanup::after_accept(&w.core, &j.id).unwrap();
+    assert!(src.is_dir());
+    println!("Quarantined and restored {fruit} · automatic={auto}");
 }
 
 #[test]

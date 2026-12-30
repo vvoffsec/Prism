@@ -309,8 +309,35 @@ impl Desk {
                 run(Action::Inspect { id })?;
             }
             "accept" => {
-                run(Action::Accept { id })?;
+                run(Action::Accept { id: id.clone() })?;
+                crate::artifacts::cleanup::after_accept(core, &id)?;
             }
+            "cleanup-policy" => core.change(|db| {
+                let project = db
+                    .projects
+                    .iter_mut()
+                    .find(|p| p.id == pid)
+                    .ok_or("Unknown project.")?;
+                project.auto_quarantine = !project.auto_quarantine;
+                Ok(())
+            })?,
+            "check-folder" => {
+                let stamp = crate::artifacts::cleanup::folder(core, &id, None)?;
+                self.confirm = format!("folder:{id}:{stamp}");
+            }
+            "accept-folder" => {
+                let stamp = confirm
+                    .strip_prefix(&format!("folder:{id}:"))
+                    .ok_or("Check the folder again.")?;
+                crate::artifacts::cleanup::folder(core, &id, Some(stamp))?;
+                crate::artifacts::cleanup::after_accept(core, &id)?;
+                core.pump()?;
+            }
+            "quarantine" => self.confirm = format!("stash:{id}:{arg}"),
+            "quarantine-now" if confirm == format!("stash:{id}:{arg}") => {
+                crate::artifacts::cleanup::change(core, &id, arg, false)?
+            }
+            "restore-scratch" => crate::artifacts::cleanup::change(core, &id, arg, true)?,
             "check-patch" => {
                 self.patch = Default::default();
                 run(Action::CheckPatch { id })?;

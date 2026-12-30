@@ -58,7 +58,7 @@ fn checkout(p: &Project, j: &Job, wt: &Path) -> Result<()> {
     git::verify(&p.root, wt, &j.branch())
 }
 
-fn inspect(p: &Project, j: &Job, wt: &Path) -> Result<Evidence> {
+pub(crate) fn inspect(p: &Project, j: &Job, wt: &Path) -> Result<Evidence> {
     checkout(p, j, wt)?;
     let head = git::head(wt)?;
     let snap = review::diff::checked(wt, &j.base)?;
@@ -121,7 +121,7 @@ pub fn automatic(p: &Project, j: &Job, wt: &Path) -> Evidence {
 }
 
 impl Evidence {
-    fn same(&self, other: &Self) -> bool {
+    pub(crate) fn same(&self, other: &Self) -> bool {
         self.problem.is_empty()
             && other.problem.is_empty()
             && !self.snapshot.is_empty()
@@ -303,7 +303,12 @@ fn passed_tests(suite: Suite, stdout: impl std::io::Read) -> std::io::Result<u64
 }
 
 #[cfg(any(test, not(feature = "webview")))]
-fn run_suite(wt: &Path, suite: Suite, stop: &std::sync::atomic::AtomicBool) -> Result<(i32, u64)> {
+fn run_suite(
+    wt: &Path,
+    suite: Suite,
+    stop: &std::sync::atomic::AtomicBool,
+    scratch: Option<&Path>,
+) -> Result<(i32, u64)> {
     let (program, args): (&str, &[&str]) = match suite {
         Suite::Node => ("node", &["--test", "--test-reporter=tap"]),
         Suite::Cargo => ("cargo", &["test", "--locked", "--offline"]),
@@ -313,9 +318,18 @@ fn run_suite(wt: &Path, suite: Suite, stop: &std::sync::atomic::AtomicBool) -> R
     if path.starts_with(wt) {
         return Err("Install the test runner outside this checkout.".into());
     }
+    let mut cmd = git::hidden(path);
+    cmd.env_remove("PRISM_SCRATCH");
+    if let Some(private) = scratch {
+        cmd.env("PRISM_SCRATCH", private)
+            .env("TEMP", private)
+            .env("TMP", private);
+        if suite == Suite::Cargo {
+            cmd.env("CARGO_TARGET_DIR", private.join("target"));
+        }
+    }
     let mut child = crate::runner::Managed(
-        git::hidden(path)
-            .args(args)
+        cmd.args(args)
             .current_dir(wt)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -397,18 +411,31 @@ pub fn start_suite(core: &Host, id: &str, suite: Suite, snapshot: &str, head: &s
         return Err("Worker is still finishing.".into());
     }
     checked.suite = suite;
+    let mut observation = crate::artifacts::Observation::start(&core.dir, &wt);
+    observation.report.cleanup.tests = true;
+    if observation.report.scratch.is_none() {
+        return Err("Private test storage is unavailable.".into());
+    }
     core.change(|d| {
         if d.job(id)?.state != "Review" || d.project(&p.id)?.suite != suite {
             return Err("Test request changed.".into());
         }
-        d.update(id, "Testing", suite.label())?.evidence = Some(checked.clone());
+        let task = d.update(id, "Testing", suite.label())?;
+        task.evidence = Some(checked.clone());
+        observation.report.record(task);
         Ok(())
     })?;
     active.insert(id.to_string(), ctrl);
     drop(active);
     let core = core.clone();
     thread::spawn(move || {
-        let result = run_suite(&wt, suite, &pipes.stop).and_then(|code| {
+        let result = run_suite(
+            &wt,
+            suite,
+            &pipes.stop,
+            observation.report.scratch.as_deref(),
+        )
+        .and_then(|code| {
             if !checked.same(&inspect(&p, &j, &wt)?) {
                 return Err("Checkout changed during tests. Recheck before continuing.".into());
             }
@@ -421,6 +448,7 @@ pub fn start_suite(core: &Host, id: &str, suite: Suite, snapshot: &str, head: &s
             Ok((code, _)) => format!("{} · Exit {code}", suite.label()),
             Err(e) => e,
         };
+        let report = observation.finish(checked.exit == Some(0));
         let saved = core.change(|d| {
             let a = d.update(
                 &j.id,
@@ -428,6 +456,12 @@ pub fn start_suite(core: &Host, id: &str, suite: Suite, snapshot: &str, head: &s
                 "Test command finished. Inspect the result.",
             )?;
             a.evidence = Some(checked);
+            let pending = a
+                .observations
+                .last_mut()
+                .filter(|r| r.attempt == report.attempt)
+                .ok_or("Test storage changed.")?;
+            *pending = report;
             Ok(())
         });
         core.active.lock().unwrap().remove(&j.id);

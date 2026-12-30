@@ -169,6 +169,10 @@ impl Frame {
         {
             if desk.confirm.starts_with("run:") {
                 self.text("warn","This runs project code with your Windows permissions outside the agent sandbox. Only run trusted tests.");
+                self.text(
+                    "note",
+                    "Prism directs test temp files and Cargo build output to private scratch.",
+                );
                 self.text("mono", p.suite.label());
                 self.text("copy", core.wt(&j.id)?.to_string_lossy());
                 self.row(&[("*start-tests", "Run tests"), ("dismiss", "Cancel")]);
@@ -184,11 +188,20 @@ impl Frame {
         }
         Ok(())
     }
-    fn observations(&mut self, j: &Job, db: &Db, open: bool) {
+    fn observations(&mut self, j: &Job, db: &Db, desk: &Desk, core: &Host) {
+        use crate::artifacts::cleanup::{eligible, Location};
+        let open = desk.expanded.contains("observations");
         let Some(last) = j.observations.last() else {
             return;
         };
-        let summary = if !last.complete {
+        let held = j
+            .observations
+            .iter()
+            .filter(|r| r.cleanup.location == Location::Quarantined)
+            .count();
+        let summary = if held > 0 {
+            format!("{held} in quarantine · Restore available")
+        } else if !last.complete {
             if j.live() {
                 "Observing this turn"
             } else {
@@ -210,13 +223,50 @@ impl Frame {
         if !open {
             return;
         }
-        self.text("note","Observation only · Prism moves or deletes nothing. Workspace changes may come from other tools.");
+        self.text("note","Observation only for project files. Quarantine moves private scratch only and keeps it until you restore it.");
         for r in j.observations.iter().rev() {
             self.text(
                 "label",
-                format!("{}   ·   {}", stamp(r.at), clip(&r.attempt, 8)),
+                format!(
+                    "{}   ·   {}   ·   {}",
+                    if r.cleanup.tests { "Tests" } else { "Worker" },
+                    stamp(r.at),
+                    clip(&r.attempt, 8)
+                ),
             );
-            self.text("note", r.retention(j, db));
+            let policy = eligible(db, j, r);
+            let archived = r.cleanup.location == Location::Quarantined;
+            if archived {
+                self.text(
+                    "good",
+                    format!("Quarantined · {}", stamp(r.cleanup.moved.unwrap_or(r.at))),
+                );
+            } else if matches!(
+                r.cleanup.location,
+                Location::Conflict | Location::Moving | Location::Restoring
+            ) {
+                self.text(
+                    "warn",
+                    "Cleanup interrupted. Inspect scratch and quarantine before continuing.",
+                );
+            } else {
+                if let Some(at) = r.cleanup.restored {
+                    self.text("good", format!("Restored · {}", stamp(at)))
+                }
+                if let Err(reason) = &policy {
+                    self.text(
+                        "note",
+                        if j.state == "Accepted" && r.scratch_files > 0 {
+                            reason.as_str()
+                        } else {
+                            r.retention(j, db)
+                        },
+                    );
+                }
+            }
+            if !r.cleanup.problem.is_empty() {
+                self.text("warn", &r.cleanup.problem)
+            }
             if r.complete {
                 if r.output_hints > 0 {
                     self.text(
@@ -259,8 +309,33 @@ impl Frame {
                     self.text("mono", r.samples.join("\n"));
                 }
             }
-            if let Some(path) = &r.scratch {
+            if archived {
+                self.text(
+                    "copy",
+                    core.dir
+                        .join("quarantine")
+                        .join(&r.attempt)
+                        .to_string_lossy(),
+                );
+                self.button(&format!("restore-scratch:{}", r.attempt), "Restore scratch");
+            } else if let Some(path) = &r.scratch {
                 self.text("copy", path.to_string_lossy());
+                if policy.is_ok()
+                    && matches!(r.cleanup.location, Location::Original | Location::Restored)
+                {
+                    if desk.confirm == format!("stash:{}:{}", j.id, r.attempt) {
+                        self.text("note","Move this entire scratch folder into Prism quarantine? Restore returns it to this path without overwriting files.");
+                        self.row(&[
+                            (
+                                &format!("*quarantine-now:{}", r.attempt),
+                                "Move to quarantine",
+                            ),
+                            ("dismiss", "Cancel"),
+                        ]);
+                    } else {
+                        self.button(&format!("quarantine:{}", r.attempt), "Quarantine scratch");
+                    }
+                }
             } else {
                 self.text("warn", "Private scratch unavailable. Workspace only.");
             }
@@ -820,7 +895,7 @@ impl Desk {
         if !project.direct {
             f.completion(self, j, project, db, core)?;
         }
-        f.observations(j, db, self.expanded.contains("observations"));
+        f.observations(j, db, self, core);
         if project.direct {
             f.line();
             f.text("label", "Project folder");
@@ -831,6 +906,22 @@ impl Desk {
             );
             if !j.live() {
                 if !j.planner && j.state == "Review" {
+                    if !j.archived
+                        && j.observations.last().is_some_and(|r| {
+                            r.succeeded && r.complete && r.skipped == 0 && r.added + r.changed > 0
+                        })
+                    {
+                        if self.confirm.starts_with(&format!("folder:{}:", j.id)) {
+                            f.text("note","Confirm you reviewed the work. Prism will compare the folder again before accepting. This records your approval without a Git or cross-vendor review.");
+                            f.row(&[
+                                ("*accept-folder", "Approve checked folder"),
+                                ("dismiss", "Cancel"),
+                            ]);
+                        } else {
+                            f.text("note","To enable scratch cleanup, review the work and check the folder. Prism reads files locally up to 64 MiB total and stores a fingerprint.");
+                            f.button("check-folder", "Check folder");
+                        }
+                    }
                     f.button("accept", "Accept manually");
                 }
                 f.button(
@@ -1174,6 +1265,16 @@ impl Desk {
                 f.text("title", "Project settings");
                 f.text("head", &p.name);
                 f.text("copy", p.root.to_string_lossy());
+                f.text("label", "Reversible cleanup");
+                f.button(
+                    "cleanup-policy",
+                    &format!("Quarantine verified scratch · {}", on(p.auto_quarantine)),
+                );
+                f.text("note",if p.direct {"Applies immediately to future folder approvals after Check folder. Manual acceptance keeps scratch."}else{"Applies immediately to future acceptances with independent approval. Restore from Cleanup preview."});
+                f.text(
+                    "note",
+                    "Project files stay put. Quarantine has no automatic expiry.",
+                );
                 if p.direct {
                     f.text("note", "Folder mode · One worker at a time");
                 } else {

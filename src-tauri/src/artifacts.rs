@@ -1,4 +1,4 @@
-//! Report-only observations. No content reads, background scans or cleanup operations.
+//! Workspace observations stay read-only. Only sealed private scratch can move.
 //! A workspace delta is not proof of ownership, even in an isolated checkout.
 use crate::{
     err,
@@ -19,9 +19,12 @@ const MAX_ENTRIES: usize = 4096;
 const MAX_SAMPLES: usize = 6;
 const MAX_REPORTS: usize = 5;
 const REPARSE_POINT: u32 = 0x400;
+pub mod cleanup;
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Report {
+    #[serde(default)]
+    pub cleanup: cleanup::Record,
     pub attempt: String,
     pub at: u64,
     pub scratch: Option<PathBuf>,
@@ -131,6 +134,7 @@ fn allocate(profile: &Path, attempt: &str) -> Result<PathBuf> {
 }
 
 pub struct Observation {
+    identity: Option<(u64, u64)>,
     before: Inventory,
     root: PathBuf,
     pub report: Report,
@@ -146,6 +150,10 @@ impl Observation {
             ..Report::default()
         };
         Self {
+            identity: report
+                .scratch
+                .as_deref()
+                .and_then(|dir| cleanup::identity(dir).ok()),
             before: inventory(root),
             root: root.to_owned(),
             report,
@@ -165,6 +173,11 @@ impl Observation {
             let scratch = inventory(dir);
             r.skipped += scratch.skipped + scratch.excluded + usize::from(scratch.truncated);
             r.scratch_files = scratch.files.len();
+            if succeeded && r.skipped == 0 && r.scratch_files > 0 {
+                if let Some(id) = self.identity {
+                    r.cleanup.seal = cleanup::seal(dir, id, r.scratch_files).unwrap_or_default();
+                }
+            }
             for (path, (size, _)) in scratch.files {
                 r.scratch_bytes = r.scratch_bytes.saturating_add(size);
                 r.sample("Scratch", &path);
@@ -233,7 +246,7 @@ impl Report {
             return "Keep · Awaiting acceptance";
         }
         if self.scratch_files > 0 && matches!(job.state.as_str(), "Accepted" | "No changes") {
-            return "Review scratch only · External use and checks unverified";
+            return "Keep · Completion or scratch unverified";
         }
         "Keep · No confirmed disposable files"
     }

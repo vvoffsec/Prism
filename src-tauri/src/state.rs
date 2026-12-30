@@ -66,6 +66,8 @@ pub fn persist(mut tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Project {
     #[serde(default)]
+    pub auto_quarantine: bool,
+    #[serde(default)]
     pub require_review: bool,
     #[serde(default)]
     pub suite: crate::completion::Suite,
@@ -192,6 +194,8 @@ impl Plan {
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_check: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<crate::completion::Evidence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -359,6 +363,9 @@ impl Db {
             return Err("Unsupported state version. Data left intact.".into());
         }
         for j in &mut db.jobs {
+            for report in &mut j.observations {
+                crate::artifacts::cleanup::recover(dir, report);
+            }
             if j.state == "Testing" {
                 db.revision += 1;
                 j.event = db.revision;
