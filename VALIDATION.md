@@ -2,6 +2,18 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Phase 4J recovery retention and task reviews
+
+Four GPT-6 Luna workers ran concurrently. Prism restored all eight files byte-for-byte, then reclaimed **5,808 bytes** from four expired build copies. The automatic cases covered esbuild and .NET. The confirmed cases covered TypeScript and CMake. All four temporary tests stayed restored.
+
+The open desktop averaged **66.3 MiB** of idle private working set over 89 samples, with a 66.3 MiB peak, without a restart. Sampling covered 60 seconds after 15 seconds of settling. Idle commit averaged 134.6 MiB and GPU allocations peaked at 55.8 MiB. Across 16 four-worker samples the desktop group averaged 65.7 MiB and the process tree averaged 498.8 MiB. Across the full load, the process tree peaked at 738.9 MiB across 34 processes. The desktop group includes helper processes outside the CLI and inference engine groups. The 100 MiB target applies to idle private working set.
+
+The Windows desktop test uses two Git worktrees and two ordinary folders in a disposable profile. It repeats the Phase 4I restore checks before moving the four builds into recovery again. The test backdates the saved move and observation times in that profile. It leaves the system clock alone. Each workspace type exercises one automatic deletion and one cancelled then confirmed deletion. The test also checks early protection, opt-in changes, existing files, restored temporary tests, unregistered data, private scratch, and the original Git index and working copy.
+
+The separate Windows filesystem tests hold sibling writers open through deletion. They check that automatic reclamation waits, a confirmed deletion stays within the selected task and overlapping folder work blocks deletion. Cases include case-insensitive duplicate keys, a stale confirmation after moving the same file again, same-size content changes, hard links, extra streams, open handles, occupied originals, stale approvals and interrupted deletion.
+
+The live driver supplies review decisions and private scratch probes. It does not make paid planning or review calls. Separate tests inspect the planner, worker, follow-up and blind review messages, including the Superpowers planning guidance and Ponytail review criteria. They cannot establish how consistently a model follows those instructions.
+
 ## Phase 4I automatic recovery of project files
 
 In a disposable desktop profile, the driver enabled **Edits and builds** in three projects. Four GPT-6 Luna workers ran concurrently. Two Git worktrees produced an esbuild bundle and TypeScript output. Two ordinary folders produced an MSBuild DLL and a CMake Ninja archive. Each worker also added a declared temporary test and a deliverable.

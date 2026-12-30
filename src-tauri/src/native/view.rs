@@ -375,20 +375,24 @@ impl Frame {
                         if let Some(choice) = policy.and_then(|p| expiry::confirmation(p, j, r, x))
                         {
                             if desk.confirm == choice {
-                                self.text("warn","Permanently delete this recovery copy? You will no longer be able to restore it.");
                                 self.row(&[
+                                    ("dismiss", "Cancel"),
                                     (
                                         &format!("delete-file-now:{}", x.token),
                                         "Delete permanently",
                                     ),
-                                    ("dismiss", "Cancel"),
                                 ]);
-                            } else {
-                                self.button(
-                                    &format!("delete-file:{}", x.token),
-                                    "Review deletion…",
+                                self.text(
+                                    "warn",
+                                    format!(
+                                        "Delete {} ({} bytes) from recovery? This cannot be undone.",
+                                        x.relative.display(),
+                                        x.bytes
+                                    ),
                                 );
+                                continue;
                             }
+                            self.button(&format!("delete-file:{}", x.token), "Review deletion…");
                         }
                     }
                     if restore

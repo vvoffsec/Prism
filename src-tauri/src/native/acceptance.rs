@@ -1465,6 +1465,20 @@ fn expire_project_copies(w: &mut Window, saved: &Db, fruits: [&str; 4]) {
         w.click(&format!("project:{}", j.project));
         w.click(&format!("thread:{}", j.id));
         w.click("panel:settings");
+        if automatic {
+            w.click("file-days:90");
+            w.click("ask-file-expiry");
+            w.click("enable-file-expiry:edits");
+            let db = w.db();
+            let p = db.project(&j.project).unwrap();
+            assert!(p.file_retention.automatic.is_some() && !p.expire_builds);
+            w.click("file-days:30");
+            let db = w.db();
+            let policy = &db.project(&j.project).unwrap().file_retention;
+            assert!(policy.days == 30 && policy.automatic.is_none());
+            w.click("file-days:0");
+            assert!(!w.frame().buttons.contains("ask-file-expiry"));
+        }
         w.click("file-days:7");
         if automatic {
             w.click("ask-file-expiry");
@@ -1478,6 +1492,7 @@ fn expire_project_copies(w: &mut Window, saved: &Db, fruits: [&str; 4]) {
                 .is_none());
             w.click("ask-file-expiry");
             w.click("enable-file-expiry:builds");
+            assert!(w.db().project(&j.project).unwrap().expire_builds);
         }
         w.click("panel:");
         if !w.desk.expanded.contains("observations") {
@@ -1505,8 +1520,16 @@ fn expire_project_copies(w: &mut Window, saved: &Db, fruits: [&str; 4]) {
         if !automatic {
             assert!(copy.exists());
             w.click(&format!("delete-file:{key}"));
+            let frame = w.frame();
+            assert!(frame.data.contains(&format!(
+                "Delete {} ({} bytes) from recovery?",
+                x.relative.display(),
+                x.bytes
+            )));
+            assert!(!frame.buttons.contains(&format!("return-file:{key}")));
             w.click("dismiss");
             assert!(copy.exists());
+            assert!(w.frame().buttons.contains(&format!("return-file:{key}")));
             w.click(&format!("delete-file:{key}"));
             w.click(&format!("delete-file-now:{key}"));
         }

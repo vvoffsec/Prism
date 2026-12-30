@@ -312,26 +312,19 @@ pub(super) fn worker(
             .put(&state::id(), "user", text, "", "completed")
     }
     let mut recorded = false;
-    let (answer, _) = run(
-        job,
-        dir,
-        &worker_prompt(job),
-        pipes,
-        observation,
-        |s| {
-            if !recorded {
-                core.change(|db| {
-                    let j = db.update(&job.id, "Running", "Working")?;
-                    j.session = Some(s.into());
-                    j.followup = None;
-                    Ok(())
-                })?;
-                recorded = true;
-            }
-            let _ = core.app.emit("chat", &job.id);
-            Ok(())
-        },
-    )?;
+    let (answer, _) = run(job, dir, &worker_prompt(job), pipes, observation, |s| {
+        if !recorded {
+            core.change(|db| {
+                let j = db.update(&job.id, "Running", "Working")?;
+                j.session = Some(s.into());
+                j.followup = None;
+                Ok(())
+            })?;
+            recorded = true;
+        }
+        let _ = core.app.emit("chat", &job.id);
+        Ok(())
+    })?;
     pipes
         .chat
         .lock()

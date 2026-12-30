@@ -1,5 +1,9 @@
 # Opt-in desktop validation
 
+## Phase 4J recovered file retention
+
+Use the same setup as Phase 4I. Run `./tests/live/acceptance.ps1 -Case file_expiry_ui` offline or `./tests/live/acceptance.ps1 -Case file_expiry -Live` for four GPT-6 Luna workers. Both cases first exercise Phase 4I, including restoration of all eight files. They move the four build outputs into recovery again, verify early protection, and backdate only disposable test records. Each workspace type covers an automatic deletion and a cancelled then confirmed manual deletion. The memory gate waits for four deleted copies and four restored temporary tests. The driver verifies unrelated content, staged and unstaged edits, restored tests and scratch files.
+
 ## Phase 4I automatic file recovery
 
 Use an instrumented Blood window. The offline run launches four local workers and supplies synthetic file-add events. The live case needs the same installed build tools as Phase 4H and uses four GPT-6 Luna turns. Both use a new disposable profile and two worktrees plus two ordinary folders.

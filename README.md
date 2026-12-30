@@ -2,11 +2,17 @@
 
 A Windows desktop workspace for coordinating coding tasks in local folders or isolated Git worktrees. Blood renders the native Vellum interface in light or dark mode. Rust owns scheduling, Git, provider subprocesses and saved state. The two executables communicate through private standard I/O pipes.
 
-**Phase 4I preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
+**Phase 4J preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
 
 The [native desktop](desktop/) is the default. The [earlier prototype](experiments/blood-live/README.md) and the optional Tauri reference build remain available for comparisons.
 
 In a finished worker chat, expand a filename to preview its first change. **Review changes** opens the selected file in the full review. Expand **Worktree** for the full branch and checkout details. See the [Vellum chat design](CHAT-DESIGN.md) and [Prism interface language](NAMING.md).
+
+## How workers and reviewers collaborate
+
+The planner uses the planning principles of Superpowers’ subagent-driven development. It proposes up to eight tasks with scopes and acceptance checks, schedules independent work in parallel and orders overlapping changes. You review the plan before Prism starts workers. Each worker gets one assignment and instructions to check its changes and report what it could and couldn't verify.
+
+When you request a blind review, a separate reviewer receives your selected patch and criteria. Prism asks for a Ponytail review with separate verdicts on requirements and code quality. The instructions include the checks directly so they also work without installed skills. The reviewer cannot load plugins or fetch additional context through Prism. These are instructions to the models. The existing approval and verification checks still decide whether work can proceed. This workflow adds no automatic review calls.
 
 ## Verified completion
 
@@ -72,7 +78,16 @@ For manual moves, inspect each path and choose **Review move… → Move to reco
 - **Ordinary folders** require **Check folder → Approve checked folder**. A folder within a Git repository needs a registered worktree instead. Prism compares the approved fingerprint and computes the expected contents without the selected file in one pass. After out-of-order restores, additional moves may wait until all files are back. Later edits do not inherit approval.
 - **Limits** include up to 12 suggestions per successful, fully observed turn, 16 MiB per file, 32 MiB of reads and a 350 ms observation budget between reads. The preview considers new build outputs such as `build/result.obj` and deliberately temporary test names such as `probe.tmp.test.js`. Existing files, ordinary tests, whole directories, links and incomplete inventories are excluded. If an old path vanished, a rename might look new, so the turn has no suggestions.
 - Each move uses a [Windows rename by handle](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info) to a unique file under `%LOCALAPPDATA%\dev.prism.workspace\project-recovery`. The profile and project must share a volume. The file identity, parent folders, contents and destination are checked again. Occupied paths block replacement. Interrupted moves require inspection of both locations. Restore held files before removing a checkout.
-- **Project recovery never expires.** A move tidies a workspace without freeing disk space. Keep backups and stop external tools that may need an output. Prism coordinates the jobs it knows about.
+
+### Freeing space in recovery
+
+Open **Project settings → Project file recovery → Recovered files**. **Forever** keeps every copy by default. Choose 7, 30 or 90 days to allow deletion after that many days since the last move. This also adjusts the deadline for existing dated copies. Older copies without a move date stay protected. Returning a file and moving it again starts a new clock.
+
+- **Manual deletion** is available in the task’s **Cleanup preview** after the deadline. Check the path and size, then choose **Review deletion… → Delete permanently**. You can still restore an expired copy until deletion.
+- **Set up automatic file deletion…** applies to future qualifying moves, including those made by hand. Choose **Delete exact edits** for content matches alone. **Delete edits and builds** also allows supported build reports, which identify paths but cannot establish who wrote each byte. Selecting a retention period disables automatic deletion. Turning it back on leaves earlier moves out.
+- **Deletion is permanent** and bypasses the Recycle Bin. Prism checks the accepted work, original location and recovery file again. It skips changed, linked, busy or ambiguous entries. Interrupted deletions need inspection. Prism only deletes the recorded copy in recovery. The byte count measures file contents. Actual space freed can differ.
+
+Scratch and project files have independent settings. While Prism is open and idle, it considers one expired entry per minute across both, with scratch first. Keep backups and stop external tools that might still need an output. In an ordinary folder, deleting one copy and restoring others out of order can invalidate the approved fingerprint. Remaining copies can still be restored, but further cleanup for that task may be blocked.
 
 ## Reversible scratch cleanup
 
