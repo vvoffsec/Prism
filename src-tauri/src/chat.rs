@@ -367,6 +367,17 @@ fn validate(job: &Job, dir: &Path, response: &Value) -> Result<String> {
     }
     Ok(id.into())
 }
+fn worker_prompt(job: &Job) -> std::borrow::Cow<'_, str> {
+    if job.review.is_some() {
+        return (&job.prompt).into();
+    }
+    let text = job.followup.as_ref().unwrap_or(&job.prompt);
+    format!(
+        "Own this one task in the assigned folder. Never delegate, start agents, use other models or install skills. \
+         Respect task limits and approvals. For implementation, verify the result with permitted acceptance checks and self-review your changes. \
+         Report changed files, check results, skipped checks and remaining risks unless the user specifies a response format.\n{text}"
+    ).into()
+}
 fn exchange(
     core: &Core,
     job: &Job,
@@ -510,7 +521,7 @@ fn exchange(
                             j.session = Some(session.clone());
                             Ok(())
                         })?;
-                        let text = job.followup.as_ref().unwrap_or(&job.prompt);
+                        let text = worker_prompt(job);
                         let mut params = json!({"threadId":session,"input":[{"type":"text","text":text,"text_elements":[]}]});
                         if cfg!(any(test, feature = "live-fixtures")) && !job.route.local {
                             params["effort"] = json!("low")

@@ -2,6 +2,27 @@ use super::*;
 use crate::state::{Db, Route};
 
 #[test]
+fn worker_prompt_scopes_implementation_and_preserves_blind_reviews() {
+    let mut job = Job {
+        prompt: "Fix the totals".into(),
+        ..Default::default()
+    };
+    let text = worker_prompt(&job);
+    assert!(text.contains("one task") && text.contains("Never delegate"));
+    assert!(text.contains("verify") && text.contains("self-review"));
+    assert!(text.contains("results") && text.contains("remaining risks"));
+    assert!(text.ends_with("Fix the totals"));
+    job.followup = Some("Reply only OK".into());
+    let text = worker_prompt(&job);
+    assert!(text.contains("response format") && text.ends_with("Reply only OK"));
+    assert!(!text.contains("Fix the totals"));
+    job.followup = None;
+    job.review = Some(Default::default());
+    job.prompt = "Blind packet".into();
+    assert_eq!(worker_prompt(&job), "Blind packet");
+}
+
+#[test]
 fn four_chats_keep_isolated_bounded_unicode_logs() {
     let workers: Vec<_> = (0..4)
         .map(|n| {

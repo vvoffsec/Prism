@@ -315,7 +315,7 @@ pub(super) fn worker(
     let (answer, _) = run(
         job,
         dir,
-        job.followup.as_ref().unwrap_or(&job.prompt),
+        &worker_prompt(job),
         pipes,
         observation,
         |s| {
