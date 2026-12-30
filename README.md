@@ -2,7 +2,7 @@
 
 A Windows desktop workspace for coordinating coding tasks in separate Git worktrees. The Rust and Tauri 2 host manages Git, native processes, scheduling and local state. React and xterm.js render the Vellum interface in WebView2.
 
-**Early Phase 1 build.** Codex is the first supported CLI. Claude Code and Antigravity task adapters, automated reset handling, Kev routing and inline reviews are future work. This is an independent project.
+**Phase 1 for Windows.** Codex is the first supported CLI. See [live validation and load measurements](VALIDATION.md). Claude Code and Antigravity task adapters, automated reset handling, Kev routing and inline reviews are future work. This is an independent project.
 
 ## Run locally
 
@@ -29,7 +29,8 @@ To build an unsigned local executable, run `npm run tauri -- build --no-bundle`.
 - Worktrees share Git configuration, refs and system resources. Use trusted repositories, models, executable paths and CLI settings. Avoid switching providers or models in the interactive CLI. Prism cannot control activity inside the official client.
 - The local worker path is experimental. It uses an existing llama-server.exe and GGUF via a loopback Responses endpoint. Validate tool calls, permissions and networking on a disposable checkout before relying on this path. Planning remains hosted. No local inference engine or model is bundled.
 - Startup checks are advisory. Prism compares public GitHub release metadata for Prism, Codex and Claude Code. It reads the Windows manifest used by [Google’s Antigravity installer](https://antigravity.google/cli/install.ps1). No automatic installations. No signed Prism release feed yet.
-- Unexpected interruption requires manual inspection. Automatic resume, installer distribution, full local-agent compatibility and full end-to-end model testing remain in progress.
+- Unexpected interruption requires manual inspection. Queued work that never acquired a worktree can be retried explicitly. A clean terminal exit with no Git changes is flagged separately. No automatic resume or installer distribution yet.
+- Open the executable from Windows or start development from a standalone terminal. If Codex reports an unavailable app runtime provisioning service, check the standalone CLI and its sandbox before retrying. Handle folder trust and command permissions directly in the relevant terminal. Never disable the sandbox to resolve a setup error.
 
 ## Verification
 

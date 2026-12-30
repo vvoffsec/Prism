@@ -18,7 +18,6 @@ function make(id: string) {
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
-  term.open(element);
   term.onData((text) => {
     void terminal(id, { kind: "input", text }).catch(() => {});
   });
@@ -53,6 +52,8 @@ export function Console({ id }: { id: string }) {
     const { term, element, fit } = get(id);
     const el = ref.current!;
     el.append(element);
+    // Hidden threads keep a bounded parser and answer terminal queries without a DOM renderer.
+    if (!term.element) term.open(element);
     const reflow = () => {
       if (el.clientWidth > 0 && el.clientHeight > 0) fit.fit();
     };

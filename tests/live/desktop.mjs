@@ -1,0 +1,284 @@
+/** Opt-in live validation. Only the dedicated test build and generated projects are used. */
+import { chromium } from "playwright";
+import { execFileSync, spawn } from "node:child_process";
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:net";
+import { setTimeout as wait } from "node:timers/promises";
+import assert from "node:assert/strict";
+
+const dir = join(process.env.LOCALAPPDATA, "dev.prism.phaseonetest");
+const state = join(dir, "state.json");
+const base = join(process.env.LOCALAPPDATA, "PrismPhase1Test");
+const nonce = () => randomUUID().replaceAll("-", "");
+const app = resolve("src-tauri/target/release/phaseone.exe");
+const git = (cwd, ...args) =>
+  execFileSync("git.exe", ["-c", "core.hooksPath=NUL", ...args], {
+    cwd,
+    encoding: "utf8",
+    windowsHide: true,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+  }).trim();
+const db = () => JSON.parse(readFileSync(state, "utf8"));
+const log = (...msg) =>
+  console.log(new Date().toISOString().slice(11, 19), ...msg);
+const mode = process.argv[2];
+assert(
+  process.argv.includes("--live"),
+  "Use --live only for manual, quota-consuming fixture runs.",
+);
+if (mode === "start") {
+  if (existsSync(dir)) throw Error("Use an empty measurement profile");
+  mkdirSync(dir, { recursive: true });
+  const projects = [];
+  for (const name of [
+    "Édition test",
+    "Other project",
+    "Basil",
+    "Grove",
+    "North",
+    "Tools",
+  ]) {
+    const root = join(base, "repos", name);
+    mkdirSync(root, { recursive: true });
+    assert(!existsSync(join(root, ".git")));
+    git(root, "init", "-q", "-b", "main");
+    writeFileSync(join(root, "value.txt"), "base\n");
+    writeFileSync(
+      join(root, "check.cjs"),
+      "const fs=require('fs');require('node:assert').strictEqual(fs.readFileSync('value.txt','utf8').trim(),process.argv[2]);fs.writeFileSync('verified.txt',process.argv[2]);console.log('verified')\n",
+    );
+    git(root, "add", ".");
+    git(
+      root,
+      "-c",
+      "user.name=Prism fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-qm",
+      "Base",
+    );
+    writeFileSync(join(root, "value.txt"), "staged\n");
+    git(root, "add", "value.txt");
+    writeFileSync(join(root, "value.txt"), "private source\n");
+    writeFileSync(join(root, "only-source.txt"), "local\n");
+    projects.push({
+      name,
+      id: nonce(),
+      root,
+      common: join(root, ".git"),
+      head: git(root, "rev-parse", "HEAD"),
+      seen: 0,
+      limit: 4,
+      notes: "private " + name,
+    });
+  }
+  writeFileSync(
+    state,
+    JSON.stringify({
+      projects,
+      version: 1,
+      revision: 0,
+      theme: "dark",
+      jobs: [],
+      releases: [],
+      later: {},
+    }),
+  );
+  writeFileSync(join(dir, "fixture.marker"), "Prism live test");
+}
+assert.equal(
+  readFileSync(join(dir, "fixture.marker"), "utf8"),
+  "Prism live test",
+);
+const start = Date.now();
+const endpoint = join(dir, "driver.json");
+if (mode === "start" || mode === "restart") {
+  const s = createServer();
+  await new Promise((r) => s.listen(0, "127.0.0.1", r));
+  const port = s.address().port;
+  await new Promise((r) => s.close(r));
+  const child = spawn(app, [], {
+    windowsHide: true,
+    stdio: "ignore",
+    detached: true,
+    env: {
+      ...process.env,
+      TERM: "xterm-256color",
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
+        "--remote-debugging-port=" +
+        port +
+        " --remote-debugging-address=127.0.0.1",
+    },
+  });
+  child.unref();
+  writeFileSync(endpoint, JSON.stringify({ port, pid: child.pid }));
+}
+const { port, pid } = JSON.parse(readFileSync(endpoint));
+process.kill(pid, 0);
+let browser;
+for (let i = 0; i < 60 && !browser; i++) {
+  try {
+    browser = await chromium.connectOverCDP("http://127.0.0.1:" + port, {
+      timeout: 1600,
+    });
+  } catch {
+    await wait(200);
+  }
+}
+assert(browser, "No WebView2 test connection");
+try {
+  const ctx = browser.contexts()[0];
+  const page =
+    ctx.pages()[0] || (await ctx.waitForEvent("page", { timeout: 8000 }));
+  await page.waitForURL("http://tauri.localhost/**", { timeout: 10000 });
+  page.setDefaultTimeout(7000);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const all = () => button("All projects").click();
+  const repo = () => page.locator(".story").first().click();
+  const active = () =>
+    db().jobs.filter((j) => j.state === "Running" && !j.planner);
+  const select = async (title) => {
+    await page.locator(".node").filter({ hasText: title }).last().click();
+    await page.locator(".console").waitFor();
+    await wait(450);
+  };
+  const input = async (text) => {
+    await page.locator(".console textarea").focus();
+    await page.keyboard.type(text, { delay: 18 });
+    await wait(250);
+    await page.keyboard.press("Enter");
+  };
+  if (mode === "start" || mode === "restart") {
+    await page.locator(".story").first().waitFor();
+    log(
+      "interactive ms",
+      Date.now() - start,
+      "pid",
+      pid,
+      "projects",
+      await page.locator(".story").count(),
+    );
+    assert.equal(await page.locator(".story").count(), 6);
+  } else if (mode === "plan") {
+    const n = Number(process.argv[3]);
+    assert([1, 2, 4].includes(n));
+    await all();
+    await repo();
+    await page.getByLabel("Hosted model").selectOption("gpt-6-sol");
+    const values = ["ocean", "forest", "ridge", "delta"].slice(0, n);
+    await page
+      .getByLabel("Message coordinator")
+      .fill(
+        "Plan exactly " +
+          n +
+          " independent test task(s), one for each value " +
+          values.join(", ") +
+          ". Each tests a different isolated checkout by replacing value.txt with its assigned value and running node check.cjs VALUE. Intentional same relative path, no dependencies. Provide a one sentence reply. Do not run tools or edit anything.",
+      );
+    await button("Plan").click();
+    log("requested", values);
+  } else if (mode === "approve") {
+    const parent = db()
+      .jobs.filter((j) => j.planner && j.state === "Proposed")
+      .at(-1);
+    assert(parent);
+    const n = Number(process.argv[3]);
+    assert.equal(parent.plan.tasks.length, n);
+    const values = process.argv.slice(4).filter((s) => s !== "--live");
+    assert.equal(values.length, n);
+    await all();
+    await repo();
+    const batch = page.locator(".batch").last();
+    for (let i = 0; i < n; i++) {
+      assert.equal(parent.plan.tasks[i].after.length, 0);
+      const v = values[i];
+      assert(/^[a-z]{2,10}$/.test(v));
+      await batch
+        .getByLabel("Task " + (i + 1), { exact: true })
+        .fill("Check " + v);
+      await batch
+        .getByLabel("Instructions " + (i + 1))
+        .fill(
+          "In this disposable Git checkout only, replace the contents of value.txt with the single word " +
+            v +
+            " using the file edit tool. Then run node check.cjs " +
+            v +
+            " in this directory and report the result. Do not commit, install anything, inspect other directories or use subagents.",
+        );
+    }
+    await batch.getByRole("button", { name: /Approve/ }).click();
+    log("approved", values);
+  } else if (mode === "switch") {
+    for (let i = 0; i < 5; i++)
+      for (const j of active()) {
+        await select(j.title);
+      }
+    log("switched terminals");
+  } else if (mode === "look") {
+    for (const j of active()) {
+      await select(j.title);
+      const text = await page.locator(".xterm-rows").innerText();
+      log(j.title, text.replace(/\s+/g, " ").slice(-620));
+    }
+  } else if (mode === "steer") {
+    await select("Check ocean");
+    await input(
+      "Add a file named steering.txt with the contents received and nothing else. Do not commit.",
+    );
+  } else if (mode === "exit") {
+    for (const j of active()) {
+      await select(j.title);
+      await input("/exit");
+    }
+  } else if (mode === "stop") {
+    for (const j of active()) {
+      await select(j.title);
+      await button("Stop").click();
+      await wait(800);
+    }
+  } else if (mode === "verify") {
+    for (const p of db().projects) {
+      assert.equal(git(p.root, "rev-parse", "HEAD"), p.head);
+      assert.equal(git(p.root, "show", ":value.txt"), "staged");
+      assert.equal(
+        readFileSync(join(p.root, "value.txt"), "utf8"),
+        "private source\n",
+      );
+      assert.equal(
+        git(p.root, "status", "--porcelain"),
+        "MM value.txt\n?? only-source.txt",
+      );
+      assert.equal(p.notes, "private " + p.name);
+    }
+    const checked = db().jobs.filter(
+      (j) => !j.planner && !j.removed && !j.archived,
+    );
+    assert(checked.length);
+    for (const j of checked) {
+      const path = join(dir, "wt", j.id);
+      assert.equal(
+        git(path, "symbolic-ref", "--short", "HEAD"),
+        "prism/" + j.id,
+      );
+      assert.equal(git(path, "rev-parse", "HEAD"), j.base);
+      assert(!existsSync(join(path, "only-source.txt")));
+      const value = j.title.split(" ")[1];
+      for (const f of ["value.txt", "verified.txt"])
+        assert.equal(readFileSync(join(path, f), "utf8").trim(), value);
+      assert.equal(existsSync(join(path, "steering.txt")), value === "ocean");
+      if (value === "ocean")
+        assert.equal(
+          readFileSync(join(path, "steering.txt"), "utf8").trim(),
+          "received",
+        );
+    }
+    log("verified worker count", checked.length);
+  } else throw Error("Unrecognized validation step");
+} finally {
+  await browser.close();
+}

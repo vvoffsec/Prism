@@ -1,0 +1,52 @@
+param([int] $Seconds = 600)
+$ErrorActionPreference='Stop'
+$dir = Join-Path $env:LOCALAPPDATA 'dev.prism.phaseonetest'
+$rootId = [int](Get-Content -Raw -LiteralPath (Join-Path $dir 'driver.json') | ConvertFrom-Json).pid
+if ((Get-Process -Id $rootId).ProcessName -ne 'phaseone') {throw 'Test build required'}
+$path = Join-Path $dir "load-$rootId.csv"
+$previous=@{}
+$clock=[Diagnostics.Stopwatch]::StartNew()
+while($clock.Elapsed.TotalSeconds -lt $Seconds){
+  $tree=Get-CimInstance Win32_PerfRawData_PerfProc_Process
+  $groups=@{$rootId='app'}
+  for($level=0;$level -lt 14;$level++){
+    $n=$groups.Count
+    foreach($proc in $tree){
+      $id=[int]$proc.IDProcess
+      $parent=[int]$proc.CreatingProcessID
+      if($id -gt 0 -and !$groups.ContainsKey($id) -and $groups.ContainsKey($parent)){
+        $groups[$id]=if($proc.Name -match '^llama-server'){'engine'}elseif($proc.Name -match '^codex'){'cli'}else{$groups[$parent]}
+      }
+    }
+    if($groups.Count -eq $n){break}
+  }
+  $owned=$tree|Where-Object {$groups.ContainsKey([int]$_.IDProcess)}
+  if(!$owned){break}
+  $sample=[ordered]@{time=[DateTime]::UtcNow.ToString('o');processes=$groups.Count;appMiB=0;cliMiB=0;engineMiB=0;privateMiB=0;cpu=0;gpuMiB=0;dedicatedMiB=0;workers=0;running=0}
+  $current=@{}
+  foreach($proc in $owned){
+    $id=[int]$proc.IDProcess
+    $sample[$groups[$id]+'MiB']+=$proc.WorkingSetPrivate/1MB
+    $sample.privateMiB+=$proc.PrivateBytes/1MB
+    if($previous.ContainsKey($id)){
+      $prev=$previous[$id]
+      $dt=[double]$proc.Timestamp_Sys100NS-$prev.Timestamp_Sys100NS
+      if($dt -gt 0){$sample.cpu+=100*([double]$proc.PercentProcessorTime-$prev.PercentProcessorTime)/$dt/[Environment]::ProcessorCount}
+    }
+    $current[$id]=$proc
+  }
+  $previous=$current
+  $gpu=Get-CimInstance Win32_PerfRawData_GPUPerformanceCounters_GPUProcessMemory -ErrorAction SilentlyContinue
+  if(!$gpu){$sample.gpuMiB=$null;$sample.dedicatedMiB=$null}
+  foreach($g in $gpu){
+    if($g.Name -match '^pid_(\d+)_' -and $groups.ContainsKey([int]$Matches[1])){
+      $sample.gpuMiB+=($g.DedicatedUsage+$g.SharedUsage)/1MB
+      $sample.dedicatedMiB+=$g.DedicatedUsage/1MB
+    }
+  }
+  $db=Get-Content -LiteralPath (Join-Path $dir 'state.json') -Raw | ConvertFrom-Json
+  $sample.running=@($db.jobs|Where-Object state -eq 'Running').Count
+  $sample.workers=@($db.jobs|Where-Object {$_.state -eq 'Running' -and !$_.planner}).Count
+  [pscustomobject]$sample|Export-Csv -LiteralPath $path -Append
+  Start-Sleep -Milliseconds 450
+}

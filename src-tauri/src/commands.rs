@@ -280,7 +280,7 @@ fn apply(core: Host, action: Action) -> Result<String> {
                 })?;
             }
         }
-        Usage => core.capacity()?,
+        Usage => core.capacity(None)?,
         Updates => core.releases(),
         Later { name } => core.change(|d| {
             if let Some(r) = d.releases.iter().find(|x| x.name == name) {

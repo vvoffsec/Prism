@@ -54,6 +54,7 @@ export type DB = {
   releases: Release[];
   later: Record<string, string>;
   capacity?: {
+    models?: string[];
     checked: number;
     windows: [number, number | null, number | null][];
   };
@@ -95,7 +96,7 @@ export async function connect(
 export const live = (j: Job) =>
   ["Running", "Checking", "Starting"].includes(j.state);
 export const waiting = (j: Job) =>
-  ["Held", "Failed", "Interrupted", "Proposed"].includes(j.state);
+  ["Held", "Failed", "Interrupted", "Proposed", "No changes"].includes(j.state);
 export const stamp = (s: number) =>
   new Date(s * 1000).toLocaleString(undefined, {
     month: "short",

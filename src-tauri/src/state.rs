@@ -160,10 +160,23 @@ pub struct Db {
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Capacity {
+    #[serde(default)]
+    pub models: Vec<String>,
     pub windows: Vec<(u64, Option<u64>, Option<u64>)>,
     pub checked: u64,
 }
 impl Capacity {
+    pub fn check(&self, model: Option<&str>) -> Result<()> {
+        if !self.available() {
+            return Err("No confirmed Codex capacity. Check /status before retrying.".into());
+        }
+        if model.is_some_and(|m| !self.models.iter().any(|s| s == m)) {
+            return Err(
+                "Codex did not list this model. Choose an available model in a new plan.".into(),
+            );
+        }
+        Ok(())
+    }
     pub fn available(&self) -> bool {
         !self.windows.is_empty()
             && self
@@ -173,6 +186,18 @@ impl Capacity {
     }
 }
 impl Db {
+    pub fn record_release(&mut self, mut info: Release) {
+        if let Some(prev) = self.releases.iter_mut().find(|x| x.name == info.name) {
+            if info.checked == 0 {
+                info.checked = prev.checked;
+            }
+            if info.checked >= prev.checked {
+                *prev = info;
+            }
+        } else {
+            self.releases.push(info)
+        }
+    }
     pub fn open(dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir).map_err(err)?;
         let path = dir.join("state.json");
@@ -188,6 +213,17 @@ impl Db {
             return Err("Unsupported state version. Data left intact.".into());
         }
         for j in &mut db.jobs {
+            // Queued and checking jobs never reached git worktree add. Require an explicit retry.
+            if matches!(j.state.as_str(), "Queued" | "Checking")
+                && !dir.join("wt").join(&j.id).exists()
+            {
+                db.revision += 1;
+                j.event = db.revision;
+                j.state = "Held".into();
+                j.detail =
+                    "Paused on restart before launch. Retry to check the route again.".into();
+                continue;
+            }
             if j.live() || j.state == "Queued" {
                 db.revision += 1;
                 j.event = db.revision;
@@ -243,6 +279,9 @@ impl Db {
             tasks: items,
         };
         plan.check()?;
+        if !route.local && route != p.route {
+            return Err("Hosted workers must use the displayed plan model.".into());
+        }
         route.validate(
             is_ai(&p.prompt)
                 || plan
@@ -346,6 +385,10 @@ mod tests {
         db.jobs.push(Job {
             id: "plan".into(),
             project: "a".into(),
+            route: Route {
+                model: "gpt-test".into(),
+                ..Default::default()
+            },
             planner: true,
             plan: Some(Plan::default()),
             ..Default::default()
@@ -365,6 +408,60 @@ mod tests {
             },
             items,
         )
+    }
+    #[test]
+    fn deferred_updates_and_offline_checks_do_not_change_work() {
+        let (mut db, route, items) = fixture();
+        db.approve("plan", items, route).unwrap();
+        db.jobs[1].state = "Running".into();
+        db.jobs[3].state = "Held".into();
+        let jobs = serde_json::to_vec(&db.jobs).unwrap();
+        db.record_release(Release {
+            name: "codex".into(),
+            installed: "1.0.0".into(),
+            offered: "1.1.0".into(),
+            checked: 3,
+            ..Default::default()
+        });
+        db.later.insert("codex".into(), "1.1.0".into());
+        for status in ["Couldn’t check", "Not installed"] {
+            db.record_release(Release {
+                name: "codex".into(),
+                status: status.into(),
+                ..Default::default()
+            });
+            assert_eq!(db.releases[0].checked, 3);
+            assert!(db.releases[0].offered.is_empty());
+        }
+        for checked in [10, 5] {
+            db.record_release(Release {
+                name: "codex".into(),
+                checked,
+                offered: format!("1.2.{checked}"),
+                ..Default::default()
+            });
+        }
+        assert_eq!(db.releases.len(), 1);
+        assert_eq!(db.releases[0].offered, "1.2.10");
+        assert_ne!(db.later["codex"], db.releases[0].offered);
+        assert_eq!(jobs, serde_json::to_vec(&db.jobs).unwrap());
+    }
+    #[test]
+    fn missing_local_artifacts_and_incompatible_routes_fail_closed() {
+        let (mut db, r, items) = fixture();
+        let local = Route {
+            local: true,
+            model: "prism-gguf".into(),
+            ..Default::default()
+        };
+        assert!(db.approve("plan", items.clone(), local).is_err());
+        let changed = Route {
+            model: "gpt-other".into(),
+            ..r
+        };
+        assert!(db.approve("plan", items, changed).is_err());
+        assert_eq!(db.jobs.len(), 1);
+        assert!(!db.jobs[0].approved);
     }
     #[test]
     fn approve_once_and_wait_for_commit() {
@@ -420,7 +517,8 @@ mod tests {
         assert_eq!(db.next(), None);
         assert!(db.project("b").unwrap().notes.is_empty());
         assert_eq!(db.project("a").unwrap().notes, "private");
-        assert!(db.jobs.iter().skip(1).all(|j| j.state == "Interrupted"));
+        assert_eq!(db.jobs[1].state, "Interrupted");
+        assert!(db.jobs.iter().skip(2).all(|j| j.state == "Held"));
         assert!(dir.path().join("state.previous.json").exists());
     }
 }

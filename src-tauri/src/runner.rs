@@ -45,11 +45,13 @@ pub struct Pipes {
     input: mpsc::Receiver<Key>,
     credit: mpsc::Receiver<()>,
 }
+const OUTPUT_CREDITS: usize = 32;
+const FRAME_SIZE: usize = 8192;
 pub fn controls() -> (Control, Pipes) {
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, input) = mpsc::sync_channel(128);
-    let (ack, credit) = mpsc::sync_channel(32);
-    for _ in 0..32 {
+    let (ack, credit) = mpsc::sync_channel(OUTPUT_CREDITS);
+    for _ in 0..OUTPUT_CREDITS {
         ack.send(()).unwrap()
     }
     (
@@ -178,6 +180,15 @@ fn engine(job: &Job, cmd: &mut CommandBuilder, stop: &AtomicBool) -> Result<Mana
                 &port.to_string(),
                 "--alias",
                 &job.route.model,
+                "--offline",
+                "--no-webui",
+                "--cors-origins",
+                &format!("http://{addr}"),
+                "--jinja",
+                "--ctx-size",
+                "16384",
+                "--parallel",
+                "1",
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -232,6 +243,9 @@ fn size(cols: u16, rows: u16) -> PtySize {
 }
 pub fn worker(job: &Job, dir: &Path, pipes: Pipes, channel: Channel<Frame>) -> Result<()> {
     let mut cmd = CommandBuilder::new(git::binary("codex")?);
+    // The desktop can inherit TERM=dumb from its launcher. xterm.js implements VT.
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
     cmd.cwd(dir);
     let _engine = if job.route.local {
         Some(engine(job, &mut cmd, &pipes.stop)?)
@@ -276,7 +290,7 @@ fn run_pty(
     let finished = done.clone();
     let stop = pipes.stop.clone();
     let output = thread::spawn(move || {
-        let mut buf = [0u8; 8192];
+        let mut buf = [0u8; FRAME_SIZE];
         while let Ok(n) = reader.read(&mut buf) {
             if n == 0 {
                 break;
@@ -291,6 +305,10 @@ fn run_pty(
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) if !finished.load(Ordering::Relaxed) => {
                         continue
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        stop.store(true, Ordering::Relaxed);
+                        break;
                     }
                     _ => break,
                 }
@@ -340,6 +358,63 @@ fn run_pty(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Exercise the real Windows terminal using fixed offline I/O, independent of any account.
+    fn burst(cancel: bool) {
+        let mut cmd = CommandBuilder::new(git::binary("node").unwrap());
+        cmd.args(["-e", "let s='';for(let i=0;i<15000;i++)s+=i+' '+('test'.repeat(20))+'\\n';process.stdout.write(s+'END_OF_BURST\\n')"]);
+        let (c, p) = controls();
+        let (tx, rx) = mpsc::channel();
+        let run = thread::spawn(move || run_pty(cmd, p, move |b| tx.send(b).is_ok()));
+        let mut total = 0;
+        c.input
+            .send(Key::Input {
+                text: "\x1b[1;1R".into(),
+            })
+            .unwrap();
+        for _ in 0..OUTPUT_CREDITS {
+            let frame = rx
+                .recv_timeout(Duration::from_secs(20))
+                .expect("burst ended early");
+            assert!(frame.len() <= FRAME_SIZE);
+            total += frame.len();
+        }
+        assert!(total <= OUTPUT_CREDITS * FRAME_SIZE);
+        // An unresponsive renderer cannot grow the queue.
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        if cancel {
+            c.stop.store(true, Ordering::Relaxed);
+            assert_eq!(run.join().unwrap(), Err("Stopped.".into()));
+            return;
+        }
+        for _ in 0..OUTPUT_CREDITS {
+            c.ack.send(()).unwrap()
+        }
+        let mut tail = Vec::new();
+        while let Ok(frame) = rx.recv_timeout(Duration::from_secs(15)) {
+            total += frame.len();
+            tail.extend(frame);
+            let _ = c.ack.try_send(());
+        }
+        run.join().unwrap().unwrap();
+        assert!(total > 1_000_000);
+        assert!(String::from_utf8_lossy(&tail).contains("END_OF_BURST"));
+    }
+    #[test]
+    fn stalled_renderer_recovers_and_can_cancel() {
+        burst(false);
+        burst(true);
+    }
+    #[test]
+    fn failed_spawn_returns_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_c, p) = controls();
+        let result = run_pty(
+            CommandBuilder::new(tmp.path().join("missing.exe")),
+            p,
+            |_| true,
+        );
+        assert!(result.is_err())
+    }
     #[test]
     #[ignore = "opens the installed Codex terminal without a prompt"]
     fn interactive_codex() {

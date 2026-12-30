@@ -51,19 +51,25 @@ impl Core {
             .store(true, Ordering::Relaxed);
         Ok(())
     }
-    pub fn capacity(&self) -> Result<()> {
+    pub fn capacity(&self, model: Option<&str>) -> Result<()> {
         let _guard = self.checking.lock().map_err(err)?;
+        if model.is_some() {
+            let db = self.db.lock().map_err(err)?;
+            if let Some(c) = db
+                .capacity
+                .as_ref()
+                .filter(|c| (c.checked..=c.checked + 5).contains(&now()) && !c.models.is_empty())
+            {
+                return c.check(model);
+            }
+        }
         let info = checks::usage().map_err(|e| format!("Usage unknown. {e}"))?;
-        let ready = info.available();
+        let ready = info.check(model);
         self.change(|d| {
             d.capacity = Some(info);
             Ok(())
         })?;
-        if ready {
-            Ok(())
-        } else {
-            Err("No confirmed Codex capacity. Check /status before retrying.".into())
-        }
+        ready
     }
     pub fn pump(self: &Arc<Self>) -> Result<()> {
         let _guard = self.queue.lock().map_err(err)?;
@@ -149,7 +155,7 @@ impl Core {
             return Err("Install Codex outside the project.".into());
         }
         if !job.route.local {
-            self.capacity()?;
+            self.capacity(Some(&job.route.model))?;
         }
         if pipes.stop.load(Ordering::Relaxed) {
             return Err("Stopped before launch.".into());
@@ -228,29 +234,41 @@ impl Core {
                 .map_err(err)?
                 .clone()
                 .ok_or("Reconnect the terminal.")?;
-            runner::worker(&job, &wt, pipes, channel)?;
+            let outcome = runner::worker(&job, &wt, pipes, channel);
+            git::verify(&p.root, &wt, &job.branch())?;
             let changes = git::status(&wt, &job.base)?;
             self.change(|db| {
-                db.update(id, "Review", "Codex exited successfully. Verify changes.")?
-                    .changes = changes;
+                let j = if outcome.is_err() {
+                    db.jobs
+                        .iter_mut()
+                        .find(|j| j.id == *id)
+                        .ok_or("Missing worker.")?
+                } else if changes.is_empty() {
+                    db.update(
+                        id,
+                        "No changes",
+                        "Session exited. Git found no changes. Task completion is unverified.",
+                    )?
+                } else {
+                    db.update(
+                        id,
+                        "Review",
+                        "Session exited. Inspect the changes and verify the task before accepting.",
+                    )?
+                };
+                j.changes = changes;
                 Ok(())
-            })
+            })?;
+            outcome
         }
     }
     pub fn releases(self: &Arc<Self>) {
         for name in ["Prism", "codex", "claude", "agy"] {
             let core = self.clone();
             thread::spawn(move || {
-                let mut info = checks::check(name);
+                let info = checks::check(name);
                 let _ = core.change(|db| {
-                    if let Some(prev) = db.releases.iter_mut().find(|x| x.name == name) {
-                        if info.checked == 0 {
-                            info.checked = prev.checked
-                        }
-                        *prev = info;
-                    } else {
-                        db.releases.push(info)
-                    }
+                    db.record_release(info);
                     Ok(())
                 });
             });

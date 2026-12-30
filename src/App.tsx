@@ -1,4 +1,12 @@
-import { useEffect, useState, useRef, createContext, useContext } from "react";
+import {
+  useEffect,
+  useState,
+  useRef,
+  createContext,
+  useContext,
+  lazy,
+  Suspense,
+} from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowLeft,
@@ -39,8 +47,12 @@ import {
   type Project,
   type Snapshot,
 } from "./ipc";
-import { Console, write, prune } from "./Terminal";
 import "./styles.css";
+let terminals: Promise<typeof import("./Terminal")> | undefined;
+const loadTerminals = () => (terminals ??= import("./Terminal"));
+const Console = lazy(async () => ({
+  default: (await loadTerminals()).Console,
+}));
 type Panel = "Usage" | "Updates" | "Project settings" | "Local model";
 type Ctx = {
   db: DB;
@@ -92,12 +104,20 @@ function App() {
     }
   };
   useEffect(() => {
-    connect(refresh, write, fail).catch((e) => fail(String(e)));
+    connect(
+      refresh,
+      (frame) => {
+        void loadTerminals()
+          .then((t) => t.write(frame))
+          .catch((e) => fail(String(e)));
+      },
+      fail,
+    ).catch((e) => fail(String(e)));
   }, []);
   useEffect(() => {
     if (data) {
       document.documentElement.dataset.theme = data.db.theme;
-      prune(data.db.jobs);
+      void terminals?.then((t) => t.prune(data.db.jobs));
     }
   }, [data, target]);
   async function run(a: Action) {
@@ -510,12 +530,14 @@ function Workspace({
                   value={model}
                   onChange={(e) => setModel(e.target.value)}
                 >
-                  {[
-                    "gpt-6-sol",
-                    "gpt-6.3-astra",
-                    "gpt-5.4",
-                    "gpt-5.3-codex",
-                  ].map((m) => (
+                  {Array.from(
+                    new Set([
+                      model,
+                      ...(db.capacity?.models?.length
+                        ? db.capacity.models
+                        : ["gpt-6-sol", "gpt-6.3-astra"]),
+                    ]),
+                  ).map((m) => (
                     <option key={m}>{m}</option>
                   ))}
                 </select>
@@ -702,7 +724,9 @@ function Thread({ j, wt }: { j: Job; wt: string }) {
         </small>
       )}
       {!j.planner && j.state === "Running" ? (
-        <Console id={j.id} />
+        <Suspense fallback={<p className="quiet">Opening terminal…</p>}>
+          <Console id={j.id} />
+        </Suspense>
       ) : (
         <div className="threadBody">
           {j.plan && <p className="message">{j.plan.reply}</p>}

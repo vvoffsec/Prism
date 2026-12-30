@@ -63,6 +63,7 @@ fn parse_usage(result: &Value) -> Result<Capacity> {
     Ok(Capacity {
         windows,
         checked: now(),
+        models: Vec::new(),
     })
 }
 pub fn usage() -> Result<Capacity> {
@@ -78,7 +79,8 @@ pub fn usage() -> Result<Capacity> {
     bounded(child, 18, |mut input, out| {
         writeln!(input,"{}",json!({"method":"initialize","id":1,"params":{"clientInfo":{"name":"prism_usage_check","title":"Prism usage check","version":env!("CARGO_PKG_VERSION")}}})).map_err(err)?;
         let mut expected = 1;
-        for line in BufReader::new(out.take(1024 * 1024)).lines() {
+        let mut reading = None;
+        for line in BufReader::new(out.take(4 * 1024 * 1024)).lines() {
             let v: Value = serde_json::from_str(&line.map_err(err)?).map_err(err)?;
             if v["id"].as_u64() != Some(expected) {
                 continue;
@@ -86,8 +88,28 @@ pub fn usage() -> Result<Capacity> {
             if !v["error"].is_null() {
                 return Err("Check your sign-in with Codex /status.".into());
             }
+            if expected == 3 {
+                let mut cap: Capacity = reading.ok_or("Missing Codex usage response.")?;
+                cap.models = v["result"]["data"]
+                    .as_array()
+                    .ok_or("Codex did not list models.")?
+                    .iter()
+                    .filter_map(|entry| entry["model"].as_str())
+                    .filter(|name| name.starts_with("gpt-") && name.len() <= 80)
+                    .map(str::to_owned)
+                    .collect();
+                return Ok(cap);
+            }
             if expected == 2 {
-                return parse_usage(&v["result"]);
+                reading = Some(parse_usage(&v["result"])?);
+                expected = 3;
+                writeln!(
+                    input,
+                    "{}",
+                    json!({"method":"model/list","id":3,"params":{}})
+                )
+                .map_err(err)?;
+                continue;
             }
             expected = 2;
             writeln!(
@@ -189,6 +211,13 @@ pub fn check(name: &str) -> Release {
     else {
         return info;
     };
+    compare(info, &ver, &rel)
+}
+fn compare(mut info: Release, ver: &Version, rel: &Value) -> Release {
+    if rel["draft"] == true || rel["prerelease"] == true {
+        return info;
+    }
+    let name = info.name.as_str();
     let Some(tag) = rel[if name == "agy" { "version" } else { "tag_name" }].as_str() else {
         return info;
     };
@@ -198,7 +227,7 @@ pub fn check(name: &str) -> Release {
     if let Some(offered) = version(tag) {
         if offered.pre.is_empty() {
             info.checked = now();
-            info.status = if offered > ver {
+            info.status = if &offered > ver {
                 "New upstream release"
             } else {
                 "Current or newer"
@@ -244,6 +273,47 @@ mod tests {
         .available());
     }
     #[test]
+    fn route_requires_current_model_and_window() {
+        let mut cap = Capacity {
+            checked: now(),
+            windows: vec![(14, Some(300), None)],
+            models: vec!["gpt-test".into()],
+        };
+        assert!(cap.check(Some("gpt-unavailable")).is_err());
+        assert!(cap.check(Some("gpt-test")).is_ok());
+        cap.windows.push((0, None, Some(now() - 1)));
+        assert!(cap.check(None).is_err());
+        cap.windows.clear();
+        assert!(cap.check(None).is_err());
+    }
+    #[test]
+    fn updates_are_advisory_and_scoped_to_stable_tags() {
+        let ver = Version::parse("0.99.0").unwrap();
+        let release = |tag: &str| {
+            compare(
+                Release {
+                    name: "codex".into(),
+                    ..Default::default()
+                },
+                &ver,
+                &json!({"tag_name":tag}),
+            )
+        };
+        assert_eq!(release("rust-v0.100.0").offered, "0.100.0");
+        assert_eq!(release("rust-v0.99.0").status, "Current or newer");
+        assert!(release("rust-v0.100.0-alpha.1").offered.is_empty());
+        assert!(release("v1.0.0").offered.is_empty());
+        let info = compare(
+            Release {
+                name: "agy".into(),
+                ..Default::default()
+            },
+            &ver,
+            &json!({"version":"1.6.5"}),
+        );
+        assert_eq!(info.offered, "1.6.5");
+    }
+    #[test]
     fn tags() {
         assert!(version("rust-v0.102.2") > version("codex-cli 0.98.3"));
         assert!(version("other-component-1.0.1").is_none())
@@ -251,6 +321,8 @@ mod tests {
     #[test]
     #[ignore = "uses the installed CLI and its signed-in quota metadata"]
     fn real_usage() {
-        assert!(!usage().unwrap().windows.is_empty())
+        let cap = usage().unwrap();
+        assert!(!cap.windows.is_empty());
+        assert!(!cap.models.is_empty());
     }
 }
