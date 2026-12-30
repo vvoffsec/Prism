@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(dead_code, unused_imports)] // Only a subset of the desktop actions is exposed.
+mod artifacts;
 mod chat;
 mod checks;
 mod commands;

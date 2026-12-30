@@ -2,6 +2,19 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Phase 4A observation-only acceptance
+
+Four GPT-6 Luna workers at low reasoning effort ran concurrently in the native window. Two used independent branches and worktrees of a single Git repo with staged, unstaged and untracked changes. Two used different plain folders containing pre-existing files and build output. All wrote different values to the same relative filename. The test confirmed four session IDs, four separate scratch directories, four persisted observations with one addition each, unchanged protected files and working report controls. No provider was asked to delete anything.
+
+The first attempt was interrupted by an unexpected input event in the scripted window. The fixture now accepts only scripted actions. An offline run with four local check processes verified scratch writes, and the subsequent live run passed. The live agents edited the workspace only. The full live measurement used 10 samples with all four jobs running and 98 idle samples in the 60 seconds after a 15-second warm-up, without restarting Prism.
+
+| Private working set | Mean | Peak |
+|---|---:|---:|
+| Four workers including subprocesses | 492.2 MiB | 722.3 MiB |
+| Idle after exit | 64.7 MiB | 64.8 MiB |
+
+The 100 MiB idle mean and 200 MiB spike guards passed. Separate Rust tests cover concurrent groups of four Git worktrees and four ordinary folders, overlap scheduling, interrupted sessions, partial reports, redirected scratch roots and outstanding consumer holds. No destructive cleanup or disk reclamation is implemented or tested.
+
 ## Phase 3 live cross-vendor acceptance
 
 The native Blood fixture and release-optimized Rust host completed a seven-turn live run using Codex 0.180.0, Claude Code 2.1.358 and Antigravity 1.6.6. All tasks used disposable fruit data. The test supplied a prepared plan and checked allowances before approving the three workers. Three jobs overlapped in preflight, with up to two running workers observed at a time. Each author and reviewer used its own session, branch and checkout.

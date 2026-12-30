@@ -1,5 +1,18 @@
 # Opt-in desktop validation
 
+## Phase 4A cleanup preview
+
+Use PowerShell 7 from the repository root. The offline case runs four local check processes across two worktrees and two separate plain folders. It also tests the Blood report controls. The live case runs four short GPT-6 Luna assignments through the installed Codex CLI and enforces the post-load idle gate. It uses subscription allowance and requires explicit opt-in.
+
+```powershell
+./desktop/build.ps1 -Fixture -UIOnly
+./tests/live/acceptance.ps1 -Case artifact_ui
+# Optional live run
+./tests/live/acceptance.ps1 -Case observation -Live
+```
+
+The tests keep their dedicated QA profile, adjacent folder fixtures, screenshots and any load samples under `%LOCALAPPDATA%\PrismHybridQA`. They leave the normal profile alone.
+
 ## Blood and Rust desktop
 
 Run from the repository root in PowerShell 7 after installing the [desktop prerequisites](../../README.md#run-locally) and running `npm ci`. The fixture uses separate executable and data directories. It requires a fresh profile and disposable repositories. The automation code is compiled only into the fixture. The host never clicks through tool approval requests.

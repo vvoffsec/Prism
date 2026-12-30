@@ -174,6 +174,8 @@ impl Plan {
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Job {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observations: Vec<crate::artifacts::Report>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<crate::review::Comment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<crate::review::Record>,

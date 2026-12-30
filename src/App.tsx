@@ -756,7 +756,56 @@ function Thread({
             draft={draft}
             edit={edit}
           >
-            <Checkout j={j} wt={wt} />
+            <>
+              {j.observations?.length ? (
+                <details className="checkout">
+                  <summary>
+                    Cleanup preview · Observation only <ChevronRight />
+                  </summary>
+                  <p>
+                    Prism moves or deletes nothing. Other tools can also change
+                    workspace files.
+                  </p>
+                  {j.observations
+                    .slice()
+                    .reverse()
+                    .map((r) => (
+                      <div key={r.attempt}>
+                        <p>
+                          Turn {r.attempt.slice(0, 8)} ·{" "}
+                          {r.complete
+                            ? r.succeeded
+                              ? "Retained"
+                              : "Stopped or failed"
+                            : "Incomplete"}
+                        </p>
+                        {r.complete && (
+                          <>
+                            <p>
+                              {r.added} new · {r.changed} changed · {r.missing}{" "}
+                              missing · {r.output_hints} possible outputs
+                            </p>
+                            <p>
+                              Scratch · {r.scratch_files} files ·{" "}
+                              {r.scratch_bytes} bytes
+                            </p>
+                            {r.skipped > 0 && (
+                              <p>Partial inventory. Some paths were skipped.</p>
+                            )}
+                            {r.samples.length > 0 && (
+                              <pre>{r.samples.join("\n")}</pre>
+                            )}
+                          </>
+                        )}
+                        <div className="path">
+                          {r.scratch ?? "Private scratch unavailable"}
+                        </div>
+                      </div>
+                    ))}
+                </details>
+              ) : null}
+              <Checkout j={j} wt={wt} />
+            </>
           </WorkerChat>
         </Suspense>
       )}

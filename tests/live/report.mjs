@@ -63,6 +63,13 @@ if (uiOnly) {
 // Preflight can finish after a faster provider has already returned.
 // Check that all three jobs were in flight, and report only observed overlaps.
 const hosted = process.argv[3] === "--hosted";
+const observation = process.argv[3] === "--observation";
+if (observation) {
+  assert(
+    samples.some((x) => x.workers === 4 && x.cli > 0),
+    "Missing four concurrent workers and CLI activity",
+  );
+}
 if (hosted) {
   assert(
     samples.some((x) => x.running === 3),
@@ -75,8 +82,8 @@ if (hosted) {
 }
 const workloads = uiOnly
   ? []
-  : (hosted
-      ? [1, 2, 3].filter((n) => samples.some((x) => x.workers === n))
+  : (hosted || observation
+      ? [1, 2, 3, 4].filter((n) => samples.some((x) => x.workers === n))
       : process.argv[3] === "--local"
         ? [1]
         : [1, 2, 4]

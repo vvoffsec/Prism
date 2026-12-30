@@ -346,8 +346,20 @@ impl Core {
             let stop = pipes.stop.clone();
             // Only the in-flight copy includes memory. Keep routing inputs unchanged.
             job.include_memory();
+            let observation = crate::artifacts::Observation::start(&self.dir, &wt);
+            observation.report.record(&mut job);
             let id = &job.id;
+            self.change(|db| {
+                let j = db
+                    .jobs
+                    .iter_mut()
+                    .find(|j| j.id == *id)
+                    .ok_or("Missing worker.")?;
+                observation.report.record(j);
+                Ok(())
+            })?;
             let outcome = chat::worker(self, &job, &wt, pipes);
+            let report = observation.finish(outcome.is_ok());
             let changes = if p.direct {
                 p.verify_folder()?;
                 String::new()
@@ -373,6 +385,12 @@ impl Core {
                     db.update(id, "Review", "Review changes before accepting this work.")?
                 };
                 j.changes = changes;
+                let pending = j
+                    .observations
+                    .last_mut()
+                    .filter(|r| r.attempt == report.attempt)
+                    .ok_or("Observation changed during worker turn.")?;
+                *pending = report;
                 Ok(())
             })?;
             if outcome.as_ref().err().map(String::as_str) == Some(crate::quota::CAPPED)

@@ -69,6 +69,88 @@ fn lane_label(id: &str) -> &'static str {
         .map_or("Automatic", |l| l.label)
 }
 impl Frame {
+    fn observations(&mut self, j: &Job, db: &Db, open: bool) {
+        let Some(last) = j.observations.last() else {
+            return;
+        };
+        let summary = if !last.complete {
+            if j.live() {
+                "Observing this turn"
+            } else {
+                "Incomplete observation"
+            }
+            .to_string()
+        } else {
+            format!(
+                "{} new · {} changed · {} scratch",
+                last.added, last.changed, last.scratch_files
+            )
+        };
+        self.buttons.insert("expand:observations".into());
+        self.emit(
+            if open { "activity-open" } else { "activity" },
+            "expand:observations",
+            &format!("Cleanup preview\x1f{summary}"),
+        );
+        if !open {
+            return;
+        }
+        self.text("note","Observation only · Prism moves or deletes nothing. Workspace changes may come from other tools.");
+        for r in j.observations.iter().rev() {
+            self.text(
+                "label",
+                format!("{}   ·   {}", stamp(r.at), clip(&r.attempt, 8)),
+            );
+            self.text("note", r.retention(j, db));
+            if r.complete {
+                if r.output_hints > 0 {
+                    self.text(
+                        "note",
+                        format!(
+                            "Possible build or test output · {} · Ownership unknown",
+                            r.output_hints
+                        ),
+                    );
+                }
+                self.text(
+                    "note",
+                    format!(
+                        "Workspace · {} new, {} changed, {} missing",
+                        r.added, r.changed, r.missing
+                    ),
+                );
+                self.text(
+                    "note",
+                    format!(
+                        "Private scratch · {} {}, {} {} retained",
+                        r.scratch_files,
+                        if r.scratch_files == 1 {
+                            "file"
+                        } else {
+                            "files"
+                        },
+                        r.scratch_bytes,
+                        if r.scratch_bytes == 1 {
+                            "byte"
+                        } else {
+                            "bytes"
+                        }
+                    ),
+                );
+                if r.skipped != 0 {
+                    self.text("warn","Partial inventory · Some entries were skipped or the scan limit was reached.");
+                }
+                if !r.samples.is_empty() {
+                    self.text("mono", r.samples.join("\n"));
+                }
+            }
+            if let Some(path) = &r.scratch {
+                self.text("copy", path.to_string_lossy());
+            } else {
+                self.text("warn", "Private scratch unavailable. Workspace only.");
+            }
+        }
+    }
     pub(super) fn emit(&mut self, kind: &str, key: &str, text: &str) {
         for s in [self.zone, kind, key, text] {
             self.data.push_str(&s.replace('\0', "�"));
@@ -612,6 +694,7 @@ impl Desk {
             self.chat(f, j, core)?;
         }
         f.zone = "feed";
+        f.observations(j, db, self.expanded.contains("observations"));
         let project = db.project(&j.project)?;
         if project.direct {
             f.line();

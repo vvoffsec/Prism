@@ -51,6 +51,20 @@ export type Route = {
   weights?: string | null;
 };
 export type Job = {
+  observations?: {
+    attempt: string;
+    scratch: string | null;
+    complete: boolean;
+    succeeded: boolean;
+    added: number;
+    changed: number;
+    missing: number;
+    scratch_files: number;
+    scratch_bytes: number;
+    output_hints: number;
+    skipped: number;
+    samples: string[];
+  }[];
   reset?: number | null;
   id: string;
   project: string;

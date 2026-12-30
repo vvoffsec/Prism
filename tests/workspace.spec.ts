@@ -290,6 +290,22 @@ async function fixture(page: Page, empty = false) {
               db.jobs.push({
                 ...db.jobs[0],
                 id: "worker",
+                observations: [
+                  {
+                    attempt: "51f32caa",
+                    complete: true,
+                    succeeded: true,
+                    scratch: null,
+                    added: 1,
+                    changed: 0,
+                    missing: 0,
+                    scratch_bytes: 0,
+                    scratch_files: 0,
+                    output_hints: 1,
+                    skipped: 1,
+                    samples: ["Possible output · build/probe.tmp"],
+                  },
+                ],
                 session: "test-thread",
                 plan: null,
                 detail: "Working",
@@ -416,6 +432,13 @@ test("worker conversation, activity, permission and follow-up", async ({
   }
   await page.setViewportSize({ width: 1240, height: 780 });
   const input = page.getByLabel("Message worker");
+  const preview = page.getByText("Cleanup preview", { exact: false });
+  await preview.click();
+  await expect(
+    page.getByText("Possible output · build/probe.tmp"),
+  ).toBeVisible();
+  await expect(page.getByText(/Partial inventory/)).toBeVisible();
+  await preview.click();
   await input.fill("line\n".repeat(12));
   expect((await metrics()).composer).toBeGreaterThan(110);
   await input.clear();

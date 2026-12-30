@@ -175,6 +175,7 @@ impl Window {
             "update-now:codex:1.1.0" => "updates-queued",
             "later:codex" => "updates-defer",
             "enqueue:codex:1.1.0" => "updates-manual",
+            "expand:observations" if self.desk.expanded.contains("observations") => "observation",
             _ => "",
         };
         if !capture.is_empty() || action.starts_with('@') {
@@ -552,6 +553,178 @@ fn propose(w: &mut Window, items: Vec<Item>) {
         })
         .unwrap();
     w.click(&format!("thread:{key}"));
+}
+
+#[test]
+#[ignore = "Four GPT-6 Luna edits across two linked worktrees and two ordinary folders"]
+fn observation() {
+    run_observation(true);
+}
+
+#[test]
+#[ignore = "Parallel disposable check processes and the real Blood report, no provider calls"]
+fn artifact_ui() {
+    run_observation(false);
+}
+
+fn run_observation(live: bool) {
+    let mut w = Window::new();
+    let original = w.db().projects[0].clone();
+    let mut projects = vec![original.id.clone(), original.id.clone()];
+    for i in 0..2 {
+        let path = w
+            .core
+            .dir
+            .with_extension("folders")
+            .join(format!("Orchard {}", i + 1));
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("private.txt"), "original").unwrap();
+        fs::create_dir(path.join("target")).unwrap();
+        fs::write(path.join("target/existing.bin"), "protected").unwrap();
+        projects.push(commands::add_folder(&w.core, &path).unwrap());
+    }
+    let fruits = ["lime", "pear", "kiwi", "plum"];
+    w.core.change(|d| {
+        for (project, fruit) in projects.iter().zip(fruits) {
+            d.jobs.push(Job {
+                id: id(),
+                project: project.clone(),
+                base: d.project(project)?.head.clone(),
+                title: format!("Fruit {fruit}"),
+                state: "Queued".into(),
+                route: Route {model:"gpt-6-luna".into(),..Default::default()},
+                prompt:format!(
+                    "Use your file edit tool to create fruit.txt in the current directory \
+                     with only the word {fruit}. No commands, other files or delegation. Reply briefly."
+                ),
+                at:now(),
+                ..Default::default()
+            });
+        }
+        Ok(())
+    }).unwrap();
+    if live {
+        w.core.pump().unwrap();
+        w.finish();
+    } else {
+        use crate::artifacts::{self, Observation};
+        let mut workers = vec![];
+        for (i, mut j) in w.db().jobs.into_iter().enumerate() {
+            let p = w.db().project(&j.project).unwrap().clone();
+            let root = if p.direct {
+                p.root
+            } else {
+                let wt = w.core.wt(&j.id).unwrap();
+                git::add(&p.root, &wt, &j.branch(), &p.head).unwrap();
+                wt
+            };
+            let obs = Observation::start(&w.core.dir, &root);
+            obs.report.record(&mut j);
+            let mut cmd = git::hidden(
+                PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                    .join("System32/WindowsPowerShell/v1.0/powershell.exe"),
+            );
+            artifacts::environment(&mut cmd, &j);
+            let script = r#"
+                $ErrorActionPreference='Stop'
+                Set-Content -LiteralPath fruit.txt -Value $env:TEST_FRUIT -NoNewline
+                $probe = Join-Path $env:PRISM_SCRATCH probe.log
+                Set-Content -LiteralPath $probe -Value $env:TEST_FRUIT -NoNewline
+                Start-Sleep -Milliseconds 450
+            "#;
+            let child = cmd
+                .current_dir(root)
+                .env("TEST_FRUIT", fruits[i])
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .spawn()
+                .unwrap();
+            workers.push((child, obs));
+        }
+        for (i, (mut child, obs)) in workers.into_iter().enumerate() {
+            assert!(child.wait().unwrap().success());
+            let r = obs.finish(true);
+            assert_eq!(
+                fs::read_to_string(r.scratch.as_ref().unwrap().join("probe.log")).unwrap(),
+                fruits[i]
+            );
+            assert_eq!(r.scratch_files, 1);
+            w.core
+                .change(|db| {
+                    let j = &mut db.jobs[i];
+                    j.state = "Review".into();
+                    r.record(j);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        w.show();
+    }
+    let saved = Db::open(&w.core.dir).unwrap();
+    let mut sessions = HashSet::new();
+    let mut scratch = HashSet::new();
+    assert_eq!(saved.jobs.len(), 4);
+    for (index, j) in saved.jobs.iter().enumerate() {
+        assert_eq!(j.state, "Review", "{}", j.detail);
+        assert_eq!(j.route.model, "gpt-6-luna");
+        if live {
+            assert!(sessions.insert(j.session.clone().unwrap()));
+        }
+        assert_eq!(j.observations.len(), 1);
+        let report = &j.observations[0];
+        assert!(report.complete && report.succeeded);
+        assert_eq!(
+            (report.added, report.changed, report.missing, report.skipped),
+            (1, 0, 0, 0),
+            "{:?}",
+            report.samples
+        );
+        assert!(report.samples.iter().any(|s| s == "New · fruit.txt"));
+        let private = report.scratch.as_ref().unwrap();
+        assert!(private.is_dir() && scratch.insert(private));
+        let project = saved.project(&j.project).unwrap();
+        w.click(&format!("project:{}", project.id));
+        if index < 2 && live {
+            w.verify(j, fruits[index], 1);
+        } else if index < 2 {
+            let wt = w.core.wt(&j.id).unwrap();
+            git::verify(&w.source, &wt, &j.branch()).unwrap();
+            assert_eq!(
+                fs::read_to_string(wt.join("fruit.txt")).unwrap(),
+                fruits[index]
+            );
+            w.click(&format!("thread:{}", j.id));
+        } else {
+            assert!(project.direct && !project.root.join(".git").exists());
+            assert!(!w.core.wt(&j.id).unwrap().exists());
+            for (file, content) in [
+                ("fruit.txt", fruits[index]),
+                ("private.txt", "original"),
+                ("target/existing.bin", "protected"),
+            ] {
+                assert_eq!(
+                    fs::read_to_string(project.root.join(file)).unwrap().trim(),
+                    content
+                );
+            }
+            w.click(&format!("thread:{}", j.id));
+        }
+        w.click("expand:observations");
+        let frame = w.frame();
+        assert!(frame.data.contains("Observation only") && frame.data.contains("New · fruit.txt"));
+        w.click("expand:observations");
+        println!(
+            "Verified {} · {} retained",
+            if project.direct {
+                "ordinary folder"
+            } else {
+                "worktree"
+            },
+            fruits[index]
+        );
+    }
+    if live {
+        w.idle();
+    }
 }
 
 #[test]

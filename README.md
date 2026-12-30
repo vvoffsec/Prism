@@ -2,11 +2,20 @@
 
 A Windows desktop workspace for coordinating coding tasks in local folders or isolated Git worktrees. Blood renders the native Vellum interface in light or dark mode. Rust owns scheduling, Git, provider subprocesses and saved state. The two executables communicate through private standard I/O pipes.
 
-**Phase 3 · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
+**Phase 4A · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
 
 The [native desktop](desktop/) is the default. The [earlier prototype](experiments/blood-live/README.md) and the optional Tauri reference build remain available for comparisons.
 
 In a finished worker chat, expand a filename to preview its first change. **Review changes** opens the selected file in the full review. Expand **Worktree** for the full branch and checkout details. See the [Vellum chat design and research](CHAT-DESIGN.md).
+
+## Cleanup preview
+
+Expand **Cleanup preview** below a coding worker’s messages to see its recent turns. This is observation only. The observer never moves or deletes files, runs cleanup commands, or changes a worker’s permissions. The normal worker can still edit files as instructed.
+
+- Each coding turn, including a reply, gets a fresh scratch folder under `%LOCALAPPDATA%\dev.prism.workspace\scratch` when available. Prism passes its path as `PRISM_SCRATCH` to the CLI process. Tools must explicitly use it and their environment and sandbox may restrict access. Prism leaves existing build, cache and temp settings alone. Scratch files and empty directories remain after the turn.
+- At turn boundaries Prism compares file sizes and modification times in the assigned folder or checkout. It records counts and up to six sample paths per turn for the last five turns in the local profile. Ignored files can appear. Build and test directory names give hints only. A change might come from an external editor. Files created and removed between snapshots or edits preserving both size and timestamp can be missed.
+- There is no idle sweep. Each inventory has a budget of 4,096 entries, 12 levels and 350 ms between filesystem calls. Git metadata is excluded. Skipped dependency trees, reparse points, access errors and scan limits can produce partial reports. Incomplete observations never authorize cleanup. The native view explains retention for pending reviews, scheduled continuations and dependent tasks.
+- Overlapping ordinary folders run one Prism worker at a time. Separate folders and separate worktrees can run concurrently. Prism cannot certify that another process has released a file. A preview is neither ownership proof nor a complete audit.
 
 ## Updates
 

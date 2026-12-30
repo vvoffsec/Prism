@@ -1,3 +1,5 @@
+// Scripted QA windows must never dispatch stray desktop clicks to the host.
+if s.testing { s.action = "" }
 if count > 0 && s.testing {
     let i = 8u64
     let action = ""

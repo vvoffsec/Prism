@@ -369,6 +369,7 @@ fn validate(job: &Job, dir: &Path, response: &Value) -> Result<String> {
 }
 fn exchange(core: &Core, job: &Job, dir: &Path, pipes: &Pipes) -> Result<()> {
     let mut cmd = git::hidden(git::binary("codex")?);
+    crate::artifacts::environment(&mut cmd, job);
     cmd.args(["app-server", "--stdio", "-c", "thread_unload_delay_secs=0"])
         .current_dir(dir);
     if job.review.is_some() {

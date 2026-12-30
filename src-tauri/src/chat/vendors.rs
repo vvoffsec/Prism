@@ -155,6 +155,7 @@ pub(super) fn run(
 ) -> Result<(String, Option<String>)> {
     let cli = job.route.cli();
     let mut cmd = git::hidden(git::binary(cli)?);
+    crate::artifacts::environment(&mut cmd, job);
     let schema = include_str!("../plan.schema.json");
     let prompt=format!("Work only in the assigned folder. Do not delegate, use other models or start other agents.\n{text}");
     let input = match job.route.model.as_str() {
