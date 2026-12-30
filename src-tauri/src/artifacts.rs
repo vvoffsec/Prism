@@ -1,4 +1,4 @@
-//! Workspace observations stay read-only. Only sealed private scratch can move.
+//! Workspace observations stay read-only. Project moves need separate confirmation.
 //! A workspace delta is not proof of ownership, even in an isolated checkout.
 use crate::{
     err,
@@ -23,6 +23,8 @@ pub mod cleanup;
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Report {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<cleanup::project::Output>,
     #[serde(default)]
     pub cleanup: cleanup::Record,
     pub attempt: String,
@@ -134,6 +136,7 @@ fn allocate(profile: &Path, attempt: &str) -> Result<PathBuf> {
 }
 
 pub struct Observation {
+    workspace: Option<(u64, u64)>,
     identity: Option<(u64, u64)>,
     before: Inventory,
     root: PathBuf,
@@ -150,6 +153,7 @@ impl Observation {
             ..Report::default()
         };
         Self {
+            workspace: cleanup::identity(root).ok(),
             identity: report
                 .scratch
                 .as_deref()
@@ -182,6 +186,13 @@ impl Observation {
                 r.scratch_bytes = r.scratch_bytes.saturating_add(size);
                 r.sample("Scratch", &path);
             }
+        }
+        if succeeded
+            && r.skipped == 0
+            && self.workspace.is_some()
+            && self.workspace == cleanup::identity(&self.root).ok()
+        {
+            r.outputs = cleanup::project::observe(&self.root, &self.before, &after);
         }
         // Never infer additions or disappearances from a partial baseline.
         for (path, stamp) in &after.files {
@@ -268,6 +279,7 @@ impl Report {
         let mut older = job.observations.len().saturating_sub(MAX_REPORTS - 1);
         job.observations.retain(|r| {
             let keep = older == 0
+                || r.outputs.iter().any(|x| x.held())
                 || matches!(
                     r.cleanup.location,
                     Moving | Quarantined | Restoring | Reclaiming | Conflict

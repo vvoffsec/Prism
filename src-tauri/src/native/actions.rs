@@ -354,6 +354,24 @@ impl Desk {
             "ask-expiry" => {
                 self.confirm = format!("enroll:{pid}:{}", db.project(&pid)?.retention.days)
             }
+            "hold-file" | "hold-file-now" | "return-file" | "return-file-now" => {
+                let x = db
+                    .job(&id)?
+                    .observations
+                    .iter()
+                    .flat_map(|r| &r.outputs)
+                    .find(|x| x.token == arg)
+                    .ok_or("File selection expired.")?;
+                let restore = op.starts_with("return");
+                let choice = format!("file:{id}:{}:{restore}", x.token);
+                if !op.ends_with("-now") {
+                    self.confirm = choice;
+                } else if confirm == choice {
+                    crate::artifacts::cleanup::project::transfer_one(core, &id, arg, restore)?;
+                } else {
+                    return Err("Review this file again.".into());
+                }
+            }
             "reclaim" | "reclaim-now" => {
                 let r = db
                     .job(&id)?

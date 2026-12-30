@@ -1,0 +1,455 @@
+//! Explicit per-file recovery for new project outputs. A turn boundary is
+//! evidence of timing, never authorship. No automatic move or expiry.
+use super::*;
+use crate::{artifacts::Inventory, git, state::id};
+use std::path::Component;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub struct Output {
+    pub token: String,
+    pub relative: PathBuf,
+    pub bytes: u64,
+    pub location: Location,
+    parents: Vec<(u64, u64)>,
+    seal: String,
+    #[serde(default)]
+    approved: Option<String>,
+    before: Option<String>,
+    after: Option<String>,
+}
+impl Output {
+    pub fn held(&self) -> bool {
+        matches!(
+            self.location,
+            Location::Quarantined | Location::Moving | Location::Restoring | Location::Conflict
+        )
+    }
+    pub fn kind(&self) -> &'static str {
+        classify(&self.relative).unwrap_or("Protected file")
+    }
+}
+
+// A deliberately small suggestion list. Never offer ordinary tests, dotfiles,
+// dependency trees, deliverable executables or entire output directories.
+fn classify(path: &Path) -> Option<&'static str> {
+    let raw = path.to_str()?;
+    if raw.len() > 200
+        || path.components().any(|c| {
+            let Component::Normal(segment) = c else {
+                return true;
+            };
+            let s = segment.to_string_lossy();
+            s.starts_with('.')
+                || s.ends_with([' ', '.'])
+                || s.eq_ignore_ascii_case("node_modules")
+                || s.contains([':', '*', '?'])
+                || s.chars().any(|c| {
+                    c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                })
+        })
+    {
+        return None;
+    }
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if matches!(
+        ext.as_str(),
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "rs" | "go"
+    ) && ([
+        ".tmp.test.",
+        ".tmp.spec.",
+        ".test.tmp.",
+        ".spec.tmp.",
+        "_tmp_test.",
+    ]
+    .iter()
+    .any(|s| {
+        name.strip_suffix(&ext)
+            .is_some_and(|stem| stem.ends_with(s))
+    }) || name.starts_with("test_tmp_") && ext == "py")
+    {
+        return Some("Temporary test");
+    }
+    if crate::artifacts::output_path(path)
+        && matches!(
+            ext.as_str(),
+            "o" | "obj"
+                | "pdb"
+                | "pyc"
+                | "class"
+                | "tsbuildinfo"
+                | "tmp"
+                | "d"
+                | "map"
+                | "log"
+                | "bin"
+                | "gcda"
+                | "gcno"
+        )
+    {
+        return Some("Build output");
+    }
+    None
+}
+
+fn parents(root: &Path, relative: &Path, git_root: bool) -> Result<Vec<File>> {
+    if classify(relative).is_none() {
+        return Err("Unsupported output path.".into());
+    }
+    let mut dir = root.to_owned();
+    let mut held = vec![pin(&dir)?];
+    if !git_root && root.ancestors().any(|p| !absent(&p.join(".git"))) {
+        return Err("Use an isolated worktree for files inside Git repositories.".into());
+    }
+    for component in relative.parent().ok_or("Missing parent")?.components() {
+        dir.push(component);
+        held.push(pin(&dir)?);
+        if !absent(&dir.join(".git")) {
+            return Err("Nested repository. Keep this file.".into());
+        }
+    }
+    Ok(held)
+}
+fn identities(dirs: &[File]) -> Result<Vec<(u64, u64)>> {
+    dirs.iter().map(key).collect()
+}
+
+fn open_sealed(path: &Path, size: u64, for_move: bool, until: Instant) -> Result<(File, String)> {
+    let mut options = File::options();
+    options.read(true).share_mode(0).custom_flags(0x00200000);
+    if for_move {
+        options.access_mode(0x80000000 | 0x10000);
+    }
+    let mut file = options.open(path).map_err(err)?;
+    let m = file.metadata().map_err(err)?;
+    if !m.is_file()
+        || m.file_attributes() & (REPARSE_POINT | 0x1 | 0x2 | 0x4 | 0x1000) != 0
+        || m.len() != size
+        || size > 16 * 1024 * 1024
+        || information(&file).map_err(err)?.number_of_links() != 1
+        || !prism_disposition::single_stream(&file).map_err(err)?
+    {
+        return Err("File is protected, changed, linked or in use.".into());
+    }
+    let (volume, index) = key(&file)?;
+    let mut hash = Sha256::new();
+    for part in [volume, index, size, m.creation_time(), m.last_write_time()] {
+        hash.update(part.to_le_bytes())
+    }
+    let mut buf = [0; 16384];
+    let mut read = 0;
+    loop {
+        if Instant::now() > until {
+            return Err("Output verification timed out.".into());
+        }
+        let n = file.read(&mut buf).map_err(err)?;
+        if n == 0 {
+            break;
+        }
+        read += n as u64;
+        if read > size {
+            return Err("File grew during verification.".into());
+        }
+        hash.update(&buf[..n]);
+    }
+    if read != size {
+        return Err("File changed during verification.".into());
+    }
+    Ok((file, format!("{:x}", hash.finalize())))
+}
+
+pub(in crate::artifacts) fn observe(
+    root: &Path,
+    before: &Inventory,
+    after: &Inventory,
+) -> Vec<Output> {
+    let mut items = Vec::new();
+    // A rename can look like a new output. If an old path vanished we
+    // cannot tell those events apart using the bounded inventory.
+    if before.files.keys().any(|p| !after.files.contains_key(p)) {
+        return items;
+    }
+    let until = Instant::now() + Duration::from_millis(350);
+    let mut budget = 32 * 1024 * 1024u64;
+    let git_root = !absent(&root.join(".git"));
+    for (rel, &(size, _)) in &after.files {
+        if items.len() >= 12 || Instant::now() > until {
+            break;
+        }
+        if size > budget
+            || size > 16 * 1024 * 1024
+            || classify(rel).is_none()
+            || before.files.contains_key(rel)
+            || before
+                .files
+                .keys()
+                .any(|p| p.as_os_str().eq_ignore_ascii_case(rel.as_os_str()))
+        {
+            continue;
+        }
+        let Ok(held) = parents(root, rel, git_root) else {
+            continue;
+        };
+        let Ok(parents) = identities(&held) else {
+            continue;
+        };
+        budget -= size;
+        let Ok((_, seal)) = open_sealed(&root.join(rel), size, false, until) else {
+            continue;
+        };
+        items.push(Output {
+            token: id(),
+            relative: rel.clone(),
+            bytes: size,
+            location: Location::Original,
+            parents,
+            seal,
+            approved: None,
+            before: None,
+            after: None,
+        });
+    }
+    items
+}
+
+fn ready(db: &Db, j: &Job, r: &Report, root: &Path, restore: bool) -> Result<()> {
+    if j.removed
+        || j.live()
+        || matches!(j.state.as_str(), "Queued" | "Held" | "Waiting")
+        || !unique(db, &r.attempt)
+    {
+        return Err("Wait for this task or check its ownership.".into());
+    }
+    if !restore {
+        verified(db, j, r)?;
+    }
+    for other in db.jobs.iter().filter(|o| {
+        o.id != j.id && (o.live() || matches!(o.state.as_str(), "Queued" | "Held" | "Waiting"))
+    }) {
+        let p = db.project(&other.project)?;
+        if p.direct && (p.root.starts_with(root) || root.starts_with(&p.root)) {
+            return Err("Another task needs this folder.".into());
+        }
+    }
+    Ok(())
+}
+
+fn check_git(p: &Project, j: &Job, root: &Path, relative: &Path, restore: bool) -> Result<()> {
+    if git::identity(&p.root)?.1 != p.common {
+        return Err("Repository changed.".into());
+    }
+    git::verify(&p.root, root, &j.branch())?;
+    let name = git::path(relative)?.replace('\\', "/");
+    if !git::run(
+        root,
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "--cached",
+            "-z",
+            "--",
+            &name,
+        ],
+    )?
+    .is_empty()
+        || !git::run(
+            root,
+            &["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", &name],
+        )?
+        .is_empty()
+    {
+        return Err("Tracked files stay in place.".into());
+    }
+    if !restore {
+        let listed = git::run(
+            root,
+            &[
+                "--literal-pathspecs",
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "-z",
+                "--",
+                &name,
+            ],
+        )?;
+        if listed != format!("{name}\0") {
+            return Err("Only ignored, untracked outputs may move.".into());
+        }
+        let current = crate::completion::inspect(p, j, root)?;
+        if !j.evidence.as_ref().is_some_and(|e| e.same(&current)) {
+            return Err("The approved revision changed.".into());
+        }
+    }
+    Ok(())
+}
+
+fn item_mut<'a>(d: &'a mut Db, job: &str, attempt: &str, token: &str) -> Result<&'a mut Output> {
+    report_mut(d, job, attempt)?
+        .outputs
+        .iter_mut()
+        .find(|x| x.token == token)
+        .ok_or("Missing file record.".into())
+}
+
+// Only opaque IDs cross the UI boundary. Recovery is outside the scratch
+// expiry namespace. Every move is journaled before the Windows rename.
+pub fn transfer_one(core: &Host, job: &str, token: &str, restore: bool) -> Result<()> {
+    let _queue = core.queue.lock().map_err(err)?;
+    let _git = core.git.lock().map_err(err)?;
+    if token.len() != 32
+        || !token.bytes().all(|b| b.is_ascii_hexdigit())
+        || core.active.lock().map_err(err)?.contains_key(job)
+    {
+        return Err("Invalid file selection or active task.".into());
+    }
+    let (p, j, attempt, item, root) = {
+        let db = core.db.lock().map_err(err)?;
+        let j = db.job(job)?;
+        let p = db.project(&j.project)?;
+        let root = if p.direct {
+            p.verify_folder()?;
+            p.root.clone()
+        } else {
+            core.wt(job)?
+        };
+        if db
+            .jobs
+            .iter()
+            .flat_map(|j| &j.observations)
+            .flat_map(|r| &r.outputs)
+            .filter(|x| x.token == token)
+            .count()
+            != 1
+        {
+            return Err("Ambiguous file owner.".into());
+        }
+        let (r, x) = j
+            .observations
+            .iter()
+            .find_map(|r| r.outputs.iter().find(|x| x.token == token).map(|x| (r, x)))
+            .ok_or("File belongs to another task.")?;
+        ready(&db, j, r, &root, restore)?;
+        if !(restore && x.location == Location::Quarantined
+            || !restore && matches!(x.location, Location::Original | Location::Restored))
+        {
+            return Err("File already moved or awaiting inspection.".into());
+        }
+        (p.clone(), j.clone(), r.attempt.clone(), x.clone(), root)
+    };
+    if p.direct && (root.starts_with(&core.dir) || core.dir.starts_with(&root)) {
+        return Err("Project overlaps the Prism profile.".into());
+    }
+    let _home = pin(&core.dir)?;
+    let dirs = parents(&root, &item.relative, !p.direct)?;
+    if identities(&dirs)? != item.parents {
+        return Err("Project or output folder was replaced.".into());
+    }
+    let path = root.join(&item.relative);
+    let bin = core.dir.join("project-recovery");
+    if !restore && absent(&bin) {
+        fs::create_dir(&bin).map_err(err)?;
+    }
+    let _bin = pin(&bin)?;
+    let saved = bin.join(token);
+    let (src, dst) = if restore {
+        (&saved, &path)
+    } else {
+        (&path, &saved)
+    };
+    if !absent(dst) {
+        return Err("Destination occupied. Both files kept.".into());
+    }
+    let mut next = j.folder_check.clone();
+    let other_held = j
+        .observations
+        .iter()
+        .flat_map(|r| &r.outputs)
+        .find(|x| x.token != token && x.held());
+    if !p.direct {
+        check_git(&p, &j, &root, &item.relative, restore)?;
+    } else if restore {
+        // Out-of-order returns may not have an intermediate fingerprint.
+        // Hold further cleanup until the original set has been restored.
+        // Never bless a fresh scan as a substitute for the user's approval.
+        next = if other_held.is_none() {
+            item.approved.clone()
+        } else if j.folder_check == item.after {
+            item.before.clone()
+        } else {
+            None
+        };
+    } else {
+        let (stamp, _, expected) = scan(&root, None, false, Some(path.clone()))?;
+        if Some(stamp) != j.folder_check || expected.is_none() {
+            return Err("Folder changed after approval.".into());
+        }
+        next = expected;
+    }
+    let (file, stamp) = open_sealed(
+        src,
+        item.bytes,
+        true,
+        Instant::now() + Duration::from_secs(3),
+    )?;
+    if stamp != item.seal {
+        return Err("File changed since this task. Both locations left intact.".into());
+    }
+    core.change(|d| {
+        let current = d.job(job)?;
+        let r = current
+            .observations
+            .iter()
+            .find(|r| r.attempt == attempt)
+            .ok_or("Missing turn.")?;
+        if current.event != j.event || current.folder_check != j.folder_check || !absent(dst) {
+            return Err("Task or destination changed.".into());
+        }
+        ready(d, current, r, &root, restore)?;
+        let x = item_mut(d, job, &attempt, token)?;
+        if *x != item {
+            return Err("Selection changed.".into());
+        }
+        x.location = if restore {
+            Location::Restoring
+        } else {
+            Location::Moving
+        };
+        Ok(())
+    })?;
+    let result = prism_disposition::rename_new(&file, dst)
+        .map_err(|e| format!("Move refused. Keep both locations on one volume. {e}"));
+    core.change(|d| {
+        let x = item_mut(d, job, &attempt, token)?;
+        if result.is_err() {
+            x.location = item.location;
+            return Ok(());
+        }
+        x.location = if restore {
+            Location::Restored
+        } else {
+            Location::Quarantined
+        };
+        if p.direct {
+            if !restore {
+                x.approved = match other_held {
+                    Some(previous) => previous.approved.clone(),
+                    None => j.folder_check.clone(),
+                };
+                x.before = j.folder_check.clone();
+                x.after = next.clone();
+            }
+            let task = d
+                .jobs
+                .iter_mut()
+                .find(|a| a.id == job)
+                .ok_or("Missing task.")?;
+            if task.folder_check == j.folder_check {
+                task.folder_check = next
+            }
+        }
+        Ok(())
+    })?;
+    result
+}

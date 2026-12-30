@@ -2,7 +2,7 @@
 
 A Windows desktop workspace for coordinating coding tasks in local folders or isolated Git worktrees. Blood renders the native Vellum interface in light or dark mode. Rust owns scheduling, Git, provider subprocesses and saved state. The two executables communicate through private standard I/O pipes.
 
-**Phase 4D preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
+**Phase 4E preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
 
 The [native desktop](desktop/) is the default. The [earlier prototype](experiments/blood-live/README.md) and the optional Tauri reference build remain available for comparisons.
 
@@ -18,9 +18,19 @@ Open **Project settings → Completion requirements** in the native desktop. The
 4. Use **Open changes → New review** to preview selected changes and start a separate reviewer. Prism never sends a review automatically. Read the response and record your decision. High-risk or audit-flagged work, projects requiring approval and outstanding review requests require independent approval across all files. Multiple packets can cover the same patch. Pending reviews and requests for changes block acceptance. A failed review can be retried. Dismissing a review never counts as approval.
 5. **Accept revision** checks the checkout again. Test results are bound to the commit and patch. Reviews are bound to the task base and patch contents. Only acceptance releases dependents. **Verified** means checks passed and an independent review covered every file. **Accepted** alone indicates manual acceptance or checks without independent approval. Neither merges the branch or deletes artifacts.
 
-## Reversible cleanup
+## Project file recovery
 
-Expand **Cleanup preview** in a native worker chat. Prism can move one verified private scratch folder into quarantine and return it to the original path. **Project files stay in place**, including ignored files, new tests, build outputs and untracked edits. File names and Git status cannot prove ownership.
+In the native desktop, expand **Cleanup preview** after accepting a verified task. A file appearing during a turn does not identify its author. Inspect each path in your editor. For files you know are disposable, choose **Review move… → Move to recovery**. Every file needs separate confirmation. **Project settings → Quarantine and storage → Inspect** returns to the task. Choose **Restore file… → Return file** to undo a move.
+
+- **Git** requires an unchanged, clean revision with independent review. The selected file must be ignored, untracked and absent from the index and HEAD. Prism checks the exact path using [git ls-files](https://git-scm.com/docs/git-ls-files) and the committed tree. It never edits ignore rules to make files eligible.
+- **Ordinary folders** require **Check folder → Approve checked folder**. A folder within a Git repository needs a registered worktree instead. Prism compares the approved fingerprint and computes the expected contents without the selected file in one pass. After out-of-order restores, additional moves may wait until all files are back. Later edits do not inherit approval.
+- **Limits** include up to 12 suggestions per successful, fully observed turn, 16 MiB per file, 32 MiB of reads and a 350 ms observation budget between reads. The preview considers new build outputs such as `build/result.obj` and deliberately temporary test names such as `probe.tmp.test.js`. Existing files, ordinary tests, whole directories, links and incomplete inventories are excluded. If an old path vanished, a rename might look new, so the turn has no suggestions.
+- Each move uses a [Windows rename by handle](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info) to a unique file under `%LOCALAPPDATA%\dev.prism.workspace\project-recovery`. The profile and project must share a volume. The file identity, parent folders, contents and destination are checked again. Occupied paths block replacement. Interrupted moves require inspection of both locations. Restore held files before removing a checkout.
+- **Project recovery has no expiry or automatic cleanup.** A move tidies a workspace without freeing disk space. Keep backups and stop external tools that may need an output. Prism coordinates the jobs it knows about.
+
+## Reversible scratch cleanup
+
+Expand **Cleanup preview** in a native worker chat. Prism can move one verified private scratch folder into quarantine and return it to the original path. Scratch controls never move project files. Project recovery has separate controls and does not participate in scratch expiry.
 
 - Choose **Quarantine scratch** and confirm the move, or turn on **Project settings → Quarantine verified scratch** for future acceptances. The setting is per project and off by default. Prism checks once at acceptance. If another task still needs the output, inspect the preview again after it finishes. There is no background sweep.
 - **Git worktrees** require an accepted, clean, unchanged commit with independent approval of all changed files and passing required checks. Acceptance without independent review leaves scratch in place.

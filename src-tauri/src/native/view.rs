@@ -204,7 +204,15 @@ impl Frame {
             .iter()
             .filter(|r| r.cleanup.location == Location::Reclaimed)
             .count();
-        let summary = if held > 0 {
+        let files = j
+            .observations
+            .iter()
+            .flat_map(|r| &r.outputs)
+            .filter(|x| x.held())
+            .count();
+        let summary = if files > 0 {
+            format!("Project files in recovery · {files}")
+        } else if held > 0 {
             format!("{held} in quarantine · Restore available")
         } else if reclaimed > 0 {
             format!("{reclaimed} permanently deleted")
@@ -230,10 +238,12 @@ impl Frame {
         if !open {
             return;
         }
-        self.text(
-            "note",
-            "Observation only for project files. Only private scratch can enter quarantine.",
-        );
+        if j.observations.iter().all(|r| r.outputs.is_empty()) {
+            self.text(
+                "note",
+                "Observation only · No project files available to move.",
+            );
+        }
         for r in j.observations.iter().rev() {
             self.text(
                 "label",
@@ -244,6 +254,75 @@ impl Frame {
                     clip(&r.attempt, 8)
                 ),
             );
+            if !r.outputs.is_empty() {
+                self.text("note","New during this turn · Prism cannot tell who created these files. Only move files you know are temporary.");
+                let gate = crate::artifacts::cleanup::verified(db, j, r);
+                if let Err(reason) = &gate {
+                    self.text("note", reason);
+                } else if db.project(&j.project).is_ok_and(|p| !p.direct) {
+                    self.text("note", "Only ignored, untracked files can move.");
+                }
+                for x in &r.outputs {
+                    self.text("mono", x.relative.to_string_lossy());
+                    let tracked = j.evidence.as_ref().is_some_and(|e| {
+                        e.files
+                            .iter()
+                            .any(|name| std::path::Path::new(name) == x.relative)
+                    });
+                    let restore = x.location == Location::Quarantined;
+                    let status = match x.location {
+                        Location::Quarantined => "In recovery · No expiry",
+                        Location::Restored => "Restored",
+                        Location::Original if tracked => "Part of the approved patch · Keep",
+                        Location::Original => "In project at last check",
+                        _ => "Interrupted · Check both locations",
+                    };
+                    self.text(
+                        "note",
+                        format!("{} · {} bytes · {status}", x.kind(), x.bytes),
+                    );
+                    if x.held() {
+                        self.text(
+                            "copy",
+                            core.dir
+                                .join("project-recovery")
+                                .join(&x.token)
+                                .to_string_lossy(),
+                        );
+                    }
+                    if restore
+                        || (gate.is_ok()
+                            && !tracked
+                            && matches!(x.location, Location::Original | Location::Restored))
+                    {
+                        let op = if restore { "return-file" } else { "hold-file" };
+                        if desk.confirm == format!("file:{}:{}:{restore}", j.id, x.token) {
+                            self.text("warn",if restore {"Return this file to its original path? Existing files stay in place."}else{"Move this file out of the project? Prism keeps a recoverable copy indefinitely. Check that no other tool needs it."});
+                            self.row(&[
+                                (
+                                    &format!("{op}-now:{}", x.token),
+                                    if restore {
+                                        "Return file"
+                                    } else {
+                                        "Move to recovery"
+                                    },
+                                ),
+                                ("dismiss", "Cancel"),
+                            ]);
+                        } else {
+                            self.button(
+                                &format!("{op}:{}", x.token),
+                                if restore {
+                                    "Restore file…"
+                                } else {
+                                    "Review move…"
+                                },
+                            );
+                        }
+                    }
+                }
+                self.line();
+            }
             let policy = eligible(db, j, r);
             let archived = r.cleanup.location == Location::Quarantined;
             if r.cleanup.location == Location::Reclaimed {
@@ -1379,8 +1458,10 @@ impl Desk {
                 }
                 let mut held = 0;
                 let mut bytes = 0u64;
+                let mut recovery = 0;
                 for job in db.jobs.iter().filter(|j| j.project == p.id) {
                     for r in &job.observations {
+                        recovery += r.outputs.iter().filter(|x| x.held()).count();
                         if r.cleanup.location == crate::artifacts::cleanup::Location::Quarantined {
                             held += 1;
                             bytes = bytes.saturating_add(r.scratch_bytes);
@@ -1389,12 +1470,19 @@ impl Desk {
                 }
                 f.text(
                     "note",
-                    format!("In quarantine · {held} entries · {bytes} bytes"),
+                    format!("Scratch in quarantine · {held} entries · {bytes} bytes"),
                 );
+                if recovery > 0 {
+                    f.text(
+                        "note",
+                        format!("Project files in recovery · {recovery} · No expiry"),
+                    );
+                }
                 for j in db.jobs.iter().filter(|j| {
                     j.project == p.id
                         && j.observations.iter().any(|r| {
                             r.cleanup.location == crate::artifacts::cleanup::Location::Quarantined
+                                || r.outputs.iter().any(|x| x.held())
                         })
                 }) {
                     f.button(

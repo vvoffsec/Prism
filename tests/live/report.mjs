@@ -63,7 +63,7 @@ if (uiOnly) {
 // Preflight can finish after a faster provider has already returned.
 // Check that all three jobs were in flight, and report only observed overlaps.
 const hosted = process.argv[3] === "--hosted";
-const observation = ["--observation", "--cleanup", "--retention"].includes(process.argv[3]);
+const observation = ["--observation", "--cleanup", "--retention", "--project_files"].includes(process.argv[3]);
 const verification = process.argv[3] === "--verification";
 if (verification) {
   assert(

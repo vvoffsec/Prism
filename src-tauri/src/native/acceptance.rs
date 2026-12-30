@@ -176,6 +176,8 @@ impl Window {
             "accept" => "verified",
             op if op.starts_with("restore-scratch:") => "quarantine",
             "enable-expiry" => "retention",
+            op if op.starts_with("hold-file-now:") => "project-move",
+            op if op.starts_with("return-file:") => "project-recovery",
             op if op.starts_with("reclaim-now:") => "reclaim",
             "later:codex" => "updates-defer",
             "enqueue:codex:1.1.0" => "updates-manual",
@@ -777,39 +779,56 @@ fn verify_task(live: bool) {
 #[test]
 #[ignore = "Four GPT-6 Luna edits across two linked worktrees and two ordinary folders"]
 fn observation() {
-    run_observation(true, false, false);
+    run_observation(true, false, false, false);
 }
 
 #[test]
 #[ignore = "Parallel disposable check processes and the real Blood report, no provider calls"]
 fn artifact_ui() {
-    run_observation(false, false, false);
+    run_observation(false, false, false, false);
 }
 
 #[test]
 #[ignore = "Offline reversible cleanup across four disposable workers"]
 fn cleanup_ui() {
-    run_observation(false, true, false)
+    run_observation(false, true, false, false)
 }
 
 #[test]
 #[ignore = "Four live GPT-6 Luna workers with fixture scratch and simulated review decisions"]
 fn cleanup() {
-    run_observation(true, true, false)
+    run_observation(true, true, false, false)
 }
 
 #[test]
 #[ignore = "Four offline workers and simulated quarantine expiry"]
 fn retention_ui() {
-    run_observation(false, true, true)
+    run_observation(false, true, true, false)
 }
 #[test]
 #[ignore = "Four live GPT-6 Luna edits, test scratch and simulated expiry"]
 fn retention() {
-    run_observation(true, true, true)
+    run_observation(true, true, true, false)
 }
-fn run_observation(live: bool, cleanup: bool, expire: bool) {
+#[test]
+#[ignore = "Offline workers and confirmed project file recovery"]
+fn project_files_ui() {
+    run_observation(false, true, false, true)
+}
+#[test]
+#[ignore = "Four live GPT-6 Luna workers creating project outputs"]
+fn project_files() {
+    run_observation(true, true, false, true)
+}
+fn run_observation(live: bool, cleanup: bool, expire: bool, files: bool) {
     let mut w = Window::new();
+    if files {
+        fs::write(
+            w.source.join(".git/info/exclude"),
+            "build/\n*.tmp.test.js\n",
+        )
+        .unwrap();
+    }
     let original = w.db().projects[0].clone();
     let mut projects = vec![original.id.clone(), original.id.clone()];
     for i in 0..2 {
@@ -834,10 +853,10 @@ fn run_observation(live: bool, cleanup: bool, expire: bool) {
                 title: format!("Fruit {fruit}"),
                 state: "Queued".into(),
                 route: Route {model:"gpt-6-luna".into(),..Default::default()},
-                prompt:format!(
+                prompt:if files {format!("Use the file edit tool to add exactly three files in this disposable fixture. fruit.txt contains only {fruit}. build/result.obj is a text build probe containing only {fruit}. probe.tmp.test.js contains only the line // {fruit}. The last two paths are intentionally ignored. No commands, other changes, commits or delegation. Reply briefly.")}else{format!(
                     "Use your file edit tool to create fruit.txt in the current directory \
                      with only the word {fruit}. No commands, other files or delegation. Reply briefly."
-                ),
+                )},
                 at:now(),
                 ..Default::default()
             });
@@ -892,6 +911,11 @@ fn run_observation(live: bool, cleanup: bool, expire: bool) {
             let script = r#"
                 $ErrorActionPreference='Stop'
                 Set-Content -LiteralPath fruit.txt -Value $env:TEST_FRUIT -NoNewline
+                if ($env:QA_OUTPUTS -eq "yes") {
+                    New-Item -ItemType Directory -Path build | Out-Null
+                    Set-Content -LiteralPath build/result.obj -Value $env:TEST_FRUIT -NoNewline
+                    Set-Content -LiteralPath probe.tmp.test.js -Value "// $env:TEST_FRUIT" -NoNewline
+                }
                 $probe = Join-Path $env:PRISM_SCRATCH probe.log
                 Set-Content -LiteralPath $probe -Value $env:TEST_FRUIT -NoNewline
                 Start-Sleep -Milliseconds 450
@@ -899,6 +923,7 @@ fn run_observation(live: bool, cleanup: bool, expire: bool) {
             let child = cmd
                 .current_dir(root)
                 .env("TEST_FRUIT", fruits[i])
+                .env("QA_OUTPUTS", if files { "yes" } else { "no" })
                 .args(["-NoProfile", "-NonInteractive", "-Command", script])
                 .spawn()
                 .unwrap();
@@ -938,7 +963,7 @@ fn run_observation(live: bool, cleanup: bool, expire: bool) {
         assert!(report.complete && report.succeeded);
         assert_eq!(
             (report.added, report.changed, report.missing, report.skipped),
-            (1, 0, 0, 0),
+            (if files { 3 } else { 1 }, 0, 0, 0),
             "{:?}",
             report.samples
         );
@@ -974,10 +999,47 @@ fn run_observation(live: bool, cleanup: bool, expire: bool) {
         }
         w.click("expand:observations");
         let frame = w.frame();
-        assert!(frame.data.contains("Observation only") && frame.data.contains("New · fruit.txt"));
+        assert!(
+            frame.data.contains(if files {
+                "New during this turn"
+            } else {
+                "Observation only"
+            }) && frame.data.contains("New · fruit.txt")
+        );
+        if files {
+            assert_eq!(report.outputs.len(), 2);
+            assert!(!frame.buttons.iter().any(|k| k.starts_with("hold-file:")));
+        }
         w.click("expand:observations");
         if cleanup {
             cleanup_turn(&mut w, j, project, fruits[index], index % 2 == 0);
+            if files {
+                project_turn(&mut w, j, project, fruits[index]);
+                for (n, other) in saved.jobs.iter().enumerate() {
+                    let p = saved.project(&other.project).unwrap();
+                    let root = if p.direct {
+                        p.root.clone()
+                    } else {
+                        w.core.wt(&other.id).unwrap()
+                    };
+                    assert_eq!(
+                        fs::read_to_string(root.join("build/result.obj"))
+                            .unwrap()
+                            .trim(),
+                        fruits[n]
+                    );
+                    assert_eq!(
+                        fs::read_to_string(root.join("probe.tmp.test.js"))
+                            .unwrap()
+                            .trim(),
+                        format!("// {}", fruits[n])
+                    );
+                    assert_eq!(
+                        fs::read_to_string(root.join("fruit.txt")).unwrap().trim(),
+                        fruits[n]
+                    );
+                }
+            }
             for (n, other) in saved.jobs.iter().enumerate() {
                 let r = &other.observations[0];
                 assert_eq!(
@@ -1114,6 +1176,55 @@ fn run_observation(live: bool, cleanup: bool, expire: bool) {
     if live {
         w.idle();
     }
+}
+
+fn project_turn(w: &mut Window, j: &Job, p: &Project, fruit: &str) {
+    use crate::artifacts::cleanup::Location;
+    let root = if p.direct {
+        p.root.clone()
+    } else {
+        w.core.wt(&j.id).unwrap()
+    };
+    let r = &j.observations[0];
+    let mut held = Vec::new();
+    for x in &r.outputs {
+        let key = &x.token;
+        let path = root.join(&x.relative);
+        let data = fs::read(&path).unwrap();
+        let dest = w.core.dir.join("project-recovery").join(key);
+        w.click(&format!("hold-file:{key}"));
+        w.click("dismiss");
+        assert!(path.is_file() && !dest.exists());
+        w.click(&format!("hold-file:{key}"));
+        w.click(&format!("hold-file-now:{key}"));
+        assert!(!path.exists(), "{}", w.desk.message);
+        assert_eq!(fs::read(&dest).unwrap(), data);
+        assert_eq!(
+            fs::read_to_string(root.join("fruit.txt")).unwrap().trim(),
+            fruit
+        );
+        held.push((key, path, dest, data));
+    }
+    w.click("panel:settings");
+    w.click(&format!("inspect-storage:{}", j.id));
+    assert!(w.frame().data.contains("In recovery · No expiry"));
+    let saved = Db::open(&w.core.dir).unwrap();
+    assert!(saved.job(&j.id).unwrap().observations[0]
+        .outputs
+        .iter()
+        .all(|o| o.location == Location::Quarantined));
+    for (key, path, dest, data) in held.into_iter().rev() {
+        w.click(&format!("return-file:{key}"));
+        w.click(&format!("return-file-now:{key}"));
+        assert_eq!(fs::read(path).unwrap(), data);
+        assert!(!dest.exists());
+    }
+    let saved = Db::open(&w.core.dir).unwrap();
+    assert!(saved.job(&j.id).unwrap().observations[0]
+        .outputs
+        .iter()
+        .all(|o| o.location == Location::Restored));
+    println!("Restored project output and temporary test for {fruit}");
 }
 
 fn cleanup_turn(w: &mut Window, j: &Job, p: &Project, fruit: &str, auto: bool) {

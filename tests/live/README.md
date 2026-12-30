@@ -1,5 +1,16 @@
 # Opt-in desktop validation
 
+## Phase 4E project file recovery
+
+The native fixture creates two isolated Git worktrees and two ordinary folders. Each worker writes a deliverable, a disposable text object probe and a temporary test using identical paths across projects. The test repository ignores only the disposable paths through its local fixture exclusions. The driver provides private scratch probes and simulated Git review records. It cancels moves, confirms each file separately, checks persisted recovery, then verifies all eight restored files and sibling results. Only then does idle measurement start.
+
+```powershell
+./desktop/build.ps1 -Fixture -UIOnly
+./tests/live/acceptance.ps1 -Case project_files_ui
+# Optional, uses four short GPT-6 Luna turns
+./tests/live/acceptance.ps1 -Case project_files -Live
+```
+
 ## Phase 4D retention
 
 Use a disposable profile on Windows with the same setup as 4C. The additional steps re-quarantine the restored probes, exercise the settings shortcut and verify that deletion is unavailable before the deadline. Only the fixture timestamps advance by seven days. Each workspace type covers a cancelled deletion, a confirmed permanent deletion and an automatic deletion. An unrelated folder inside quarantine must survive. The live memory gate starts after all four probes are reclaimed.

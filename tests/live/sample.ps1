@@ -1,4 +1,4 @@
-param([int] $Seconds = 600, [switch]$Blood, [switch]$Native,[string]$Acceptance,[switch]$Probe,[switch]$Cleanup,[switch]$Retention)
+param([int] $Seconds = 600, [switch]$Blood, [switch]$Native,[string]$Acceptance,[switch]$Probe,[switch]$Cleanup,[switch]$Retention,[switch]$ProjectFiles)
 $ErrorActionPreference='Stop'
 $profileName = if($Native){"dev.prism.nativebatch"}elseif($Blood){'dev.prism.bloodtest'}else{'dev.prism.phaseonetest'}
 $expected = if($Native){"prism"}elseif($Blood){'prism-fixture'}else{'phaseone'}
@@ -59,6 +59,9 @@ while($clock.Elapsed.TotalSeconds -lt $Seconds){
   $sample.running=@($db.jobs|Where-Object state -in 'Starting','Checking','Approval','Running','Testing').Count
   $sample.workers=@($db.jobs|Where-Object {$_.state -in 'Approval','Running' -and !$_.planner}).Count
   # Acceptance and restore are part of the workload even after all CLIs exit.
+  if($ProjectFiles -and @($db.jobs | Where-Object { $_.observations -and @($_.observations[0].outputs | Where-Object location -eq 'Restored').Count -eq 2 }).Count -lt 4){
+    $sample.running=[Math]::Max(1,$sample.running)
+  }
   if($Retention -and @($db.jobs | Where-Object { $_.observations -and $_.observations[0].cleanup.location -eq 'Reclaimed' }).Count -lt 4){
     $sample.running=[Math]::Max(1,$sample.running)
   }

@@ -131,7 +131,7 @@ pub fn reclaim(core: &Host, id: &str, attempt: &str, automatic: bool) -> Result<
     if !absent(&src) {
         return Err("The original scratch path is occupied.".into());
     }
-    let (stamp, handles) = scan(&bin, Some(r.scratch_files), true)?;
+    let (stamp, handles, _) = scan(&bin, Some(r.scratch_files), true, None)?;
     if stamp != r.cleanup.seal {
         return Err("Quarantine contents changed. Nothing deleted.".into());
     }

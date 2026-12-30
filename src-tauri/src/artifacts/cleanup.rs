@@ -1,5 +1,6 @@
 //! Quarantine is one same-volume rename of an entire Prism-owned turn directory.
 //! Only separately authorized expiry can remove sealed files from quarantine.
+pub mod project;
 pub mod retention;
 use super::{ordinary, Report, MAX_ENTRIES, REPARSE_POINT};
 use crate::{
@@ -78,9 +79,27 @@ pub(super) fn identity(dir: &Path) -> Result<(u64, u64)> {
     key(&pin(dir)?)
 }
 
+// Project the folder stamp after removing exactly one selected file. Both
+// hashes see the very same bytes so unrelated edits cannot gain approval.
+struct FolderHash {
+    full: Sha256,
+    without: Option<Sha256>,
+    omit: bool,
+}
+impl FolderHash {
+    fn update(&mut self, data: impl AsRef<[u8]>) {
+        self.full.update(data.as_ref());
+        if let Some(other) = &mut self.without {
+            if !self.omit {
+                other.update(data.as_ref());
+            }
+        }
+    }
+}
 struct Scan {
     locked: Option<retention::Handles>,
-    hash: Sha256,
+    hash: FolderHash,
+    selected: Option<PathBuf>,
     remaining: u64,
     entries: usize,
     files: usize,
@@ -122,6 +141,10 @@ impl Scan {
             {
                 return Err("Protected or ambiguous folder entry.".into());
             }
+            if self.selected.as_ref() == Some(&path) {
+                self.hash.without = Some(self.hash.full.clone());
+                self.hash.omit = true;
+            }
             self.hash.update(name.as_bytes());
             self.hash.update([0]);
             let metadata = fs::symlink_metadata(&path).map_err(err)?;
@@ -129,6 +152,9 @@ impl Scan {
                 return Err("Links are excluded.".into());
             }
             if metadata.is_dir() {
+                if self.hash.omit {
+                    return Err("Expected a regular file.".into());
+                }
                 self.hash.update([1]);
                 self.visit(&path, depth + 1)?;
                 continue;
@@ -179,6 +205,7 @@ impl Scan {
             if read != m.len() {
                 return Err("File changed during verification.".into());
             }
+            self.hash.omit = false;
             if let Some(held) = &mut self.locked {
                 if m.permissions().readonly()
                     || !prism_disposition::single_stream(&file).map_err(err)?
@@ -197,17 +224,23 @@ impl Scan {
 }
 
 fn digest(root: &Path, expected: Option<usize>) -> Result<String> {
-    scan(root, expected, false).map(|(stamp, _)| stamp)
+    scan(root, expected, false, None).map(|(stamp, _, _)| stamp)
 }
 
 fn scan(
     root: &Path,
     expected: Option<usize>,
     lock: bool,
-) -> Result<(String, Option<retention::Handles>)> {
+    selected: Option<PathBuf>,
+) -> Result<(String, Option<retention::Handles>, Option<String>)> {
     let mut scan = Scan {
         locked: lock.then(retention::Handles::default),
-        hash: Sha256::new(),
+        hash: FolderHash {
+            full: Sha256::new(),
+            without: None,
+            omit: false,
+        },
+        selected,
         remaining: 64 * 1024 * 1024,
         entries: 0,
         files: 0,
@@ -218,7 +251,11 @@ fn scan(
     if scan.files == 0 || expected.is_some_and(|n| n != scan.files) {
         return Err("File count changed or empty folder.".into());
     }
-    Ok((format!("{:x}", scan.hash.finalize()), scan.locked))
+    Ok((
+        format!("{:x}", scan.hash.full.finalize()),
+        scan.locked,
+        scan.hash.without.map(|h| format!("{:x}", h.finalize())),
+    ))
 }
 
 pub(super) fn seal(root: &Path, expected: (u64, u64), count: usize) -> Result<String> {
@@ -277,6 +314,11 @@ fn transfer(home: &Path, r: &Report, restore: bool) -> Result<()> {
 
 pub fn recover(home: &Path, r: &mut Report) {
     use Location::*;
+    for x in &mut r.outputs {
+        if matches!(x.location, Moving | Restoring) {
+            x.location = Conflict;
+        }
+    }
     let intent = r.cleanup.location;
     if intent == Reclaiming {
         r.cleanup.location = Conflict;
@@ -383,6 +425,12 @@ pub fn folder(core: &Host, id: &str, expected: Option<&str>) -> Result<String> {
 }
 
 pub fn eligible(db: &Db, j: &Job, r: &Report) -> Result<()> {
+    if r.cleanup.seal.is_empty() || r.scratch_files == 0 {
+        return Err("Keep · Verified completion and sealed scratch required.".into());
+    }
+    verified(db, j, r)
+}
+pub(crate) fn verified(db: &Db, j: &Job, r: &Report) -> Result<()> {
     if j.state != "Accepted"
         || j.removed
         || j.planner
@@ -392,10 +440,8 @@ pub fn eligible(db: &Db, j: &Job, r: &Report) -> Result<()> {
         || !r.complete
         || !r.succeeded
         || r.skipped != 0
-        || r.cleanup.seal.is_empty()
-        || r.scratch_files == 0
     {
-        return Err("Keep · Verified completion and sealed scratch required.".into());
+        return Err("Keep · Verified completion required.".into());
     }
     if db
         .jobs

@@ -521,6 +521,13 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
                 if !j.archived {
                     return Err("Archive before cleanup.".into());
                 }
+                if j.observations
+                    .iter()
+                    .flat_map(|r| &r.outputs)
+                    .any(|x| x.held())
+                {
+                    return Err("Restore or resolve project files held in recovery before removing this worktree.".into());
+                }
                 git::remove(&p.root, &wt, &j.branch())?;
                 core.change(|d| {
                     d.jobs.iter_mut().find(|x| x.id == *id).unwrap().removed = true;

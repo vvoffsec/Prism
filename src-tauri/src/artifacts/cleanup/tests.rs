@@ -330,7 +330,8 @@ fn sibling_worktree(expire: bool) {
         )
         .unwrap()
     };
-    git::run(&f.work, &["add", "test.spec.ts"]).unwrap();
+    fs::write(f.work.join(".gitignore"), "build/\n*.tmp.test.js\n").unwrap();
+    git::run(&f.work, &["add", "test.spec.ts", ".gitignore"]).unwrap();
     commit(&f.work);
     let p = Project {
         id: id(),
@@ -368,9 +369,16 @@ fn sibling_worktree(expire: bool) {
     let other_scratch = adjacent.report.scratch.clone().unwrap();
     fs::write(own.join("probe"), "owner").unwrap();
     fs::write(owner.join("result.txt"), "good\n").unwrap();
+    fs::create_dir(owner.join("build")).unwrap();
+    fs::write(owner.join("build/out.obj"), b"build").unwrap();
+    fs::write(owner.join("kept.tmp.test.js"), b"tracked\n").unwrap();
+    git::run(&owner, &["add", "-f", "kept.tmp.test.js"]).unwrap();
     git::run(&owner, &["add", "result.txt"]).unwrap();
     commit(&owner);
     let record = obs.finish(true);
+    assert_eq!(record.outputs.len(), 2);
+    let build = &record.outputs[0].token;
+    let tracked = &record.outputs[1].token;
     record.record(&mut author);
     let mut e = crate::completion::inspect(&p, &author, &owner).unwrap();
     let reviewer = Job {
@@ -406,6 +414,7 @@ fn sibling_worktree(expire: bool) {
     })
     .unwrap();
     assert!(change(&c, &task, &key, false).is_err());
+    assert!(project::transfer_one(&c, &task, build, false).is_err());
     e.reviewed_by.push(reviewer.id);
     c.change(|db| {
         db.jobs[0].evidence = Some(e);
@@ -418,6 +427,15 @@ fn sibling_worktree(expire: bool) {
     let mut result = File::create(other.join("result.txt")).unwrap();
     handle.write_all(b"still ").unwrap();
     result.write_all(b"still ").unwrap();
+    assert!(project::transfer_one(&c, &task, tracked, false).is_err());
+    assert_eq!(
+        fs::read(owner.join("kept.tmp.test.js")).unwrap(),
+        b"tracked\n"
+    );
+    project::transfer_one(&c, &task, build, false).unwrap();
+    assert!(absent(&owner.join("build/out.obj")));
+    project::transfer_one(&c, &task, build, true).unwrap();
+    assert_eq!(fs::read(owner.join("build/out.obj")).unwrap(), b"build");
     change(&c, &task, &key, false).unwrap();
     assert!(!own.exists());
     if expire {
@@ -439,6 +457,7 @@ fn sibling_worktree(expire: bool) {
         return;
     }
     fs::write(owner.join("result.txt"), "late edit\n").unwrap();
+    assert!(project::transfer_one(&c, &task, build, false).is_err());
     assert!(change(&c, &task, &key, false).is_err());
     assert_eq!(fs::read(own.join("probe")).unwrap(), b"owner");
     assert_eq!(fs::read(owner.join("result.txt")).unwrap(), b"late edit\n");
@@ -715,4 +734,307 @@ fn expiry_interrupted_never_replays() {
         Location::Conflict
     );
     assert!(f.bin.is_dir());
+}
+#[cfg(not(feature = "webview"))]
+mod project_files {
+    use super::*;
+    use project::transfer_one;
+
+    #[test]
+    fn project_out_of_order_restore_preserves_only_original_approval() {
+        let (f, c, task, keys) = folder_case();
+        let original = digest(&f.work, None).unwrap();
+        for key in &keys {
+            transfer_one(&c, &task, key, false).unwrap();
+        }
+        transfer_one(&c, &task, &keys[0], true).unwrap();
+        assert!(transfer_one(&c, &task, &keys[0], false).is_err());
+        fs::write(f.work.join("notes.txt"), "late change").unwrap();
+        transfer_one(&c, &task, &keys[1], true).unwrap();
+        assert_eq!(
+            c.db.lock().unwrap().job(&task).unwrap().folder_check,
+            Some(original)
+        );
+        assert!(transfer_one(&c, &task, &keys[0], false).is_err());
+        assert_eq!(fs::read(f.work.join("notes.txt")).unwrap(), b"late change");
+    }
+    #[test]
+    fn project_recovers_a_real_compiler_object_and_preserves_source() {
+        let f = fixture();
+        let c = host(f.home.clone());
+        let task = id();
+        fs::create_dir(f.work.join("build")).unwrap();
+        let source = f.work.join("example.rs");
+        fs::write(&source, "pub fn add(x: u32) -> u32 { x + 1 }").unwrap();
+        let build = f.work.join("build/example.obj");
+        let observation = Observation::start(&f.home, &f.work);
+        let status = std::process::Command::new("rustc")
+            .current_dir(&f.work)
+            .args([
+                "--emit=obj",
+                "--crate-type=lib",
+                "example.rs",
+                "-o",
+                "build/example.obj",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let bytes = fs::read(&build).unwrap();
+        assert!(bytes.contains(&0));
+        let report = observation.finish(true);
+        assert_eq!(report.outputs.len(), 1);
+        let key = report.outputs[0].token.clone();
+        c.change(|d| {
+            d.projects.push(Project {
+                id: "project".into(),
+                direct: true,
+                root: f.work.clone(),
+                ..Default::default()
+            });
+            d.jobs.push(Job {
+                id: task.clone(),
+                project: "project".into(),
+                state: "Review".into(),
+                observations: vec![report],
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+        let stamp = folder(&c, &task, None).unwrap();
+        folder(&c, &task, Some(&stamp)).unwrap();
+        transfer_one(&c, &task, &key, false).unwrap();
+        assert!(absent(&build));
+        assert_eq!(
+            fs::read(&source).unwrap(),
+            b"pub fn add(x: u32) -> u32 { x + 1 }"
+        );
+        transfer_one(&c, &task, &key, true).unwrap();
+        assert_eq!(fs::read(build).unwrap(), bytes);
+    }
+
+    #[test]
+    fn project_renames_and_ordinary_tests_are_not_candidates() {
+        let f = fixture();
+        let observation = Observation::start(&f.home, &f.work);
+        fs::rename(
+            f.work.join("test.spec.ts"),
+            f.work.join("example.tmp.test.ts"),
+        )
+        .unwrap();
+        assert!(observation.finish(true).outputs.is_empty());
+        let observation = Observation::start(&f.home, &f.work);
+        for name in [
+            "regular.test.js",
+            "real.tmp.test.backup.js",
+            "test_feature.py",
+            ".hidden.tmp.spec.ts",
+        ] {
+            fs::write(f.work.join(name), "keep").unwrap();
+        }
+        assert!(observation.finish(true).outputs.is_empty());
+    }
+
+    fn folder_case() -> (Fixture, Host, String, Vec<String>) {
+        let f = fixture();
+        let c = host(f.home.clone());
+        fs::create_dir(f.work.join("build")).unwrap();
+        fs::write(f.work.join("build/existing.obj"), "original").unwrap();
+        let ob = Observation::start(&f.home, &f.work);
+        for name in [
+            "build/new.obj",
+            "probe.tmp.test.js",
+            "permanent.test.js",
+            "build/shipping.exe",
+            "notes.txt",
+        ] {
+            fs::write(f.work.join(name), b"written").unwrap();
+        }
+        fs::write(f.work.join("build/existing.obj"), b"modified").unwrap();
+        let r = ob.finish(true);
+        assert_eq!(r.outputs.len(), 2);
+        let keys = r
+            .outputs
+            .iter()
+            .map(|x| x.token.clone())
+            .collect::<Vec<_>>();
+        let task = id();
+        c.change(|d| {
+            d.projects.push(Project {
+                id: "one".into(),
+                root: f.work.clone(),
+                direct: true,
+                ..Default::default()
+            });
+            d.jobs.push(Job {
+                id: task.clone(),
+                project: "one".into(),
+                state: "Review".into(),
+                observations: vec![r],
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+        assert!(transfer_one(&c, &task, &keys[0], false).is_err());
+        let stamp = folder(&c, &task, None).unwrap();
+        folder(&c, &task, Some(&stamp)).unwrap();
+        (f, c, task, keys)
+    }
+
+    #[test]
+    fn project_moves_preserve_other_outputs_and_restore_after_restart() {
+        use std::io::Write;
+        let (f, c, task, keys) = folder_case();
+        let adjacent = f.work.with_file_name("neighbor");
+        fs::create_dir(&adjacent).unwrap();
+        let mut writer = File::create(adjacent.join("probe.tmp.test.js")).unwrap();
+        writer.write_all(b"alive").unwrap();
+        c.change(|d| {
+            d.projects.push(Project {
+                id: "two".into(),
+                direct: true,
+                root: f.work.join("build"),
+                ..Default::default()
+            });
+            d.jobs.push(Job {
+                id: id(),
+                project: "two".into(),
+                state: "Running".into(),
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+        assert!(transfer_one(&c, &task, &keys[0], false).is_err());
+        c.change(|d| {
+            d.projects[1].root = adjacent.clone();
+            Ok(())
+        })
+        .unwrap();
+        let original =
+            c.db.lock()
+                .unwrap()
+                .job(&task)
+                .unwrap()
+                .folder_check
+                .clone();
+        for key in &keys {
+            transfer_one(&c, &task, key, false).unwrap();
+            assert_eq!(
+                c.db.lock().unwrap().job(&task).unwrap().folder_check,
+                Some(digest(&f.work, None).unwrap())
+            );
+            assert!(transfer_one(&c, &task, key, false).is_err());
+        }
+        assert!(absent(&f.work.join("build/new.obj")) && absent(&f.work.join("probe.tmp.test.js")));
+        assert_eq!(
+            fs::read(f.work.join("build/existing.obj")).unwrap(),
+            b"modified"
+        );
+        for name in ["permanent.test.js", "build/shipping.exe", "notes.txt"] {
+            assert_eq!(fs::read(f.work.join(name)).unwrap(), b"written");
+        }
+        writer.write_all(b" and writing").unwrap();
+        drop(writer);
+        assert_eq!(
+            fs::read(adjacent.join("probe.tmp.test.js")).unwrap(),
+            b"alive and writing"
+        );
+        drop(c);
+        let c = host(f.home.clone());
+        for key in keys.iter().rev() {
+            transfer_one(&c, &task, key, true).unwrap();
+        }
+        assert_eq!(fs::read(f.work.join("build/new.obj")).unwrap(), b"written");
+        assert_eq!(
+            fs::read(f.work.join("probe.tmp.test.js")).unwrap(),
+            b"written"
+        );
+        assert_eq!(Some(digest(&f.work, None).unwrap()), original);
+        assert_eq!(
+            c.db.lock().unwrap().job(&task).unwrap().folder_check,
+            original
+        );
+    }
+
+    #[test]
+    fn project_refuses_changed_busy_linked_overlapping_and_unverified_files() {
+        for i in 0..13 {
+            let (f, c, task, keys) = folder_case();
+            let file = f.work.join("build/new.obj");
+            let key = &keys[0];
+            let mut busy = None;
+            match i {
+                0 => fs::write(&file, b"changed").unwrap(),
+                1 => busy = Some(File::open(&file).unwrap()),
+                2 => fs::hard_link(&file, f.home.join("outside")).unwrap(),
+                3 => fs::write(f.work.join("build/new.obj:notes"), b"other").unwrap(),
+                4 => fs::write(f.work.join("other.txt"), "edit").unwrap(),
+                5 => fs::create_dir(f.work.join("build/.git")).unwrap(),
+                6 => fs::create_dir(f.work.join(".git")).unwrap(),
+                7 => {
+                    fs::create_dir(c.dir.join("project-recovery")).unwrap();
+                    fs::write(c.dir.join("project-recovery").join(key), "untouched").unwrap()
+                }
+                _ => c
+                    .change(|d| {
+                        let j = &mut d.jobs[0];
+                        match i {
+                            8 => j.folder_check = None,
+                            9 => j.observations[0].skipped = 1,
+                            10 => j.observations[0].succeeded = false,
+                            11 => j.observations[0].outputs[0].relative = "../profile".into(),
+                            _ => d.jobs.push(Job {
+                                id: id(),
+                                project: "one".into(),
+                                state: "Queued".into(),
+                                after: vec![task.clone()],
+                                ..Default::default()
+                            }),
+                        }
+                        Ok(())
+                    })
+                    .unwrap(),
+            }
+            assert!(transfer_one(&c, &task, key, false).is_err(), "case {i}");
+            drop(busy);
+            assert!(file.is_file());
+            if i == 7 {
+                assert_eq!(
+                    fs::read(c.dir.join("project-recovery").join(key)).unwrap(),
+                    b"untouched"
+                );
+            }
+        }
+    }
+    #[test]
+    fn project_restore_never_clobbers_or_replays() {
+        let (f, c, task, keys) = folder_case();
+        let key = &keys[1];
+        let original = f.work.join("probe.tmp.test.js");
+        let saved = c.dir.join("project-recovery").join(key);
+        transfer_one(&c, &task, key, false).unwrap();
+        fs::write(&original, b"replacement").unwrap();
+        assert!(transfer_one(&c, &task, key, true).is_err());
+        assert_eq!(fs::read(&saved).unwrap(), b"written");
+        assert_eq!(fs::read(&original).unwrap(), b"replacement");
+        fs::rename(&original, f.work.join("kept")).unwrap();
+        fs::write(&saved, b"changed").unwrap();
+        assert!(transfer_one(&c, &task, key, true).is_err());
+        c.change(|d| {
+            d.jobs[0].observations[0].outputs[1].location = Location::Restoring;
+            Ok(())
+        })
+        .unwrap();
+        let reopened = host(f.home.clone());
+        assert_eq!(
+            reopened.db.lock().unwrap().jobs[0].observations[0].outputs[1].location,
+            Location::Conflict
+        );
+        assert!(transfer_one(&reopened, &task, key, true).is_err());
+        assert!(absent(&original));
+        assert_eq!(fs::read(&saved).unwrap(), b"changed");
+    }
 }

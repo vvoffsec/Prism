@@ -1,4 +1,4 @@
-//! Narrow Win32 interface. No path resolution, enumeration or recursive delete.
+//! Narrow Win32 interface to file operations on pinned handles.
 use std::{fs::File, io, mem::size_of_val, os::windows::io::AsRawHandle};
 use windows_sys::Win32::Storage::FileSystem::{
     FileDispositionInfo, FileStreamInfo, GetFileInformationByHandleEx, SetFileInformationByHandle,
@@ -47,6 +47,46 @@ pub fn mark(file: &File, delete: bool) -> io::Result<()> {
             FileDispositionInfo,
             (&info as *const FILE_DISPOSITION_INFO).cast(),
             size_of_val(&info) as u32,
+        )
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Same-volume rename of the opened file. No replace, copy or unlink fallback.
+pub fn rename_new(file: &File, dest: &std::path::Path) -> io::Result<()> {
+    use std::{
+        mem::{offset_of, size_of},
+        os::windows::ffi::OsStrExt,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{FileRenameInfo, FILE_RENAME_INFO};
+    let name: Vec<u16> = dest.as_os_str().encode_wide().collect();
+    if !dest.is_absolute() || name.contains(&0) || name.len() > 32760 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let bytes = size_of_val(name.as_slice());
+    let len = size_of::<FILE_RENAME_INFO>() + bytes;
+    // Zero initialization leaves ReplaceIfExists false and RootDirectory NULL.
+    let mut buf = vec![0u64; len.div_ceil(8)];
+    let base = buf.as_mut_ptr().cast::<u8>();
+    // SAFETY: storage has at least the header and the entire UTF-16 name,
+    // aligned for FILE_RENAME_INFO. Windows borrows both for this call only.
+    let ok = unsafe {
+        (*base.cast::<FILE_RENAME_INFO>()).FileNameLength = bytes as u32;
+        std::ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            base.add(offset_of!(FILE_RENAME_INFO, FileName))
+                .cast::<u16>(),
+            name.len(),
+        );
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileRenameInfo,
+            base.cast(),
+            len as u32,
         )
     };
     if ok == 0 {

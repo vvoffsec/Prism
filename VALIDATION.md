@@ -2,6 +2,14 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Phase 4E project file recovery
+
+Four GPT-6 Luna workers overlapped in two isolated Git worktrees and two ordinary folders. They wrote different contents to identical relative paths. Each produced one deliverable, one disposable text probe at `build/result.obj` and a short `probe.tmp.test.js`. The harness supplied private scratch probes and simulated independent review decisions. The Git fixture ignored the two disposable paths. No existing user project was used.
+
+The native window exercised cancellation, confirmation, the settings shortcut and restore. All eight files were moved individually, recorded on disk and restored byte-for-byte. The four deliverables, staged source changes, existing folder outputs and neighboring files stayed intact. The live test used 96 idle samples after all eight restores and a 15-second settling period. Without a restart, private working set averaged **65.6 MiB** and peaked at **65.7 MiB** over the next minute. With four workers active, Prism averaged 63.7 MiB and the combined processes peaked at 666.3 MiB. The 100 MiB target covers idle private working set only.
+
+Offline tests also recovered a binary object produced by `rustc --emit=obj`, kept sibling writers open during moves, and covered approval, incomplete observations, path collisions, edits, tracked outputs, NTFS streams, hard links, interrupted moves and restart. The out-of-order restore guard was added after the live measurement and tested offline. These tests establish file handling on disposable fixtures. File timing cannot establish authorship.
+
 ## Phase 4D quarantine retention
 
 Four live GPT-6 Luna edits overlapped in two Git worktrees and two ordinary folders. Each produced its own expected file. The desktop restored four disposable scratch probes, then reclaimed two automatically and two after cancellation and explicit confirmation. The fixture supplied the probes and independent review records and advanced only the test timestamps. The test invoked maintenance directly. It did not wait seven days. An unregistered quarantine directory, project files and sibling output survived.
