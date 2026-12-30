@@ -96,9 +96,23 @@ pub struct Batch {
     pub readers: Vec<Job>,
     pub lead: Job,
 }
-fn restricted(p: &Project, author: &Job, text: &str) -> bool {
+fn planner<'a>(db: &'a Db, author: &Job) -> Option<&'a Job> {
+    db.job(&author.parent)
+        .ok()
+        .filter(|j| j.planner && j.project == author.project)
+}
+pub(super) fn local_only(db: &Db, author: &Job) -> bool {
+    author.route.local
+        || planner(db, author).is_some_and(|j| routing::local_only(&j.prompt))
+        || [&author.prompt, &author.title, &author.memory]
+            .iter()
+            .any(|t| routing::local_only(t))
+}
+pub(super) fn restricted(db: &Db, p: &Project, author: &Job, text: &str) -> bool {
     p.routing.current.ai_project
         || p.name.eq_ignore_ascii_case("prism")
+        || planner(db, author)
+            .is_some_and(|j| is_ai(&j.prompt) || j.round.as_ref().is_some_and(|r| r.ai))
         || [&author.title, &author.prompt, &author.memory]
             .iter()
             .any(|s| is_ai(s))
@@ -111,19 +125,22 @@ fn allowed_host(db: &Db, route: &Route) -> Result<()> {
     if route.cli() == "claude" && !db.claude_enabled {
         return Err("Enable Claude Code in Usage.".into());
     }
-    if let Some(cap) = db.allowance(route.cli()) {
+    Ok(())
+}
+fn cached_usage(db: &Db, route: &Route) -> Result<()> {
+    if let Some(cap) = db.allowance(route.cli()).filter(|_| !route.local) {
         cap.check(Some(&route.model))?
     }
     Ok(())
 }
 pub fn eligible(db: &Db, author: &Job, route: &Route) -> Result<()> {
+    policy(db, author, route)?;
+    cached_usage(db, route)
+}
+// Launch refreshes expired capacity after validating the immutable route.
+pub(super) fn policy(db: &Db, author: &Job, route: &Route) -> Result<()> {
     let p = db.project(&author.project)?;
-    if p.direct
-        || author.route.local
-        || [&author.prompt, &author.title, &author.memory]
-            .iter()
-            .any(|t| routing::local_only(t))
-    {
+    if p.direct || local_only(db, author) {
         return Err("Hosted synthesis unavailable for folder or local-only work. Use a separate local review for local patches.".into());
     }
     if route.local {
@@ -133,7 +150,7 @@ pub fn eligible(db: &Db, author: &Job, route: &Route) -> Result<()> {
         {
             return Err("Enable local work and pass the model capability test.".into());
         }
-        if restricted(p, author, "") && !route.approved_non_claude {
+        if restricted(db, p, author, "") && !route.approved_non_claude {
             return Err("AI work requires an approved non-Claude local model.".into());
         }
         // Avoid touching local model drives while drawing the picker. The
@@ -141,15 +158,13 @@ pub fn eligible(db: &Db, author: &Job, route: &Route) -> Result<()> {
         return Ok(());
     }
     allowed_host(db, route)?;
-    route.validate(restricted(p, author, ""), false)
+    route.validate(restricted(db, p, author, ""), false)
 }
 fn leader(db: &Db, author: &Job, text: &str) -> Result<Route> {
     let p = db.project(&author.project)?;
-    let ai = restricted(p, author, text);
-    let mut route = db
-        .job(&author.parent)
-        .ok()
-        .filter(|x| x.planner && x.project == p.id && !x.route.local)
+    let ai = restricted(db, p, author, text);
+    let mut route = planner(db, author)
+        .filter(|x| !x.route.local)
         .map(|x| x.route.clone())
         .unwrap_or_else(|| Route {
             model: HOSTED[0].into(),
@@ -162,6 +177,7 @@ fn leader(db: &Db, author: &Job, text: &str) -> Result<Route> {
         }
     }
     allowed_host(db, &route)?;
+    cached_usage(db, &route)?;
     route.validate(ai, true)?;
     Ok(route)
 }
@@ -242,7 +258,7 @@ pub fn preview(
         watching: None,
         members: readers.iter().map(|r| r.id.clone()).collect(),
         automatic: p.reviews.auto_fixes,
-        ai: restricted(p, author, &prompt),
+        ai: restricted(db, p, author, &prompt),
         snapshot: snapshot.id.clone(),
         content: snapshot.content.clone(),
         paths,
@@ -296,6 +312,7 @@ impl Batch {
         }
         for job in &self.readers {
             super::validate_job(db, job)?;
+            cached_usage(db, &job.route)?;
         }
         for mut j in self.readers.iter().cloned().chain([lead.clone()]) {
             j.event = db.revision;
@@ -369,13 +386,12 @@ pub fn answered(db: &mut Db, reader: &Job) -> Result<()> {
 fn matches_snapshot(round: &Round, snapshot: &diff::Snapshot) -> bool {
     round.snapshot == snapshot.id || !round.content.is_empty() && round.content == snapshot.content
 }
-pub fn validate_reader(core: &Core, reader: &Job) -> Result<()> {
+pub fn validate_reader(db: &Db, reader: &Job) -> Result<()> {
     let Some(r) = reader.review.as_ref().filter(|r| !r.round.is_empty()) else {
         return Ok(());
     };
-    let db = core.db.lock().map_err(err)?;
     let lead = db.job(&r.round)?;
-    let (a, _) = source(&db, lead)?;
+    let (a, _) = source(db, lead)?;
     let round = lead.round.as_ref().unwrap();
     if lead.state != "Collecting"
         || a.id != reader.parent
@@ -384,6 +400,30 @@ pub fn validate_reader(core: &Core, reader: &Job) -> Result<()> {
         || r.files != round.paths
     {
         return Err("Review cancelled or changed.".into());
+    }
+    Ok(())
+}
+
+// The CLI may take minutes to become ready after preflight. Check the live
+// round again when handing over the packet, without holding the DB during I/O.
+pub fn validate_dispatch(db: &Db, job: &Job) -> Result<()> {
+    let current = db.job(&job.id)?;
+    if current.state != "Running"
+        || current.archived
+        || current.removed
+        || current.route != job.route
+    {
+        return Err("Review cancelled or changed.".into());
+    }
+    if job.round.is_some() {
+        let (author, _) = source(db, job)?;
+        if local_only(db, author) || leader(db, author, &job.prompt)? != job.route {
+            return Err("Review destination changed.".into());
+        }
+    } else {
+        validate_reader(db, job)?;
+        super::validate_job(db, job)?;
+        cached_usage(db, &job.route)?;
     }
     Ok(())
 }
@@ -437,7 +477,7 @@ pub fn synthesis(core: &Core, lead: &Job) -> Result<String> {
     let (a, p) = source(&db, lead)?;
     if routing::local_only(&input)
         || routing::rule_request(&input)
-        || restricted(p, a, &input) && lead.route.cli() != "codex"
+        || restricted(&db, p, a, &input) && lead.route.cli() != "codex"
     {
         return Err("Review content is restricted for this planner. No synthesis sent.".into());
     }

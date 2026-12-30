@@ -155,6 +155,7 @@ pub(super) fn run(
     text: &str,
     pipes: &Pipes,
     mut observation: Option<&mut crate::artifacts::Observation>,
+    before_send: impl FnOnce() -> Result<()>,
     mut update: impl FnMut(&str) -> Result<()>,
 ) -> Result<(String, Option<String>)> {
     let cli = job.route.cli();
@@ -252,6 +253,7 @@ pub(super) fn run(
             .map_while(std::result::Result::ok)
             .any(|s| s.to_ascii_lowercase().contains("denied"))
     });
+    before_send()?;
     writeln!(child.0.stdin.take().unwrap(), "{input}").map_err(err)?;
     let mut events = crate::artifacts::ownership::Events::default();
     let mut stream = Stream::default();
@@ -322,19 +324,27 @@ pub(super) fn worker(
             .put(&state::id(), "user", text, "", "completed")
     }
     let mut recorded = false;
-    let (answer, _) = run(job, dir, &worker_prompt(job), pipes, observation, |s| {
-        if !recorded {
-            core.change(|db| {
-                let j = db.update(&job.id, "Running", "Working")?;
-                j.session = Some(s.into());
-                j.followup = None;
-                Ok(())
-            })?;
-            recorded = true;
-        }
-        let _ = core.app.emit("chat", &job.id);
-        Ok(())
-    })?;
+    let (answer, _) = run(
+        job,
+        dir,
+        &worker_prompt(job),
+        pipes,
+        observation,
+        || core.before_send(job, &pipes.stop),
+        |s| {
+            if !recorded {
+                core.change(|db| {
+                    let j = db.update(&job.id, "Running", "Working")?;
+                    j.session = Some(s.into());
+                    j.followup = None;
+                    Ok(())
+                })?;
+                recorded = true;
+            }
+            let _ = core.app.emit("chat", &job.id);
+            Ok(())
+        },
+    )?;
     pipes
         .chat
         .lock()
@@ -352,7 +362,7 @@ fn fruit_sessions() {
             "Repeat your previous one-word answer. No tools.",
         ] {
             let (_, pipes) = controls();
-            let (a, id) = run(&j, &wt, prompt, &pipes, None, |_| Ok(())).unwrap();
+            let (a, id) = run(&j, &wt, prompt, &pipes, None, || Ok(()), |_| Ok(())).unwrap();
             assert_eq!(a.trim().to_lowercase(), "plum");
             println!("{model} verified, resumed {}", j.session.is_some());
             j.session = id;
@@ -367,7 +377,7 @@ fn fruit_planners() {
 
         j.planner = true;
         let (_, pipes) = controls();
-        let (a,_)=run(&j,&wt,"Reply in JSON with reply set to plum and tasks an empty array. Do not access any files or delegate.",&pipes,None,|_|Ok(())).unwrap();
+        let (a,_)=run(&j,&wt,"Reply in JSON with reply set to plum and tasks an empty array. Do not access any files or delegate.",&pipes,None,||Ok(()),|_|Ok(())).unwrap();
         let p: state::Plan = serde_json::from_str(&a).unwrap();
         p.check().unwrap();
         assert_eq!(p.reply.trim(), "plum");
@@ -421,7 +431,7 @@ fn fruit_edits() {
         let (tmp, _other, wt, j) = fruit_fixture(model);
 
         let (_, pipes) = controls();
-        let result=run(&j,&wt,"Create fruit.txt with just plum in this directory using the file edit tool, no commands. Do not change any other files.",&pipes,None,|_|Ok(()));
+        let result=run(&j,&wt,"Create fruit.txt with just plum in this directory using the file edit tool, no commands. Do not change any other files.",&pipes,None,||Ok(()),|_|Ok(()));
         assert!(result.is_ok(), "{model} {:?}", result.err());
         git::verify(tmp.path(), &wt, "prism/fruit").unwrap();
         assert_eq!(

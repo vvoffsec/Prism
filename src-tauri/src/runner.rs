@@ -58,6 +58,7 @@ pub fn prompt(job: &Job, context: &str) -> String {
     )
 }
 pub fn plan(
+    core: &crate::core::Core,
     job: &Job,
     dir: &Path,
     stop: &AtomicBool,
@@ -70,6 +71,7 @@ pub fn plan(
         prompt(job, context),
         include_str!("plan.schema.json"),
         job.round.is_some(),
+        || core.before_send(job, stop),
     )?;
     let plan: Plan = serde_json::from_slice(&data).map_err(err)?;
     plan.check()?;
@@ -82,6 +84,7 @@ fn structured(
     prompt: String,
     json_schema: &str,
     isolated: bool,
+    before_send: impl FnOnce() -> Result<()> + Send,
 ) -> Result<(Vec<u8>, Option<String>)> {
     let tmp = tempfile::tempdir().map_err(err)?;
     let schema = tmp.path().join("plan.json");
@@ -146,10 +149,15 @@ fn structured(
     });
     let mut stdin = child.0.stdin.take().unwrap();
 
-    thread::spawn(move || {
-        let _ = stdin.write_all(prompt.as_bytes());
-    });
-    checks::wait(&mut child.0, stop, 900)?;
+    thread::scope(|threads| {
+        let writer = threads.spawn(move || {
+            before_send()?;
+            stdin.write_all(prompt.as_bytes()).map_err(err)
+        });
+        let status = checks::wait(&mut child.0, stop, 900);
+        writer.join().map_err(|_| "Could not send prompt.")??;
+        status
+    })?;
     let session = reader.join().unwrap_or_default();
     if std::fs::metadata(&output).map_err(err)?.len() > 100_000 {
         return Err("Plan exceeded size limit.".into());
@@ -189,6 +197,7 @@ pub fn propose(mut draft: crate::routing::Rules, text: &str) -> Result<crate::ro
         prompt,
         &schema.to_string(),
         true,
+        || Ok(()),
     )?;
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]

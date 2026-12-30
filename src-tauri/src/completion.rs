@@ -82,6 +82,14 @@ pub(crate) fn inspect(p: &Project, j: &Job, wt: &Path) -> Result<Evidence> {
     }
     let mut files = Vec::new();
     for file in snap.files {
+        if !j.fix_paths.is_empty()
+            && file
+                .renamed_from
+                .as_ref()
+                .is_some_and(|old| !j.fix_paths.contains(old))
+        {
+            return Err("This fix renamed a file outside the reviewed scope.".into());
+        }
         if !file.omitted.is_empty() || file.patch.is_empty() {
             return Err(format!(
                 "Incomplete patch for {}. {}",

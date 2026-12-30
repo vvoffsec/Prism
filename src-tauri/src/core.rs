@@ -135,6 +135,16 @@ impl Core {
             });
         }
     }
+    pub fn before_send(&self, job: &Job, stop: &std::sync::atomic::AtomicBool) -> Result<()> {
+        if job.round.is_some() || job.review.as_ref().is_some_and(|r| !r.round.is_empty()) {
+            let db = self.db.lock().map_err(err)?;
+            crate::review::panel::validate_dispatch(&db, job)?;
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Err("Stopped before sending.".into());
+        }
+        Ok(())
+    }
     fn run(&self, mut job: Job, pipes: chat::Pipes) -> Result<()> {
         let id = &job.id;
         let mut wt = self.wt(id)?;
@@ -142,6 +152,7 @@ impl Core {
             let db = self.db.lock().map_err(err)?;
             let p = db.project(&job.project)?.clone();
             crate::review::validate_job(&db, &job)?;
+            crate::review::panel::validate_reader(&db, &job)?;
             let mut prior = db
                 .jobs
                 .iter()
@@ -169,7 +180,6 @@ impl Core {
         if job.route.local && p.routing.current.local_workers == crate::routing::LocalWorkers::Off {
             return Err("Local models are off for this project.".into());
         }
-        crate::review::panel::validate_reader(self, &job)?;
         if job.round.is_some() {
             job.prompt = crate::review::panel::synthesis(self, &job)?;
         }
@@ -314,7 +324,7 @@ impl Core {
             });
         }
         if job.planner {
-            let (plan, session) = chat::plan(&job, &wt, &pipes, &context)?;
+            let (plan, session) = chat::plan(self, &job, &wt, &pipes, &context)?;
             if job.round.is_some() {
                 if pipes.stop.load(Ordering::Relaxed) {
                     return Err("Stopped.".into());

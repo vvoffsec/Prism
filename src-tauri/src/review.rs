@@ -80,22 +80,13 @@ pub fn validate_job(d: &Db, j: &Job) -> Result<()> {
     {
         return Err("Review needs a fresh session at the author's original base.".into());
     }
-    let restricted = project.routing.current.ai_project
-        || project.name.eq_ignore_ascii_case("prism")
-        || [&author.title, &author.prompt, &author.memory, &j.prompt]
-            .iter()
-            .any(|s| is_ai(s));
-    if !j.route.local
-        && (author.route.local
-            || [&author.title, &author.prompt, &author.memory, &j.prompt]
-                .iter()
-                .any(|s| crate::routing::local_only(s)))
-    {
+    let restricted = panel::restricted(d, project, author, &j.prompt);
+    if !j.route.local && (panel::local_only(d, author) || crate::routing::local_only(&j.prompt)) {
         return Err("Keep this review local.".into());
     }
     let panel = !r.round.is_empty();
     if panel {
-        panel::eligible(d, author, &j.route)?;
+        panel::policy(d, author, &j.route)?;
     } else if !j.route.local
         && !matches!(j.route.model.as_str(), "gpt-6-luna" | crate::quota::CLAUDE)
     {

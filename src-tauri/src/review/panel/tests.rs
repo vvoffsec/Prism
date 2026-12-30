@@ -118,6 +118,80 @@ fn same_provider_never_counts_as_independent_and_failed_reviews_never_queue_synt
     assert_eq!(db.job(&id).unwrap().state, "Collecting");
 }
 #[test]
+fn reader_and_planner_inherit_parent_restrictions() {
+    let (mut db, mut j, s) = setup();
+    j.parent = id();
+    db.jobs[0] = j.clone();
+    db.jobs.push(Job {
+        id: j.parent.clone(),
+        planner: true,
+        project: j.project.clone(),
+        prompt: "Build an LLM app".into(),
+        route: Route {
+            model: crate::quota::CLAUDE.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    assert!(round(&db, &j, &s).is_err());
+    db.projects[0].reviews.models.remove(1);
+    let batch = round(&db, &j, &s).unwrap();
+    assert_eq!(batch.lead.route.cli(), "codex");
+    assert!(batch.lead.round.as_ref().unwrap().ai);
+    db.jobs[1].prompt = "Fix the label".into();
+    db.jobs[1].round = batch.lead.round;
+    assert!(round(&db, &j, &s).unwrap().lead.round.unwrap().ai);
+    db.jobs[1].prompt = "local only".into();
+    assert!(round(&db, &j, &s).is_err());
+}
+#[test]
+fn cancellation_and_policy_changes_after_preflight_block_dispatch() {
+    let (mut db, j, s) = setup();
+    let batch = round(&db, &j, &s).unwrap();
+    let lead = batch.enqueue(&mut db, &s).unwrap();
+    let reader = &batch.readers[0];
+    db.update(&reader.id, "Checking", "").unwrap();
+    validate_reader(&db, reader).unwrap();
+    db.update(&reader.id, "Running", "").unwrap();
+    validate_dispatch(&db, reader).unwrap();
+    db.projects[0].reviews.enabled = false;
+    assert!(validate_dispatch(&db, reader).is_err());
+    db.projects[0].reviews.enabled = true;
+    db.update(&lead, "Stopped", "").unwrap();
+    assert!(validate_dispatch(&db, reader).is_err());
+    for job in &batch.readers {
+        db.update(&job.id, "Answered", "").unwrap();
+    }
+    db.update(&lead, "Running", "").unwrap();
+    validate_dispatch(&db, &batch.lead).unwrap();
+    db.projects[0].reviews.generation += 1;
+    assert!(validate_dispatch(&db, &batch.lead).is_err());
+    db.projects[0].reviews.generation -= 1;
+    db.update(&lead, "Stopped", "").unwrap();
+    assert!(validate_dispatch(&db, &batch.lead).is_err());
+}
+#[test]
+fn expired_usage_does_not_block_a_queued_reader_before_capacity_refresh() {
+    let (mut db, j, s) = setup();
+    let batch = round(&db, &j, &s).unwrap();
+    batch.enqueue(&mut db, &s).unwrap();
+    let reader = &batch.readers[0];
+    db.capacity = Some(Capacity {
+        models: vec![reader.route.model.clone()],
+        windows: vec![(100, None, Some(now() - 1))],
+        checked: now() - 60,
+    });
+    assert!(round(&db, &j, &s).is_err());
+    crate::review::validate_job(&db, reader).unwrap();
+    db.update(&reader.id, "Running", "").unwrap();
+    assert!(validate_dispatch(&db, reader).is_err());
+    let cap = db.capacity.as_mut().unwrap();
+    cap.windows = vec![(0, None, Some(now() + 600))];
+    cap.checked = now();
+    validate_dispatch(&db, reader).unwrap();
+    assert!(round(&db, &j, &s).is_ok());
+}
+#[test]
 fn routing_exclusions_and_capacity_survive_batch_preview() {
     let (mut db, mut j, s) = setup();
     db.projects[0].reviews.models.push("gpt-6-sol".into());

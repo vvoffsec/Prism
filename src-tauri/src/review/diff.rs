@@ -19,6 +19,7 @@ pub struct Snapshot {
 #[derive(Default)]
 pub struct File {
     pub path: String,
+    pub renamed_from: Option<String>,
     pub label: String,
     pub new: bool,
     pub patch: String,
@@ -167,6 +168,7 @@ fn read_limit(wt: &Path, base: &str, limit: usize, check: bool) -> Result<(Snaps
         };
         let mut file = File {
             path: path.into(),
+            renamed_from: (old != path).then(|| old.into()),
             label,
             new,
             ..Default::default()

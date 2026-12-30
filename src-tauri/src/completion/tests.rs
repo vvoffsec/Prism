@@ -235,6 +235,22 @@ fn patch_checks_use_real_worktree_and_leave_every_file_alone() {
     }
     assert_eq!(fs::read_to_string(data).unwrap(), "[2]\n");
     assert!(!p.root.join("fruit.json").exists());
+
+    fs::remove_file(&extra).unwrap();
+    git::run(&wt, &["add", "fruit.json"]).unwrap();
+    commit(&wt);
+    j.base = git::head(&wt).unwrap();
+    git::run(&wt, &["mv", "fruit.json", "reviewed.json"]).unwrap();
+    commit(&wt);
+    let db = Db::default();
+    assert!(inspect(&p, &j, &wt).unwrap().gate(&db, &p, &j).is_ok());
+    j.fix_paths = vec!["reviewed.json".into()];
+    assert!(automatic(&p, &j, &wt)
+        .gate(&db, &p, &j)
+        .unwrap_err()
+        .contains("outside the reviewed scope"));
+    j.fix_paths.push("fruit.json".into());
+    assert!(inspect(&p, &j, &wt).unwrap().gate(&db, &p, &j).is_ok());
 }
 
 #[test]

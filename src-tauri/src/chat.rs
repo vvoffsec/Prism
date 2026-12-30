@@ -526,13 +526,9 @@ fn exchange(
                         if cfg!(any(test, feature = "live-fixtures")) && !job.route.local {
                             params["effort"] = json!("low")
                         }
-                        if pipes.stop.load(Ordering::Relaxed) {
-                            return Err("Stopped before sending.".into());
-                        }
-                        send(
-                            &mut out,
-                            json!({"method":"turn/start","id":3,"params":params}),
-                        )?;
+                        let request = json!({"method":"turn/start","id":3,"params":params});
+                        core.before_send(job, &pipes.stop)?;
+                        send(&mut out, request)?;
                     }
                     Some(3) => {
                         if let Some(text) = &job.followup {
@@ -701,17 +697,24 @@ fn exchange(
 }
 
 pub fn plan(
+    core: &Core,
     job: &Job,
     dir: &Path,
     pipes: &Pipes,
     context: &str,
 ) -> Result<(state::Plan, Option<String>)> {
     if job.route.cli() == "codex" {
-        return runner::plan(job, dir, &pipes.stop, context);
+        return runner::plan(core, job, dir, &pipes.stop, context);
     }
-    let (answer, id) = vendors::run(job, dir, &runner::prompt(job, context), pipes, None, |_| {
-        Ok(())
-    })?;
+    let (answer, id) = vendors::run(
+        job,
+        dir,
+        &runner::prompt(job, context),
+        pipes,
+        None,
+        || core.before_send(job, &pipes.stop),
+        |_| Ok(()),
+    )?;
     let plan: state::Plan = serde_json::from_str(&answer)
         .map_err(|_| "The planning model returned an unreadable plan.")?;
     plan.check()?;
