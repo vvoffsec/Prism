@@ -38,6 +38,7 @@ import {
   connect,
   snapshot,
   action,
+  memoryHint,
   stamp,
   live,
   waiting,
@@ -85,6 +86,34 @@ function Mark() {
     </svg>
   );
 }
+// Keep normal caches for live workers and active interaction. An idle hint
+// never suspends the page, disconnects IPC or replaces a user's draft.
+function useIdleMemory(eligible: boolean) {
+  useEffect(() => {
+    if (!eligible) return;
+    let idle = false;
+    let timer: number;
+    const wake = () => {
+      clearTimeout(timer);
+      if (idle) void memoryHint(false);
+      idle = false;
+    };
+    const schedule = () => {
+      wake();
+      timer = window.setTimeout(() => {
+        idle = true;
+        void memoryHint(true);
+      }, 10_000);
+    };
+    const events = ["keydown", "pointerdown", "wheel", "focus"];
+    for (const event of events) window.addEventListener(event, schedule);
+    schedule();
+    return () => {
+      for (const event of events) window.removeEventListener(event, schedule);
+      wake();
+    };
+  }, [eligible]);
+}
 function App() {
   const [data, setData] = useState<Snapshot>(),
     [error, fail] = useState(""),
@@ -93,6 +122,7 @@ function App() {
     [panel, show] = useState<Panel>(),
     [drafts, setDrafts] = useState<Record<string, string>>({});
   const lock = useRef(false);
+  useIdleMemory(!!data && !data.db.jobs.some(live));
   const refresh = async () => {
     try {
       const next = await snapshot();

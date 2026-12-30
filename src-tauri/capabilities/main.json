@@ -7,6 +7,7 @@
     "allow-act",
     "allow-connect",
     "allow-terminal",
+    "allow-memory-hint",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

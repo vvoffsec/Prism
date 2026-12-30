@@ -74,8 +74,10 @@ async function fixture(page: Page, empty = false) {
     };
     let stream: any;
     const keys: any[] = [];
+    const hints: boolean[] = [];
     Object.assign(window, {
       keys,
+      hints,
       feed: () => stream.onmessage({ id: "worker", bytes: [27, 91, 54, 110] }),
       __TAURI_INTERNALS__: {
         transformCallback: () => 1,
@@ -84,7 +86,10 @@ async function fixture(page: Page, empty = false) {
             return structuredClone({ db, worktrees: "C:\\Prism\\wt" });
           if (cmd === "connect") stream = a.channel;
           if (cmd === "terminal") keys.push(a.key);
+          if (cmd === "memory_hint") hints.push(a.idle);
           if (cmd === "act") {
+            if (a.action.kind === "stop")
+              db.jobs.find((j) => j.id === a.action.id)!.state = "Stopped";
             if (a.action.kind === "theme")
               db.theme = a.action.dark ? "dark" : "light";
             if (a.action.kind === "approve") {
@@ -115,6 +120,38 @@ test("empty workspace", async ({ page }) => {
   await fixture(page, true);
   await expect(page.getByText("Choose repository")).toBeVisible();
   await page.screenshot({ path: "test-results/empty.png" });
+});
+test("idle hints preserve drafts and stay off during live work", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await fixture(page);
+  const hints = () => page.evaluate(() => (window as any).hints);
+  await page.locator(".story").first().click();
+  const draft = page.getByLabel("Message coordinator");
+  await draft.fill("Keep this draft");
+  await page.clock.fastForward(11000);
+  expect(await hints()).toEqual([true]);
+  await draft.press("End");
+  expect(await hints()).toEqual([true, false]);
+  await page.getByText("Approve 2 tasks").click();
+  await page
+    .getByText("Cache the search index", { exact: true })
+    .first()
+    .click();
+  await expect(page.locator(".console")).toBeVisible();
+  await page.clock.fastForward(30000);
+  expect(await hints()).toEqual([true, false]);
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(page.locator(".console")).toHaveCount(0);
+  await page.clock.fastForward(11000);
+  expect(await hints()).toEqual([true, false, true]);
+  await page
+    .getByRole("button", { name: "Coordinator", exact: true })
+    .first()
+    .click();
+  await expect(draft).toHaveValue("Keep this draft");
+  expect(await hints()).toEqual([true, false, true, false]);
 });
 test("project, approval and interactive terminal", async ({ page }) => {
   await fixture(page);

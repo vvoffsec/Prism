@@ -9,7 +9,7 @@ Run from the repository root after `npm ci`. Use PowerShell 7 and a clean test p
 ```powershell
 '{"identifier":"dev.prism.phaseonetest","productName":"Prism Test"}' | Set-Content -Encoding utf8 measurement.local
 Copy-Item measurement.local src-tauri/measurement.local
-npm run tauri -- build --no-bundle --config measurement.local
+.\node_modules\.bin\tauri.cmd build --no-bundle --config measurement.local
 if ($LASTEXITCODE -ne 0) { throw 'Test build failed' }
 Move-Item -LiteralPath src-tauri/target/release/prism.exe -Destination src-tauri/target/release/phaseone.exe
 node tests/live/desktop.mjs start --live
@@ -41,3 +41,15 @@ node tests/live/desktop.mjs exit --live
 ```
 
 Use `stop --live` in place of `exit --live` to exercise cancellation. The verifier checks all non-archived workers, including stopped threads. Archive any incomplete attempts explicitly. To resume the test after closing its window, use `restart --live`. Retain test data only as needed under `%LOCALAPPDATA%\dev.prism.phaseonetest` and `%LOCALAPPDATA%\PrismPhase1Test\repos`. Review these directories before cleanup. Rebuild the normal application with `npm run tauri -- build --no-bundle`.
+
+## Post-load memory check
+
+Start the sampler before planning. Keep one process open through both batches. To collect a meaningful one-worker interval, exit three of the last four workers individually via `/exit`, rerun the last worker's check in its terminal, then stop it. Leave Prism open, visible and untouched for at least 80 seconds after the last CLI exits. Run this in a separate shell.
+
+```powershell
+$dir = Join-Path $env:LOCALAPPDATA 'dev.prism.phaseonetest'
+$appId = (Get-Content -Raw "$dir\driver.json" | ConvertFrom-Json).pid
+node tests/live/report.mjs "$dir\load-$appId.csv"
+```
+
+The report requires one-, two- and four-worker samples. It measures the minute starting 15 seconds after the last running job or observed CLI/engine process. A private working set of 200 MiB or higher in any sample of that minute fails the check. Commit and GPU allocations are separate. Check terminal results and worktrees independently of this memory test.

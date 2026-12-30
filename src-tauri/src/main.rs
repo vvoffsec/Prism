@@ -75,6 +75,24 @@ fn close(window: &tauri::Window, event: &tauri::WindowEvent) {
         core.app.exit(0);
     });
 }
+#[tauri::command]
+async fn memory_hint(window: tauri::WebviewWindow, idle: bool) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let (tx, mut rx) = tauri::async_runtime::channel(1);
+        window
+            .with_webview(move |view| {
+                let result = prism_webview_memory::set_idle(&view.controller(), idle);
+                let _ = tx.try_send(result.map_err(err));
+            })
+            .map_err(err)?;
+        rx.recv().await.ok_or("WebView closed")??;
+    }
+    #[cfg(not(windows))]
+    let _ = (window, idle);
+    Ok(())
+}
+
 fn main() {
     let single = tauri_plugin_single_instance::init(|app, _, _| {
         if let Some(w) = app.get_webview_window("main") {
@@ -86,7 +104,13 @@ fn main() {
         .plugin(single)
         .setup(setup)
         .on_window_event(close)
-        .invoke_handler(tauri::generate_handler![act, snapshot, connect, terminal])
+        .invoke_handler(tauri::generate_handler![
+            act,
+            snapshot,
+            connect,
+            terminal,
+            memory_hint
+        ])
         .run(tauri::generate_context!())
         .expect("Unable to open Prism");
 }

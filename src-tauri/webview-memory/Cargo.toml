@@ -1,0 +1,9 @@
+[package]
+name = "prism-webview-memory"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"

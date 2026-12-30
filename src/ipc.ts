@@ -81,6 +81,10 @@ export const action = (action: Action) => invoke<string>("act", { action });
 export const terminal = (id: string, key: Key) =>
   invoke<void>("terminal", { id, key });
 export const snapshot = () => invoke<Snapshot>("snapshot");
+export const memoryHint = (idle: boolean) =>
+  invoke<void>("memory_hint", { idle }).catch((error) =>
+    console.warn("WebView memory hint unavailable", error),
+  );
 export async function connect(
   refresh: () => void,
   output: (frame: Frame) => void,

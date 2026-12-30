@@ -2589,6 +2589,7 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "portable-pty",
+ "prism-webview-memory",
  "rfd",
  "semver",
  "serde",
@@ -2599,6 +2600,14 @@ dependencies = [
  "tempfile",
  "ureq",
  "uuid",
+]
+
+[[package]]
+name = "prism-webview-memory"
+version = "0.1.0"
+dependencies = [
+ "webview2-com",
+ "windows-core",
 ]
 
 [[package]]

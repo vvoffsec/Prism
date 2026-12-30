@@ -164,6 +164,14 @@ try {
       await page.locator(".story").count(),
     );
     assert.equal(await page.locator(".story").count(), 6);
+    if (mode === "start") {
+      // Check the actual Tauri allowlist and native WebView2 call before
+      // consuming any allowance. The ordinary idle timer runs independently.
+      await page.evaluate(() =>
+        window.__TAURI_INTERNALS__.invoke("memory_hint", { idle: false }),
+      );
+      log("WebView2 acknowledged normal memory target");
+    }
   } else if (mode === "plan") {
     const n = Number(process.argv[3]);
     assert([1, 2, 4].includes(n));

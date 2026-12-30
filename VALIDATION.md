@@ -12,7 +12,28 @@ A read-only Codex coordinator proposed independent tasks. The harness reviewed t
 - Six fixture repositories had distinct private notes, staged and unstaged versions of the same file and an untracked source-only file. Source HEADs, staged blobs, working files and Git status remained unchanged. The source-only file was absent from every worker checkout. These checks cover Git isolation, not containment of arbitrary commands.
 - An earlier attempt found a terminal compatibility warning and an unavailable sandbox provisioning service in a nested app launch. Neither job counted as a pass. Prism now declares the terminal type explicitly. Use a standalone launch with a working Codex sandbox. A normal CLI exit alone cannot establish that a task passed.
 
-## Resource observations
+## Warm idle with lazy terminal loading
+
+Two matched Windows release runs used six new fixture repositories each. Each completed the two-worker batch, a directed follow-up, the four-worker batch with 20 switches, three individual exits, a solo rerun and a stop. All six workers passed worktree and content verification in each run. The same test window stayed open across the batches and idle interval. The machine also ran development tools outside the measured tree. This is a local comparison, not a guarantee for other systems.
+
+The control used lazy loading with an ineffective memory hint because the main window lacked its Tauri permission. A separate earlier run on the original lazy build averaged 248.7 MiB but had sandbox command failures, so it is excluded from the matched comparison. The live harness now requires a native WebView2 acknowledgement before planning. Both matched runs used a standalone test process without inherited parent Codex runtime variables.
+
+| Post-load idle | Samples | Private working set mean / peak | Mean private commit | Mean CPU |
+| --- | ---: | ---: | ---: | ---: |
+| Lazy terminals, no effective hint | 67 | 275.0 / 275.5 MiB | 351.4 MiB | 0.008% |
+| Lazy terminals and WebView2 idle target | 88 | 77.0 / 153.9 MiB | 347.0 MiB | 0.039% |
+
+The [report script](tests/live/report.mjs) starts 15 seconds after the last running job and CLI disappear and measures 60 seconds. In the second run the seven remaining processes used 242 MiB at exit and 150 MiB about ten seconds later. Later samples dropped below 25 MiB. No terminal process remained. The visible workspace responded to navigation, showed all six projects and accepted a draft without restarting. The mean fell below 100 MiB, but individual samples exceeded it. Private commit barely changed. [WebView2's low target](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_19) lets Windows reclaim resident pages and may cause paging. The result does not imply a 77 MiB allocation footprint.
+
+| Live workers with final build | Samples | Prism mean MiB | Combined mean / peak MiB | CPU mean | Peak GPU allocation MiB |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 42 | 278.7 | 398.3 / 460.8 | 2.1% | 131.6 |
+| 2 | 71 | 216.9 | 455.6 / 789.6 | 5.4% | 119.4 |
+| 4 | 47 | 280.6 | 828.1 / 1,065.4 | 10.0% | 115.5 |
+
+The idle target never applies during live work. Active figures vary with generated output, check duration and Windows scheduling. No manual garbage collection, window minimization or process restart was used to achieve the reported figures.
+
+## Earlier resource observations
 
 The table uses point samples from a single instrumented release session before the lazy renderer change. Each interval had the indicated number of live workers. Process membership can change between samples. CPU is a share of total logical processor capacity. Memory is private working set in MiB, including WebView2, CLI subprocesses and their observed descendants. Peaks are simultaneous samples. GPU allocations are separate and should not be added to RAM.
 
