@@ -191,10 +191,11 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db) {
             .to_lowercase();
         println!("{model}: {}", answer.chars().take(280).collect::<String>());
         for (file, typo, word) in FILES {
+            let correction = format!("{file}:1 replace {typo} with {word}");
             assert!(
-                answer.lines().any(|line| line.contains(file)
-                    && line.contains(typo)
-                    && line.replace(file, "").contains(word)),
+                answer
+                    .lines()
+                    .any(|line| line.trim().ends_with(&correction)),
                 "{model} missing {file} correction"
             );
         }

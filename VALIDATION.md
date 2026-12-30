@@ -4,11 +4,21 @@ Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Pri
 
 ## Phase 4K multi-model review
 
+### Live desktop check
+
+The Windows economy build used the official Codex 0.180.0, Claude Code 2.1.358 and Antigravity 1.6.6 CLIs. The local reviewer used Qwen3 4B Q4_K_M with llama.cpp b13810 Vulkan. Prism rehashed the installed engine and model and matched the existing capability result. The author was a seeded two-file spelling patch in a disposable Git project. All review, planning and repair responses were live.
+
+GPT-6 Luna, Claude Haiku 5.5, Gemini Helium Low and Qwen each reported both corrections. The same-provider Luna response and the local response with unknown publisher were advisory. The planner recognized the local model's Git path prefixes, grouped eight reports into two low-severity tasks and waited for a commit. Two Luna workers then edited separate files in separate worktrees at that commit. Each changed only its assigned file. The original patch, sibling files, staged and unstaged changes and private untracked file stayed intact.
+
+In the first run, 17 process samples captured both repairs over 12.2 seconds. The desktop averaged 65.4 MiB during that overlap. With local inference active, the process tree peaked at 5,479.6 MiB. After exit, the still-open desktop averaged **65.0 MiB** across 90 idle samples, with a 65.0 MiB peak. The gate measures private working set over one minute following 15 seconds of settling. The case checks routing, duplicate handling and isolation on a small fixture. It does not establish review quality on arbitrary projects. See [live reproduction instructions](tests/live/README.md).
+
+### Offline desktop checks
+
 The offline Windows desktop test confirmed three reviewers, including an advisory reader from the author's provider, on a two-file Git change. The fixture supplied three replies in reverse order. Only the last reply unlocked the planner. The synthesis input retained both reports of the same issue and omitted a private decision. A simulated planner proposed two independent fixes. Neither queued before the commit. Both queued from the matching commit. A later edit failed the launch check.
 
 With automatic commit detection enabled, the open desktop averaged **64.4 MiB** of idle private working set across 60 samples, peaking at **67.1 MiB**. This passed the 100 MiB mean target without a restart. The test set project capacity to zero. It measured the desktop with two queued jobs, without provider processes or active fixes.
 
-The separate manual case exercised **Check commit**. Unit tests cover qualified local choices, provider exclusivity, expired or unavailable capacity, policy restrictions, same-publisher independence, settings changes, overlapping files, risk, dependencies and acceptance scope. These tests do not establish live provider behavior, the quality of model-generated findings or performance under live load. See the [offline commands](tests/live/README.md).
+The separate manual case exercised **Check commit**. Unit tests cover qualified local choices, provider exclusivity, expired or unavailable capacity, policy restrictions, same-publisher independence, settings changes, overlapping files, risk, dependencies and acceptance scope.
 
 ## Phase 4J recovery retention and task reviews
 

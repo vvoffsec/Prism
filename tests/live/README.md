@@ -12,6 +12,20 @@ Run the Windows fixtures without `-Live`.
 
 Both exercise the real desktop, a temporary worktree and a real commit. They inject three review replies and a planner response with worker capacity set to zero. The first clicks **Check commit**. The second exercises automatic detection and samples idle private working set against 100 MiB. No CLI review calls or actual repair workers run.
 
+### Live review and parallel repairs
+
+Use an instrumented Blood window, the three signed-in CLIs and a Qwen3 4B Q4_K_M profile that passed Prism’s local capability test. Set `$engine` and `$weights` to that profile’s absolute paths. Run from a standalone PowerShell 7 terminal. The test hashes both files, reads the matching qualification record from the supplied state file and works in a fresh disposable profile.
+
+```powershell
+./desktop/build.ps1 -Fixture -UIOnly
+$evidence = Join-Path $env:LOCALAPPDATA 'dev.prism.workspace/state.json'
+./tests/live/acceptance.ps1 -Case panel_live -Live -Engine $engine -Weights $weights -Evidence $evidence
+```
+
+The driver seeds two misspelled fruit labels, confirms the review packet and checks four separate read-only answers. A successful round spends one review turn each on GPT-6 Luna, Claude Haiku 5.5, Gemini Helium Low and local Qwen3 4B. It uses Luna for synthesis and two repairs. It checks the planner’s two scopes before committing the fixture patch, then waits for automatic dispatch. Each worker must correct only its own label in a separate checkout. Nothing is merged into the fixture’s original checkout.
+
+The Rust driver checks overlapping repair jobs. The sampler also requires two running repair sessions and two Codex processes in the desktop process tree in a single sample. The same 100 MiB idle mean and 200 MiB spike gates apply after workers exit. Each invocation starts a new round and can consume more provider allowance.
+
 ## Phase 4J recovered file retention
 
 Use the same setup as Phase 4I. Run `./tests/live/acceptance.ps1 -Case file_expiry_ui` offline or `./tests/live/acceptance.ps1 -Case file_expiry -Live` for four GPT-6 Luna workers. Both cases first exercise Phase 4I, including restoration of all eight files. They move the four build outputs into recovery again, verify early protection, and backdate only disposable test records. Each workspace type covers an automatic deletion and a cancelled then confirmed manual deletion. The memory gate waits for four deleted copies and four restored temporary tests. The driver verifies unrelated content, staged and unstaged edits, restored tests and scratch files.

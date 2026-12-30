@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui','completion_ui','verification','cleanup_ui','cleanup','retention_ui','retention','project_files_ui','project_files','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui','panel_idle','panel_live','ownership','sources','toolchains','auto_files','file_expiry')][string]$Case,
     [switch]$Live, [ValidatePattern('^[a-f0-9]{32}$')][string]$ContinueHosted,
-    [string]$Evidence, [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev
+    [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev, [string]$Evidence
 )
 $ErrorActionPreference='Stop'
 if($Case -in 'hosted','blind_review','observation','verification','cleanup','retention','project_files','ownership','sources','toolchains','auto_files','file_expiry','panel_live' -and !$Live){throw 'The hosted run uses allowance. Pass -Live to opt in.'}
