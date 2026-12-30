@@ -1,6 +1,6 @@
 #requires -Version 7
 param(
-    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory')][string]$Case,
+    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review')][string]$Case,
     [switch]$Live, [ValidatePattern('^[a-f0-9]{32}$')][string]$ContinueHosted,
     [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev
 )
@@ -43,7 +43,7 @@ try{
     $failed=$p.ExitCode
     $driver=Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json
     if($Case -ne 'routing'){
-        $mode=if($Case -in 'profiles','capability_check'){'--local'}elseif($Case -eq 'memory'){'--ui-only'}else{"--$Case"}
+        $mode=if($Case -in 'profiles','capability_check','local_review'){'--local'}elseif($Case -in 'memory','phase3'){'--ui-only'}else{"--$Case"}
         node tests/live/report.mjs "$dir/load-$($driver.pid).csv" $mode
         if(!$failed -and $LASTEXITCODE){throw 'Memory gate failed.'}
     }

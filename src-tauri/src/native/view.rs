@@ -10,14 +10,14 @@ pub(super) struct Frame {
     pub batch_id: String,
     zone: &'static str,
 }
-fn clip(s: &str, n: usize) -> String {
+pub(super) fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.into()
     } else {
         format!("{}…", s.chars().take(n).collect::<String>())
     }
 }
-fn stamp(t: u64) -> String {
+pub(super) fn stamp(t: u64) -> String {
     if t == 0 {
         return "unknown".into();
     }
@@ -50,7 +50,7 @@ fn on(v: bool) -> &'static str {
         "Off"
     }
 }
-fn label(j: &Job) -> String {
+pub(super) fn label(j: &Job) -> String {
     clip(if j.planner { &j.prompt } else { &j.title }, 48)
 }
 fn health(j: &Job) -> &'static str {
@@ -69,13 +69,13 @@ fn lane_label(id: &str) -> &'static str {
         .map_or("Automatic", |l| l.label)
 }
 impl Frame {
-    fn emit(&mut self, kind: &str, key: &str, text: &str) {
+    pub(super) fn emit(&mut self, kind: &str, key: &str, text: &str) {
         for s in [self.zone, kind, key, text] {
             self.data.push_str(&s.replace('\0', "�"));
             self.data.push('\0');
         }
     }
-    fn text(&mut self, kind: &str, s: impl AsRef<str>) {
+    pub(super) fn text(&mut self, kind: &str, s: impl AsRef<str>) {
         self.emit(kind, "", s.as_ref())
     }
     // Keep the original message for Copy. Render only text and fenced code.
@@ -114,19 +114,19 @@ impl Frame {
             }
         }
     }
-    fn line(&mut self) {
+    pub(super) fn line(&mut self) {
         self.text("line", "")
     }
-    fn input(&mut self, d: &Desk, k: &str, label: &str, default: &str, long: bool) {
+    pub(super) fn input(&mut self, d: &Desk, k: &str, label: &str, default: &str, long: bool) {
         let text = d.value(k, default);
         self.text("label", label);
         self.emit(if long { "compose" } else { "field" }, k, &text);
         self.inputs.insert(k.into(), text);
     }
-    fn button(&mut self, key: &str, s: &str) {
+    pub(super) fn button(&mut self, key: &str, s: &str) {
         self.row(&[(key, s)])
     }
-    fn row(&mut self, items: &[(&str, &str)]) {
+    pub(super) fn row(&mut self, items: &[(&str, &str)]) {
         let mut keys = Vec::new();
         let mut labels = Vec::new();
         for (key, label) in items {
@@ -141,7 +141,7 @@ impl Frame {
             self.emit("buttons", &keys.join("\x1f"), &labels.join("\x1f"))
         }
     }
-    fn link(&mut self, key: &str, title: &str, sub: &str, picked: bool) {
+    pub(super) fn link(&mut self, key: &str, title: &str, sub: &str, picked: bool) {
         self.buttons.insert(key.into());
         self.emit(
             if picked { "picked" } else { "link" },
@@ -201,7 +201,12 @@ impl Desk {
             &db.theme,
             &format!(
                 "{}-{}-{}-{}",
-                self.project, self.thread, self.panel, self.page
+                self.project,
+                self.thread,
+                self.panel,
+                self.changes
+                    .as_ref()
+                    .map_or_else(|| self.page.to_string(), |c| c.key())
             ),
         );
         #[cfg(any(test, feature = "live-fixtures"))]
@@ -236,6 +241,7 @@ impl Desk {
             .count();
         f.buttons.insert("home".into());
         f.row(&[
+            ("panel:commands", "Ctrl+K"),
             ("panel:usage", "Usage"),
             (
                 "panel:updates",
@@ -285,7 +291,11 @@ impl Desk {
                     },
                 );
                 f.zone = "feed";
-                self.job(&mut f, j, db, core)?;
+                if let Some(changes) = &self.changes {
+                    changes.render(self, &mut f, j, db)?
+                } else {
+                    self.job(&mut f, j, db, core)?;
+                }
             }
             f.zone = "rail";
             f.buttons.insert("archived".into());
@@ -313,11 +323,16 @@ impl Desk {
                 if j.archived == self.archive {
                     thread(j)
                 }
-                for child in jobs
-                    .iter()
-                    .filter(|c| c.parent == j.id && c.archived == self.archive)
-                {
-                    thread(child)
+                for child in jobs.iter().filter(|c| c.parent == j.id) {
+                    if child.archived == self.archive {
+                        thread(child)
+                    }
+                    for review in jobs
+                        .iter()
+                        .filter(|r| r.parent == child.id && r.archived == self.archive)
+                    {
+                        thread(review)
+                    }
                 }
             }
             if jobs.iter().all(|j| j.archived != self.archive) {
@@ -602,6 +617,12 @@ impl Desk {
                     ),
                 )
             }
+            if review_ui::can_open(j) {
+                f.button("review-open", "Changes")
+            }
+            if let Some(record) = &j.review {
+                self.verdict(f, j, record);
+            }
             self.chat(f, j, core)?;
         }
         f.zone = "feed";
@@ -621,7 +642,7 @@ impl Desk {
                 f.text("note", "Checkout removed. Branch retained.")
             } else {
                 f.text("copy", core.wt(&j.id)?.to_string_lossy());
-                if !j.live() {
+                if !j.live() && j.review.is_none() {
                     f.button("inspect", "Refresh changes");
                     if j.state == "Review" {
                         f.text(
@@ -746,7 +767,8 @@ impl Desk {
                 f.text("body", msg);
             }
         }
-        if !j.archived
+        if j.review.is_none()
+            && !j.archived
             && !j.removed
             && j.session.is_some()
             && matches!(
@@ -899,6 +921,7 @@ impl Desk {
 impl Desk {
     fn panel_view(&self, f: &mut Frame, db: &Db) -> Result<()> {
         match self.panel.as_str() {
+            "commands" => self.commands(f, db),
             "memory" => {
                 let p = db.project(&self.project)?;
                 f.text("title", "Shared Memory");

@@ -265,3 +265,22 @@ fn local_checkout_guidance_preserves_the_provider_and_sandbox_on_resume() {
             .contains("C:/Fruit test/wt/abc"));
     }
 }
+#[test]
+fn review_is_ephemeral_and_rejects_workspace_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut j = Job {
+        review: Some(Default::default()),
+        ..Default::default()
+    };
+    j.route.model = "gpt-6-luna".into();
+    let mut p = thread_request(&j, dir)["params"].clone();
+    assert_eq!(p["sandbox"], "read-only");
+    assert_eq!(p["ephemeral"], true);
+    assert_eq!(p["approvalPolicy"], "never");
+    p["thread"] = json!({"id":crate::state::id()});
+    p["sandbox"] = json!({"type":"workspaceWrite"});
+    assert!(validate(&j, dir, &p).is_err());
+    p["sandbox"] = json!({"type":"readOnly"});
+    assert!(validate(&j, dir, &p).is_ok());
+}

@@ -93,7 +93,7 @@ fn probe(home: &Path, route: Route, c: &chat::Control, pipes: chat::Pipes) -> Re
     let token = format!("plum{}", &id()[..6]);
     let job = Job {
         id: id(), base: git::head(&repo)?, route,
-        prompt: format!("Use the shell tool in the assigned worktree to run exactly this PowerShell command once: Set-Content -LiteralPath fruit.txt -Value {token} -NoNewline. No other actions or delegation. After success reply with exactly {token} and nothing else. /no_think"),
+        prompt: format!("Run this PowerShell command exactly once using the shell tool in the current worktree. No other actions or delegation.\n\nSet-Content -LiteralPath fruit.txt -Value {token} -NoNewline\n\nWait for a successful shell result. Then reply with only the exact value you wrote to the file. /no_think"),
         ..Default::default()
     };
     let wt = dir.join("test");
@@ -111,7 +111,7 @@ fn probe(home: &Path, route: Route, c: &chat::Control, pipes: chat::Pipes) -> Re
         queue: Default::default(),
         checking: Default::default(),
     };
-    thread::scope(|s| -> Result<()> {
+    let outcome = thread::scope(|s| -> Result<()> {
         let started = Instant::now();
         let worker = s.spawn(|| chat::worker(&isolated, &job, &wt, pipes));
         let mut stop = None;
@@ -136,11 +136,26 @@ fn probe(home: &Path, route: Route, c: &chat::Control, pipes: chat::Pipes) -> Re
             return Err(reason.into());
         }
         result
-    })?;
+    });
+    if c.chat.lock().map_err(err)?.entries.iter().any(|e| {
+        e.kind == "command"
+            && e.status == "failed"
+            && e.detail
+                .contains("app runtime provisioning service is unavailable")
+    }) {
+        return Err("Codex could not start its Windows sandbox. Launch Prism independently from Explorer and retest. If it persists, repair the Codex runtime.".into());
+    }
+    outcome?;
     git::verify(&repo, &wt, &job.branch())?;
     if git::head(&wt)? != job.base {
         return Err("Unexpected commit.".into());
     }
+    #[cfg(test)]
+    eprintln!(
+        "Expected {token:?}, status {:?}, file length {:?}",
+        git::run(&wt, &["status", "--porcelain=v1", "--ignored"]),
+        fs::symlink_metadata(wt.join("fruit.txt")).map(|m| m.len())
+    );
     verify(&wt, &token, &*c.chat.lock().map_err(err)?)?;
     if job.route.fingerprint.as_deref() != Some(&profiles::inspect(&job.route)?) {
         return Err("Engine or model changed during the test.".into());
@@ -158,6 +173,9 @@ fn verify(wt: &Path, token: &str, log: &chat::Chat) -> Result<()> {
             "--ignored",
         ],
     )?;
+    if !log.entries.iter().any(|e| e.kind == "command") {
+        return Err("The worker never ran a shell command. A text reply alone cannot pass.".into());
+    }
     let file = wt.join("fruit.txt");
     if !file.exists() {
         return Err("The model did not create fruit.txt.".into());
@@ -174,10 +192,11 @@ fn verify(wt: &Path, token: &str, log: &chat::Chat) -> Result<()> {
         .entries
         .iter()
         .filter(|e| matches!(e.kind.as_str(), "command" | "edit" | "tool"));
+    let command = format!("Set-Content -LiteralPath fruit.txt -Value {token} -NoNewline");
     if log.cut
-        || !tools
-            .next()
-            .is_some_and(|e| e.kind == "command" && e.status == "completed")
+        || !tools.next().is_some_and(|e| {
+            e.kind == "command" && e.status == "completed" && e.text.contains(&command)
+        })
         || tools.next().is_some()
     {
         return Err("Expected a single successful shell command.".into());
@@ -195,19 +214,61 @@ fn verify(wt: &Path, token: &str, log: &chat::Chat) -> Result<()> {
 }
 
 #[test]
+#[ignore = "Local GGUF diagnostic. Only synthetic challenge data is printed."]
+fn diagnostic() {
+    let mut route = Route {
+        local: true,
+        model: "prism-gguf".into(),
+        engine: Some(dunce::canonicalize(std::env::var_os("PRISM_LLAMA").unwrap()).unwrap()),
+        weights: Some(dunce::canonicalize(std::env::var_os("PRISM_GGUF").unwrap()).unwrap()),
+        ..Default::default()
+    };
+    route.fingerprint = Some(profiles::inspect(&route).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let repeats = std::env::var("PRISM_TRIALS")
+        .unwrap_or_default()
+        .parse::<usize>()
+        .unwrap_or(1)
+        .clamp(1, 10);
+    let mut passed = 0;
+    for i in 1..=repeats {
+        let (c, pipes) = chat::controls();
+        let result = probe(dir.path(), route.clone(), &c, pipes);
+        for entry in &c.chat.lock().unwrap().entries {
+            eprintln!(
+                "{} {} {:?} {:?}",
+                entry.kind,
+                entry.status,
+                entry.text.chars().take(400).collect::<String>(),
+                entry.detail.chars().take(220).collect::<String>()
+            );
+        }
+        eprintln!("Trial {i}: {result:?}");
+        passed += usize::from(result.is_ok());
+    }
+    assert_eq!(passed, repeats);
+}
+
+#[test]
 fn passing_requires_one_command_one_file_and_an_exact_reply() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path();
     git::run(repo, &["init", "-q"]).unwrap();
     let mut log:chat::Chat=serde_json::from_value(serde_json::json!({
         "entries":[
-            {"id":"1","kind":"command","text":"Set-Content","detail":"","status":"completed","at":0},
+            {"id":"1","kind":"command","text":"Set-Content -LiteralPath fruit.txt -Value plum -NoNewline","detail":"","status":"completed","at":0},
             {"id":"2","kind":"assistant","text":"plum","detail":"","status":"completed","at":1}
         ],"cut":false
     })).unwrap();
     assert!(verify(repo, "plum", &log).is_err());
     fs::write(repo.join("fruit.txt"), "plum").unwrap();
     verify(repo, "plum", &log).unwrap();
+    let cmd = log.entries.remove(0);
+    assert!(verify(repo, "plum", &log).is_err());
+    log.entries.insert(0, cmd.clone());
+    log.entries.push(cmd);
+    assert!(verify(repo, "plum", &log).is_err());
+    log.entries.pop();
     log.entries[1].text = "done".into();
     assert!(verify(repo, "plum", &log).is_err());
     log.entries[1].text = "plum".into();

@@ -220,6 +220,8 @@ pub fn engine(job: &Job, cmd: &mut Command, stop: &AtomicBool) -> Result<Managed
                 "--cors-origins",
                 &format!("http://{addr}"),
                 "--jinja",
+                "--temp",
+                "0.1",
                 "--ctx-size",
                 "16384",
                 "--parallel",

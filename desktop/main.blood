@@ -9,6 +9,8 @@ extern service Wire {
 
 enum Msg {
     Navigation
+    Focus(ui.Id)
+    Choose
     Click(str)
     Edit(u64, str)
     Copy(u64)
@@ -106,6 +108,14 @@ fn request(s: Desktop, action: str) -> std.bytes.Bytes {
 fn on(mut s: Desktop, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if !s.pending {
         match move msg {
+            .Choose => {
+                let i=tag(s,"search")
+                if i>0 {
+                    let at=first_result(s,s.rows[i+7],i+8)
+                    if at>0 {s.action=s.rows[at+2].clone()}
+                }
+            }
+            .Focus(id) => cmds.focus(id)
             .Navigation => s.nav_open = !s.nav_open
             .Click(key) => { s.nav_open = false
                 s.action = move key }
@@ -275,6 +285,27 @@ fn actions(mut v: ui.View<Msg>, p: Palette, keys: str, values: str) {
         button(mut v,p,"b${n}",labels[n],.Click(move name),accent)
     }
 }
+fn lower(b:u8) -> u8 { if b>=65 && b<=90 {b+32}else{b} }
+fn matches(label:[u8], query:[u8]) -> bool {
+    if query.len()==0 {return true}
+    if query.len()>label.len() {return false}
+    let start=0u64
+    while start+query.len()<=label.len() {
+        let n=0u64
+        while n<query.len() && lower(label[start+n])==lower(query[n]) {n+=1}
+        if n==query.len() {return true}
+        start+=1
+    }
+    false
+}
+fn first_result(s: Desktop, query:str, start:u64) -> u64 {
+    let n=start
+    while n+3<s.rows.len() {
+        if s.rows[n]=="dialog" && (s.rows[n+1]=="buttons" || s.rows[n+1]=="link") && matches(s.rows[n+3],query) { return n }
+        n+=4
+    }
+    0u64
+}
 fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
     let kind = s.rows[i+1]
     let key = s.rows[i+2]
@@ -282,6 +313,21 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
     let area = s.rows[i]
     if kind=="composer" || kind=="history" || kind=="modal" || kind=="child" {return}
     if kind == "date" {return}
+    if kind == "search" {text(mut v,value,13.0,p.accent,ui.FACE_SEMIBOLD)
+        return}
+    if area=="dialog" && (kind=="buttons" || kind=="link") {
+        let search=tag(s,"search")
+        if search>0 && i>search && !matches(value,s.rows[search+7]) {return}
+    }
+    if kind=="added" || kind=="deleted" || kind=="context" {
+        let st = v.style(ui.Style { radius:3.0, hover_bg:.Some(color(p.hover)) })
+        let ink = if kind=="added" {p.positive}else if kind=="deleted"{p.warn}else{p.soft}
+        v.col_ix(i,ui.Box { style:st,pad:ui.Insets.xy(4.0,2.0) }) {mut v =>
+            v.on_click(.Click(key.clone()))
+            text(mut v,value,12.5,ink,ui.FACE_MONO)
+        }
+        return
+    }
     if kind == "heading" {text(mut v,value,21.0,p.label,16u8)}
     else if kind == "threads" || kind == "title" {
         v.row("heading${i}",ui.Box {h:fixed(31.0),align:.Center}) {mut v =>
@@ -369,6 +415,9 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
         } else {
             v.row("input${key}",ui.Box { align: .Center, h: fixed(if kind=="compose" {38.0}else{31.0}), gap: 8.0 }) { mut v =>
                 v.field(key, if s.rows[i-1]=="Message coordinator" { "Describe the work…" } else if s.rows[i-1]=="Message worker" { "Continue this conversation…" } else { "" }, value, ui.FieldSpec { h: fixed(if kind=="compose" {36.0}else{31.0}), style: st }, { move t => .Edit(i+3, move t) })
+                if key=="command-query" {
+                    v.on_key(.Enter,ui.Mods {},.Choose)
+                }
                 if kind == "compose" {
                     if s.rows[i] == "bottom" {
                         if s.rows[i-1] == "Message worker" { v.on_key(.Enter,ui.Mods {},.Click("reply")) }
@@ -455,8 +504,9 @@ fn top(mut v:ui.View<Msg>,s:Desktop,p:Palette,project:str) {
         else if s.hint!="" {text(mut v,s.hint,13.0,p.positive,ui.FACE_REGULAR)}
         let i = tag(s,"layout")+4u64
         let labels = split(s.rows[i+3],31)
+        command(mut v,p,"panel:commands","Ctrl+K","")
         command(mut v,p,"panel:usage","Usage","panel:usage")
-        if labels.len()>1 {command(mut v,p,"panel:updates",labels[1],"panel:updates")}
+        if labels.len()>2 {command(mut v,p,"panel:updates",labels[2],"panel:updates")}
         command(mut v,p,"theme","",if s.rows[2]=="light" {"moon"}else{"theme"})
         command(mut v,p,"add","Add project","add")
     }
@@ -491,6 +541,11 @@ fn draw(s: Desktop, mut v: ui.View<Msg>) {
     let right = if compact {242.0}else{clamp(width*0.21,236.0,312.0)}
     let compose = v.style(ui.Style { bg:.Some(color(p.field)),border_w:1.0,border:.Some(color(p.line)),radius:6.0 })
     v.stack("root",ui.Box {h:.Fill}) {mut v =>
+        if tag(s,"modal")==0 {
+            v.key(.Char { ch: 'k' },ui.Mods {ctrl:true},.Click("panel:commands"))
+            v.key(.Char { ch: 'k' },ui.Mods {cmd:true},.Click("panel:commands"))
+            v.key(.Char { ch: 'p' },ui.Mods {ctrl:true,shift:true},.Click("panel:commands"))
+        }
         v.col("page",ui.Box { h:.Fill,style:paper }) { mut v =>
             top(mut v,s,p,s.rows[meta+3])
             if mode == "workspace" {
@@ -558,7 +613,7 @@ fn draw(s: Desktop, mut v: ui.View<Msg>) {
         if compact && s.nav_open && mode=="workspace" && tag(s,"modal")==0 {
             let layer = v.style(ui.Style {overlay:true})
             v.row("mobile-nav",ui.Box {style:layer,h:.Fill,pad:ui.Insets {top:44.0,left:0.0,right:0.0,bottom:0.0}}) {mut v =>
-                v.on_key(.Escape,ui.Mods {},.Navigation)
+                v.key(.Escape,ui.Mods {},.Navigation)
                 navigation(mut v,s,p,200.0)
                 v.col("dismiss",ui.Box {h:.Fill}) {mut v => v.on_click(.Navigation)}
             }
@@ -566,7 +621,7 @@ fn draw(s: Desktop, mut v: ui.View<Msg>) {
         if tag(s,"modal")>0 {
             let dim = v.style(ui.Style {overlay:true,bg:.Some(ui.Color.from_rgb(0x100E0A,0.396))})
             v.row("overlay",ui.Box {h:.Fill,style:dim}) {mut v =>
-                v.on_key(.Escape,ui.Mods {},.Click("panel:"))
+                v.key(.Escape,ui.Mods {},.Click("panel:"))
                 v.col("shade",ui.Box {h:.Fill}) {mut v => v.on_click(.Click("panel:"))}
                 v.rect("divider",ui.Box {w:fixed(1.0),h:.Fill,style:rule})
                 v.scroll("drawer${s.rows[3]}",ui.Box {w:fixed(425.0),h:.Fill,style:paper,pad:ui.Insets.all(20.0),gap:12.0}) { mut v =>
@@ -586,6 +641,7 @@ pub fn main() -> u8 {
         let _ = win.font(16u8,"Georgia",0u8)
         let _ = win.font(17u8,"Georgia",3u8)
         let scene = ui.Scene.open<Msg>(512,1160.0,720.0)
+        let previous = ui.Id.none()
         let events = std.buf.filled<ui.engine.HostEvent>(32,ui.engine.HostEvent { kind: 0,mods: 0,a: 0,b: 0,t_ns: 0 })
         loop {
             if s.expand > 0 {
@@ -606,11 +662,17 @@ pub fn main() -> u8 {
             let count = Wire.poll(mut data.slice_mut(0,4_194_304))
             if count == -2 { continue }
             if count < 0 { return 3 }
+            let search_focus = false
+            let restore = false
             let follow = false
             if count > 0 {
                 let old_page = if s.rows.len()>0 {s.rows[3].clone()} else {""}
+                let was_dialog = tag(s,"modal")>0
                 let streaming = !s.pending
                 if !receive(mut s,data.view_range(0,count.to_u64())) { return 4 }
+                if !was_dialog && tag(s,"modal")>0 {previous = scene.focused()}
+                search_focus = !was_dialog && tag(s,"search")>0
+                restore = was_dialog && tag(s,"modal")==0
                 if tag(s,"history")>0 && tag(s,"modal")==0 {
                     follow = old_page!=s.rows[3]
                     if !follow && streaming {
@@ -635,6 +697,11 @@ pub fn main() -> u8 {
                 let kind = scene.step_host_with(s,mut win,draw)
                 if !(kind is ui.engine.FrameKind.Idle) || win.has_pending_submit() {
                     let _ = win.present(mut scene,kind,scene.wants_frame())
+                    if restore {ui.dispatch_with(mut scene,mut s,.Focus(previous),draw,on)}
+                    if search_focus {
+                        let input=ui.key("root").child("overlay").child("drawer${s.rows[3]}").child("inputcommand-query").child("command-query")
+                        ui.dispatch_with(mut scene,mut s,.Focus(input),draw,on)
+                    }
                     // This point is inside the document at every supported window size.
                     if follow {scene.input_with(mut s,.Wheel {x:380.0,y:180.0,dy:1000000.0},draw,on)}
                     if s.testing && count > 0 && !Wire.send("@seen") { return 6 }

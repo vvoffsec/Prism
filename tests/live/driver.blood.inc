@@ -21,5 +21,18 @@ if count > 0 && s.testing {
         }
         i += 4
     }
-    if action != "" { ui.dispatch_with(mut scene,mut s,.Click(move action),draw,on) }
+    if action == "panel:commands" {
+        scene.input_with(mut s,.Key {key:.Tab,mods:ui.Mods {}},draw,on)
+        if scene.focused().is_none() {return 10}
+        scene.input_with(mut s,.Key { key:.Char {ch:'k'},mods:ui.Mods {ctrl:true} },draw,on)
+    } else if action == "@alternate" {
+        if previous.is_none() || scene.focused().bits!=previous.bits {return 11}
+        scene.input_with(mut s,.Key { key:.Char {ch:'p'},mods:ui.Mods {ctrl:true,shift:true} },draw,on)
+    } else if action == "@changes" {
+        scene.input_with(mut s,.Key {key:.Char {ch:'c'},mods:ui.Mods {}},draw,on)
+        scene.input_with(mut s,.Key {key:.Char {ch:'h'},mods:ui.Mods {}},draw,on)
+        scene.input_with(mut s,.Key {key:.Enter,mods:ui.Mods {}},draw,on)
+    } else if action == "@escape" {
+        scene.input_with(mut s,.Key { key:.Escape,mods:ui.Mods {} },draw,on)
+    } else if action != "" { ui.dispatch_with(mut scene,mut s,.Click(move action),draw,on) }
 }

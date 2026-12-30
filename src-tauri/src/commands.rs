@@ -370,6 +370,9 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
             let redirect = {
                 let d = core.db.lock().map_err(err)?;
                 let j = d.job(&id)?;
+                if j.review.is_some() {
+                    return Err("Reviewer sessions are read-only.".into());
+                }
                 let p = d.project(&j.project)?;
                 if crate::routing::rule_request(&text) {
                     return Err("Use Routing Rules to preview this edit with Codex.".into());
@@ -437,7 +440,8 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
                 let p = d.project(&j.project)?.clone();
                 (j, p)
             };
-            if j.live()
+            if (j.review.is_some() && !matches!(action, Remove { .. }))
+                || j.live()
                 || j.state == "Queued"
                 || j.removed
                 || j.state == "Interrupted" && matches!(action, Remove { .. })

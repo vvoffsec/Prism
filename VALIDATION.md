@@ -2,9 +2,30 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
-## Local capability testing and Phase 3
+## Phase 3 and the local qualification retest
 
-On the same Windows x64 laptop, the native profile tester ran two real Codex app-server turns with local llama.cpp inference in separate disposable Git repositories. No hosted model calls were made in this round. Neither model passed the randomized edit. Both profiles remained manual-only after reloading their QA state. The initial diagnostic combined missing files, additional changes and incorrect contents. Later builds distinguish those cases. The earlier 4B success on a prescribed command is recorded below. A qualifying live run is still outstanding.
+The original failures did not preserve enough detail for a retrospective diagnosis. Fresh controlled runs isolated two distinct failures. Qwen3 0.6B Q8_0 CPU returned the randomized value without using a tool. After the changes it echoed the command, still without a tool call or file. Qwen3 4B Q4_K_M Vulkan issued the right command, but Codex reported an unavailable Windows app runtime provisioning service. An independent sandbox echo reproduced that failure without any model. Launching the standalone CLI without the parent Codex desktop instance registration restored sandboxed commands. The shipping app leaves the CLI sandbox and the caller’s environment settings intact. Use a standalone launch for testing.
+
+Local coding turns now have a shorter tool-use instruction, a separate command line in the challenge and a llama.cpp temperature setting of 0.1. These changes were tested together. The registration issue also reproduced with the shorter instructions. There is no evidence that sampling alone fixed it.
+
+| Run | Outcome | Idle samples | Mean private working set | Peak private working set |
+| --- | --- | ---: | ---: | ---: |
+| 4B independent randomized probes | 3/3 passed in 352.73 s | — | — | — |
+| 4B native capability button | Passed | 91 | 63.1 MiB | 63.1 MiB |
+| Native keyboard, review and stale feedback | Passed | 78 | 63.3 MiB | 63.4 MiB |
+| Shared Memory retest | Passed | 76 | 62.9 MiB | 63.0 MiB |
+| 4B read-only review | Passed | 90 | 63.9 MiB | 63.9 MiB |
+| 4B review with text-only result gate | Passed | 93 | 63.5 MiB | 63.5 MiB |
+
+Each probe used a fresh checkout and value. All three traces showed the prescribed command. The native run additionally enforced the command text in the verifier. The test still requires the exact file bytes, a single successful shell command without manual approval, no extra files or staging, unchanged branch and HEAD, an exact final response and matching runtime and weight hashes. No production profile was granted a pass. These are narrow capability checks on one Windows laptop. The native challenge peaked at 5,667.6 MiB of private working set including the CLI and inference process. Idle private commit averaged 131.8 MiB.
+
+The Phase 3 window fixture sends keyboard events through the Blood scene, checks that Escape restores focus, filters commands by typing and opens Changes with Enter. It uses a suspended queue for the outbound feedback and synthetic verdict. It verifies the patch preview excludes the unselected new file, memory, private instructions and earlier notes. Git tests cover combined changes, renames, binary and large file exclusions and stale snapshots. The local reviewer test uses a synthetic author and an actual local model through the Codex CLI. It correctly identified the wrong fruit in list.txt at line 1. The reviewer checkout stayed clean at the base commit and the original worktree retained its edit. The second run also found the mismatch but ended with a redundant correction that repeated the desired value on both sides. The text-only gate checks the transcript and checkout, not the quality of the judgment. No hosted models were used in these tests.
+
+The final keyboard, memory and local review fixtures ran in overlapping time windows, with separate profiles and process trees. The gate measures the first full minute after a 15-second cooldown without restarting Prism. All 56 default Rust tests and six memory reporter tests passed. The Windows release and both optional feature configurations compiled.
+
+## Earlier local capability testing and Shared Memory
+
+On the same Windows x64 laptop, the native profile tester ran two real Codex app-server turns with local llama.cpp inference in separate disposable Git repositories. No hosted model calls were made in this round. Neither model passed the randomized edit. Both profiles remained manual-only after reloading their QA state. The initial diagnostic combined missing files, additional changes and incorrect contents. Later builds distinguish those cases. The earlier 4B success on a prescribed command is recorded below. The subsequent retest is reported above.
 
 | Run | Outcome | Idle samples | Mean private working set | Peak private working set |
 | --- | --- | ---: | ---: | ---: |

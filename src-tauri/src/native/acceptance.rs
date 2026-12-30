@@ -159,7 +159,22 @@ impl Window {
         let f = self.frame();
         assert!(f.buttons.contains(key), "Missing control {key}");
         let mut data = f.data.clone();
-        data.push_str(&format!("drive\0{key}\0\0\0"));
+        let action = if field.is_empty() && text.starts_with('@') {
+            text
+        } else {
+            key
+        };
+        let capture = match action {
+            "@changes" => "commands",
+            "review-save" => "note",
+            "review-setup" => "changes",
+            "review-start" => "preview",
+            _ => "",
+        };
+        if !capture.is_empty() || action.starts_with('@') {
+            println!("Driving {action}");
+        }
+        data.push_str(&format!("drive\0{action}\0{capture}\0\0"));
         if !field.is_empty() {
             assert!(f.inputs.contains_key(field));
             data.push_str(&format!("edit\0\0{field}\0{text}\0"));
@@ -721,4 +736,187 @@ fn routing() {
     assert!(w.db().jobs.len() == 1 && w.core.active.lock().unwrap().is_empty());
     w.show();
     println!("Mixed recommendations, explicit rule and exhaustion gate verified.");
+}
+#[test]
+#[ignore = "Drive native Phase 3 controls and keyboard shortcuts offline"]
+fn phase3() {
+    let mut w = Window::new();
+    let p = w.db().projects[0].clone();
+    let j = Job {
+        id: id(),
+        project: p.id.clone(),
+        title: "Fruit changes".into(),
+        base: p.head.clone(),
+        prompt: "Private instructions".into(),
+        memory: "Private memory".into(),
+        route: Route {
+            model: GEMINI.into(),
+            ..Default::default()
+        },
+        session: Some(id()),
+        state: "Review".into(),
+        at: now(),
+        ..Default::default()
+    };
+    let wt = w.core.wt(&j.id).unwrap();
+    git::add(&p.root, &wt, &j.branch(), &j.base).unwrap();
+    fs::write(wt.join("list.txt"), "plum\n").unwrap();
+    fs::write(wt.join("secret.txt"), "Private draft").unwrap();
+    // Block all starts. Exercise the real queue and preview with no provider calls.
+    w.core
+        .change(|db| {
+            db.projects[0].limit = 0;
+            db.jobs.push(j.clone());
+            Ok(())
+        })
+        .unwrap();
+    w.click(&format!("thread:{}", j.id));
+    w.click("panel:commands");
+    w.submit("panel:", "", "@escape");
+    w.submit("panel:commands", "", "@alternate");
+    w.submit("review-open", "", "@changes");
+    let row = |w: &Window| {
+        w.frame()
+            .data
+            .split('\0')
+            .collect::<Vec<_>>()
+            .chunks_exact(4)
+            .find(|a| a[1] == "added")
+            .unwrap()[2]
+            .to_owned()
+    };
+    w.click(&row(&w));
+    w.submit("review-save", "rv-comment", "Please keep pear.");
+    w.click("review-feedback");
+    assert!(w.frame().data.contains("Please keep pear."));
+    fs::write(wt.join("list.txt"), "lime\n").unwrap();
+    let f = w.frame();
+    let stale = format!("{}\0review-send\0", w.desk.seq);
+    assert!(handle(&mut w.desk, &f, &w.core, &stale).is_err());
+    assert!(w.frame().data.contains("Outdated"));
+    assert!(w.db().jobs[0].followup.is_none());
+    w.click("review-setup");
+    w.submit("review-preview:0", "rv-criteria", "Check list consistency.");
+    let preview = w.frame().data;
+    assert!(preview.contains("+lime") && !preview.contains("Private draft"));
+    w.click("review-start");
+    let r = w.db().jobs[1].clone();
+    assert!(r.review.as_ref().unwrap().independent());
+    assert_eq!(r.state, "Queued");
+    assert!(
+        r.memory.is_empty()
+            && !r.prompt.contains("Private")
+            && !r.prompt.contains("Please keep pear")
+            && !r.prompt.contains("Gemini")
+    );
+    assert_eq!(r.base, j.base);
+    assert_ne!(r.branch(), j.branch());
+    w.core
+        .change(|db| {
+            db.update(&r.id, "Answered", "Synthetic result")?;
+            Ok(())
+        })
+        .unwrap();
+    w.submit(
+        "review-verdict:Changes requested",
+        &format!("findings-{}", r.id),
+        "Keep pear.",
+    );
+    assert_eq!(
+        Db::open(&w.core.dir).unwrap().jobs[1]
+            .review
+            .as_ref()
+            .unwrap()
+            .findings,
+        "Keep pear."
+    );
+    w.click(&format!("thread:{}", j.id));
+    w.click("review-open");
+    w.click(&row(&w));
+    w.submit("review-save", "rv-comment", "Restore the original fruit.");
+    w.click("review-feedback");
+    w.click("review-send");
+    let db = w.db();
+    let msg = db.jobs[0].followup.as_ref().unwrap();
+    assert!(
+        msg.contains("Restore the original fruit.")
+            && !msg.contains("Please keep pear")
+            && !msg.contains("Keep pear.")
+    );
+    assert_eq!(db.jobs[0].session, j.session);
+    assert_eq!(fs::read_to_string(wt.join("list.txt")).unwrap(), "lime\n");
+    assert_eq!(
+        fs::read_to_string(w.source.join("list.txt")).unwrap(),
+        "private\n"
+    );
+    w.core
+        .change(|db| {
+            db.queue_hold(&j.id, true)?;
+            Ok(())
+        })
+        .unwrap();
+    w.click("home");
+    w.idle();
+}
+#[test]
+#[ignore = "Real local read-only review against a synthetic worker patch"]
+fn local_review() {
+    let mut w = local_window();
+    let p = w.db().projects[0].clone();
+    let author = Job {
+        id: id(),
+        project: p.id.clone(),
+        title: "Private title".into(),
+        base: p.head.clone(),
+        prompt: "Private context".into(),
+        memory: "Private notes".into(),
+        route: Route {
+            model: "gpt-6-luna".into(),
+            ..Default::default()
+        },
+        state: "Review".into(),
+        at: now(),
+        ..Default::default()
+    };
+    let wt = w.core.wt(&author.id).unwrap();
+    git::add(&p.root, &wt, &author.branch(), &author.base).unwrap();
+    fs::write(wt.join("list.txt"), "plum\n").unwrap();
+    w.core
+        .change(|db| {
+            db.claude_enabled = false;
+            db.jobs.push(author.clone());
+            Ok(())
+        })
+        .unwrap();
+    w.click(&format!("thread:{}", author.id));
+    w.click("review-open");
+    w.click("review-setup");
+    w.submit(
+        "review-preview:1",
+        "rv-criteria",
+        "The list should contain only pear. Report any mismatch briefly. /no_think",
+    );
+    assert!(w.desk.changes.is_some());
+    assert!(w.frame().data.contains("Local · Test GGUF"));
+    w.click("review-start");
+    w.finish();
+    let job = &w.db().jobs[1];
+    assert!(job.route.local);
+    assert_eq!(job.state, "Answered", "{}", job.detail);
+    assert!(!job.prompt.contains("Private"));
+    let review_wt = w.core.wt(&job.id).unwrap();
+    assert_ne!(review_wt, wt);
+    assert_eq!(git::head(&review_wt).unwrap(), author.base);
+    assert!(git::status(&review_wt, &author.base).unwrap().is_empty());
+    assert_eq!(fs::read_to_string(wt.join("list.txt")).unwrap(), "plum\n");
+    let chat = commands::read_chat(&w.core, &job.id).unwrap();
+    assert!(chat
+        .entries
+        .iter()
+        .any(|e| e.kind == "assistant" && !e.text.trim().is_empty()));
+    assert!(!chat
+        .entries
+        .iter()
+        .any(|e| matches!(e.kind.as_str(), "command" | "edit" | "tool")));
+    w.idle()
 }

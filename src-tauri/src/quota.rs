@@ -179,7 +179,8 @@ impl Db {
             || j.route.local
             || !self.auto_resume
             || !cap.models.contains(&j.route.model)
-            || (interrupted && (j.planner || j.state != "Running" || j.session.is_none()))
+            || (interrupted
+                && (j.planner || j.review.is_some() || j.state != "Running" || j.session.is_none()))
             || (!interrupted && j.state != "Checking")
         {
             return Ok(false);

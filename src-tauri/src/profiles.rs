@@ -18,6 +18,7 @@ pub struct TestResult {
     pub failure: Option<String>,
 }
 
+const TEST_VERSION: u32 = 2;
 impl Db {
     pub fn qualified(&self, route: &Route) -> bool {
         route.local
@@ -26,14 +27,14 @@ impl Db {
                     && self
                         .local_tests
                         .get(key)
-                        .is_some_and(|t| t.version == 1 && t.failure.is_none())
+                        .is_some_and(|t| t.version == TEST_VERSION && t.failure.is_none())
             })
     }
     pub fn record_test(&mut self, key: String, failure: Option<String>) {
         self.local_tests.insert(
             key,
             TestResult {
-                version: 1,
+                version: TEST_VERSION,
                 at: now(),
                 failure,
             },

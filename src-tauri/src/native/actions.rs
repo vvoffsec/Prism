@@ -124,6 +124,7 @@ impl Desk {
             self.picker.clear()
         }
         match op {
+            _ if op.starts_with("review-") => self.review_action(core, &db, op, arg)?,
             "home" => self.open("", ""),
             "test-model" => {
                 let route = db.selected();

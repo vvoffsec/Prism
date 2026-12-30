@@ -156,6 +156,10 @@ impl Plan {
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<crate::review::Comment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<crate::review::Record>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub memory: String,
     #[serde(default)]
@@ -366,6 +370,7 @@ impl Db {
     pub fn reply(&mut self, id: &str, text: String) -> Result<()> {
         let j = self.job(id)?;
         if j.planner
+            || j.review.is_some()
             || j.archived
             || j.removed
             || j.session.is_none()

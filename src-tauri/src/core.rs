@@ -136,6 +136,7 @@ impl Core {
         let (p, context) = {
             let db = self.db.lock().map_err(err)?;
             let p = db.project(&job.project)?.clone();
+            crate::review::validate_job(&db, &job)?;
             let mut prior = db
                 .jobs
                 .iter()
@@ -167,7 +168,8 @@ impl Core {
             if job.route.fingerprint.as_deref() != Some(&actual) {
                 return Err("Save a verified profile. Engine or model identity changed.".into());
             }
-            if !job.decision.as_ref().is_some_and(|d| d.source == "manual")
+            if job.review.is_none()
+                && job.decision.as_ref().is_none_or(|d| d.source != "manual")
                 && (p.routing.current.local_workers != crate::routing::LocalWorkers::Rules
                     || !self.db.lock().map_err(err)?.qualified(&job.route))
             {
@@ -264,6 +266,36 @@ impl Core {
             )?;
             Ok(())
         })?;
+        if job.review.is_some() {
+            chat::worker(self, &job, &wt, pipes)?;
+            let log = chat::Chat::load(&self.chat_path(id)?)?;
+            if log.cut
+                || log
+                    .entries
+                    .iter()
+                    .any(|e| matches!(e.kind.as_str(), "tool" | "command" | "edit"))
+                || !log.entries.iter().any(|e| {
+                    e.kind == "assistant" && e.status == "completed" && !e.text.trim().is_empty()
+                })
+            {
+                return Err("Expected a complete, text-only review without tool activity.".into());
+            }
+            git::verify(&p.root, &wt, &job.branch())?;
+            if git::head(&wt)? != job.base || !git::status(&wt, &job.base)?.is_empty() {
+                return Err(
+                    "Reviewer checkout changed. Discard the review and inspect the checkout."
+                        .into(),
+                );
+            }
+            return self.change(|db| {
+                db.update(
+                    id,
+                    "Answered",
+                    "Review complete. Record findings before sharing.",
+                )?;
+                Ok(())
+            });
+        }
         if job.planner {
             let (plan, session) = chat::plan(&job, &wt, &pipes, &context)?;
             let mut detail = "Coordinator finished".to_string();

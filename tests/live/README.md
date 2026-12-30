@@ -46,13 +46,27 @@ npm run kev
 ./tests/live/acceptance.ps1 -Case local -Engine $vulkan -Weights $large
 ./tests/live/acceptance.ps1 -Case capability_check -Engine $vulkan -Weights $large
 ./tests/live/acceptance.ps1 -Case memory
+./tests/live/acceptance.ps1 -Case phase3
+./tests/live/acceptance.ps1 -Case local_review -Engine $vulkan -Weights $large
 ./tests/live/acceptance.ps1 -Case hosted -Live
 ```
 
 Set `$cpu` and `$vulkan` to trusted absolute paths to the desired llama-server.exe builds. The first file in the profiles case runs the turn. Set `$small` and `$large` to two different GGUF files and `$kev` to the verified Kev directory. Run one case at a time for standalone latency measurements. Leave the window open until the script exits. The local cases still need the official Codex CLI installed. No hosted Codex model is used for these local cases.
 
 - **memory** uses a prepared plan without calling any CLI model. It exercises multibyte draft overflow, persistence, preview, attaching and detaching, then applies the UI-only idle gate.
+- **phase3** uses a real disposable Git worktree and a suspended scheduler. It drives Tab, Ctrl+K, Escape, focus restoration, Ctrl+Shift+P, search and Enter. It checks stale inline notes, packet selection, queueing, a simulated verdict, feedback and the unchanged source checkout.
+- **local_review** sends a synthetic patch to the chosen local GGUF using the official Codex read-only adapter. The test checks for a separate clean worktree, text response and no tool activity. The reviewer is the only live model.
 - **capability_check** runs the real local challenge and verifies the saved pass or failure agrees with the native window. The test harness can pass when a model correctly remains manual-only. Check the printed capability result separately. The sampler counts the private test worker while the engine is present.
+
+For repeated challenges use a standalone terminal. The opt-in diagnostic uses isolated repositories, prints synthetic command events and fails if any trial fails. It does not qualify your personal profile.
+
+```powershell
+$env:PRISM_LLAMA = (Resolve-Path $vulkan).Path
+$env:PRISM_GGUF = (Resolve-Path $large).Path
+$env:PRISM_TRIALS = '3'
+cargo test --release --manifest-path src-tauri/Cargo.toml --offline --locked --bin prism native::capability::diagnostic -- --ignored --exact --nocapture
+```
+
 - **routing** uses a simulated capability pass in the isolated test profile and runs the CPU sidecar on a mixed batch using fixture capacities. It checks four predictions, explicit rule precedence and rejection of exhausted destinations. It never approves workers.
 - **profiles** selects two local models, starts a short reply and changes the selected profile during execution. It verifies the original route and saved selection independently.
 - **local** checks an actual file edit, a single completed shell or edit event, follow-up recall, session identity and Git isolation. It will fail if the model cannot perform the task. A six-minute prefill can be insufficient on CPU. The current test bounds each turn at ten minutes.

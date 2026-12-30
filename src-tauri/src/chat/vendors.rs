@@ -164,13 +164,15 @@ pub(super) fn run(
                 "--restricted",
                 "--strict-mcp-config",
                 "--permission-mode",
-                if job.planner {
+                if job.planner || job.review.is_some() {
                     "dontAsk"
                 } else {
                     "acceptEdits"
                 },
                 "--tools",
-                if job.planner {
+                if job.review.is_some() {
+                    ""
+                } else if job.planner {
                     "Read,Glob,Grep"
                 } else {
                     "Read,Glob,Grep,Edit,Write"

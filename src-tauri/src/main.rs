@@ -6,6 +6,7 @@ mod git;
 mod kev;
 mod profiles;
 mod quota;
+mod review;
 mod routing;
 mod runner;
 mod state;

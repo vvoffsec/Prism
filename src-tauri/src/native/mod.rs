@@ -4,6 +4,7 @@ mod actions;
 mod capability;
 #[cfg(feature = "live-fixtures")]
 mod fixture;
+mod review_ui;
 mod view;
 use crate::{
     commands::{self, Action},
@@ -44,6 +45,7 @@ impl AppHandle {
 
 #[derive(Default)]
 struct Desk {
+    changes: Option<review_ui::Changes>,
     project: String,
     thread: String,
     panel: String,
@@ -72,6 +74,7 @@ impl Desk {
             .into()
     }
     fn open(&mut self, project: &str, id: &str) {
+        self.clear_changes();
         self.attachments.clear();
         if self.project != project {
             self.archive = false;
