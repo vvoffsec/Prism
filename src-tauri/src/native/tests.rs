@@ -163,6 +163,52 @@ fn event(f: &Frame, op: &str, edit: &str, value: &str) -> String {
     s
 }
 #[test]
+fn model_names_are_for_display_only() {
+    for (id, label) in [
+        ("gpt-6-luna", "GPT-6 Luna"),
+        ("gpt-6-sol", "GPT-6 Sol"),
+        ("gpt-6.3-astra", "GPT-6.3 Astra"),
+        ("claude-opus-5.6", "Claude Opus 5.6"),
+        ("claude-opus-5-6", "Claude Opus 5.6"),
+        ("claude-haiku-5-5", "Claude Haiku 5.5"),
+        ("gemini-4-neon-medium", "Gemini 4 Neon Medium"),
+        ("gemini-helium-low", "Gemini Helium Low"),
+        ("local/gguf", "Local GGUF"),
+        ("prism-gguf", "Local GGUF"),
+        ("My-custom.Model", "My-custom.Model"),
+    ] {
+        assert_eq!(model_name(id), label);
+    }
+}
+#[test]
+fn model_picker_round_trips_raw_ids_and_preserves_routes() {
+    let (_dir, c, mut d) = fixture();
+    let mut db = c.db.lock().unwrap();
+    db.claude_enabled = true;
+    db.selected_profile = Some("Local test".into());
+    drop(db);
+    d.thread.clear();
+    for id in [
+        "gpt-6.3-astra",
+        crate::quota::CLAUDE,
+        crate::quota::GEMINI,
+        "local/gguf",
+    ] {
+        d.picker = "model".into();
+        let f = render(&c, &d);
+        let key = format!("models:{id}");
+        let name = model_name(id);
+        assert!(f.data.contains(&format!("buttons\0{key}\0{name}\0")));
+        handle(&mut d, &f, &c, &event(&f, &key, "", "")).unwrap();
+        assert_eq!(d.model, id);
+        let selected = render(&c, &d);
+        assert!(selected.data.contains(&format!("{name}  ▾")));
+        assert!(selected.data.contains("Plan  ·  GPT-6 Luna"));
+        assert!(selected.data.contains("GPT-6 Luna   /   default"));
+        assert_eq!(selected.decisions[0].route.model, "gpt-6-luna");
+    }
+}
+#[test]
 fn reject_invalid_and_stale_window_events() {
     let (_dir, c, mut d) = fixture();
     let f = render(&c, &d);
@@ -260,6 +306,7 @@ fn native_queue_preserves_reset_and_reports_unknown_capacity() {
     });
     drop(db);
     let f = render(&c, &d);
+    assert!(f.data.contains("GPT-6 Luna  /  Waiting"));
     assert!(f.data.contains("Next check"));
     assert!(f.data.contains("Weekly"));
     assert!(f.data.contains("No confirmed usage data"));
@@ -282,10 +329,12 @@ fn transcript_preview_keeps_original_text_and_restores_unsent_draft() {
     drop(db);
     let path = c.chat_path(&d.thread).unwrap();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let message = "Check\n\x60\x60\x60rust\nfn main() {}\n\x60\x60\x60";
+    let message = "Check gpt-6-luna\n\x60\x60\x60rust\nfn main() {}\n\x60\x60\x60";
     fs::write(&path,serde_json::json!({"cut":false,"entries":[{"id":"1","kind":"assistant","status":"incomplete","text":message,"at":1,"detail":""}]}).to_string()).unwrap();
     let f = render(&c, &d);
-    assert!(f.data.contains(message));
+    assert!(f
+        .data
+        .contains(&format!("speaker\0{message}\0GPT-6 Luna\x1f")));
     assert!(f.data.contains("code\0rust\0fn main() {}\0"));
     assert!(f.data.contains("Interrupted"));
     handle(&mut d, &f, &c, &event(&f, "restore-message", "", "")).unwrap();

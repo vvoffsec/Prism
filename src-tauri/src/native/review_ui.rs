@@ -26,7 +26,7 @@ pub(super) struct Changes {
 }
 fn targets(db: &Db) -> Vec<(String, Route)> {
     let mut rows = vec![(
-        "GPT-6 Luna".into(),
+        model_name("gpt-6-luna"),
         Route {
             model: "gpt-6-luna".into(),
             ..Default::default()
@@ -34,7 +34,7 @@ fn targets(db: &Db) -> Vec<(String, Route)> {
     )];
     if db.claude_enabled {
         rows.push((
-            format!("Claude Code · {}", crate::quota::CLAUDE),
+            format!("Claude Code · {}", model_name(crate::quota::CLAUDE)),
             Route {
                 model: crate::quota::CLAUDE.into(),
                 ..Default::default()
@@ -52,7 +52,7 @@ fn recipient(db: &Db, route: &Route) -> String {
     targets(db)
         .into_iter()
         .find(|(_, r)| r == route)
-        .map_or_else(|| route.model.clone(), |(name, _)| name)
+        .map_or_else(|| model_name(&route.model), |(name, _)| name)
 }
 fn file_count(n: usize) -> String {
     format!("{n} {}", if n == 1 { "file" } else { "files" })

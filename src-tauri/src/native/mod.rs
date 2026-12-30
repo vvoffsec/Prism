@@ -30,6 +30,39 @@ use std::{
 };
 use view::Frame;
 
+/// Display only. Routes and window action keys always use the original ID.
+pub(crate) fn model_name(id: &str) -> String {
+    if matches!(id, "local/gguf" | "prism-gguf") {
+        return "Local GGUF".into();
+    }
+    let (mut name, suffix) = match id.split_once('-') {
+        Some(("gpt", suffix)) => (String::from("GPT-"), suffix),
+        Some(("claude", suffix)) => (String::from("Claude "), suffix),
+        Some(("gemini", suffix)) => (String::from("Gemini "), suffix),
+        _ => return id.into(),
+    };
+    let mut parts = suffix.split('-').peekable();
+    while let Some(part) = parts.next() {
+        let mut chars = part.chars();
+        let Some(first) = chars.next() else {
+            return id.into();
+        };
+        name.push(first.to_ascii_uppercase());
+        name.push_str(chars.as_str());
+        // Claude also spells major and minor versions as separate fields.
+        if id.starts_with("claude-") && part.parse::<u8>().is_ok() {
+            if let Some(minor) = parts.next_if(|s| s.parse::<u8>().is_ok()) {
+                name.push('.');
+                name.push_str(minor);
+            }
+        }
+        if parts.peek().is_some() {
+            name.push(' ');
+        }
+    }
+    name
+}
+
 #[derive(Default)]
 pub struct AppHandle {
     dirty: AtomicBool,

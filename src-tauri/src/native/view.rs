@@ -147,7 +147,7 @@ impl Frame {
                 if let Ok(reviewer) = db.job(id) {
                     self.button(
                         &format!("thread:{id}"),
-                        &format!("Approved review · {}", reviewer.route.model),
+                        &format!("Approved review · {}", model_name(&reviewer.route.model)),
                     );
                 }
             }
@@ -695,7 +695,7 @@ impl Frame {
             "label",
             format!(
                 "{}   /   {}   /   {} risk{}",
-                d.route.model,
+                model_name(&d.route.model),
                 d.source,
                 d.risk_level,
                 d.confidence
@@ -851,7 +851,7 @@ impl Desk {
             }
             let jobs: Vec<_> = db.jobs.iter().filter(|j| j.project == p.id).collect();
             let mut thread = |j: &Job| {
-                let sub = format!("{} · {}", j.state, j.route.model);
+                let sub = format!("{} · {}", j.state, model_name(&j.route.model));
                 f.link(
                     &format!("thread:{}", j.id),
                     &clip(&label(j), 54),
@@ -1027,7 +1027,7 @@ impl Desk {
                 f.emit("prompt", &j.prompt, &stamp(j.at));
                 f.button(
                     &format!("thread:{}", j.id),
-                    &format!("Plan  ·  {}", j.route.model),
+                    &format!("Plan  ·  {}", model_name(&j.route.model)),
                 );
                 f.prose(j.plan.as_ref().map_or(&j.detail, |p| &p.reply));
                 if j.state == "Proposed"
@@ -1080,7 +1080,7 @@ impl Desk {
                 models.push("local/gguf".into());
             }
             for m in models {
-                f.button(&format!("models:{m}"), &m)
+                f.button(&format!("models:{m}"), &model_name(&m))
             }
             f.button("pick:model", "Close list");
         } else {
@@ -1097,7 +1097,7 @@ impl Desk {
                 &self.model
             };
             f.row(&[
-                ("pick:model", &format!("{model}  ▾")),
+                ("pick:model", &format!("{}  ▾", model_name(model))),
                 (
                     "*plan",
                     if model == "local/gguf" {
@@ -1116,7 +1116,7 @@ impl Desk {
             health(j),
             format!(
                 "{}    /    {}    /    {}",
-                j.route.model,
+                model_name(&j.route.model),
                 j.state,
                 stamp(j.at)
             ),
@@ -1288,6 +1288,7 @@ impl Desk {
         if log.entries.len() > start + 36 {
             f.button("older", "Earlier messages")
         }
+        let author = model_name(&j.route.model);
         for (i, e) in log
             .entries
             .iter()
@@ -1298,7 +1299,7 @@ impl Desk {
             .rev()
         {
             match e.kind.as_str() {
-                "user" | "assistant" => f.message(&j.route.model, e),
+                "user" | "assistant" => f.message(&author, e),
                 "notice" | "decision" => f.text("note", format!("{}  {}", e.text, e.detail)),
                 _ => {
                     let key = format!("entry-{i}");
@@ -1482,7 +1483,7 @@ impl Desk {
                             format!(
                                 "Reference notes · {} bytes to {}",
                                 memory.len(),
-                                d.route.model
+                                model_name(&d.route.model)
                             ),
                         );
                         f.text("body", memory);
@@ -1773,7 +1774,12 @@ impl Desk {
                     f.link(
                         &format!("jump:{}", j.id),
                         &label(j),
-                        &format!("{}  /  {}  /  {}", j.route.model, j.state, j.detail),
+                        &format!(
+                            "{}  /  {}  /  {}",
+                            model_name(&j.route.model),
+                            j.state,
+                            j.detail
+                        ),
                         false,
                     );
                     if let Some(t) = j.reset {
