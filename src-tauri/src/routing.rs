@@ -424,7 +424,7 @@ impl Db {
         let rules = draft.unwrap_or(&policy.current);
         rules.check()?;
         let restricted = self.project(project)?.name.eq_ignore_ascii_case("Prism")
-            || job.is_some_and(|j| is_ai(&j.prompt))
+            || job.is_some_and(|j| is_ai(&j.prompt) || j.round.as_ref().is_some_and(|r| r.ai))
             || items.iter().any(|i| is_ai(&i.title) || is_ai(&i.prompt));
         items
             .iter()

@@ -250,6 +250,7 @@ fn handle(d: &mut Desk, f: &Frame, core: &Host, request: &str) -> Result<()> {
 
 fn tick(core: &Host, at: u64) -> Result<()> {
     core.maintain()?;
+    crate::review::panel::wake(core)?;
     if core.db.lock().map_err(err)?.due(at) {
         core.change(|db| {
             db.wake(at);

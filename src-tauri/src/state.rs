@@ -66,6 +66,8 @@ pub fn persist(mut tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Project {
     #[serde(default)]
+    pub reviews: crate::review::panel::Settings,
+    #[serde(default)]
     pub retention: crate::artifacts::cleanup::retention::Policy,
     #[serde(default)]
     pub file_retention: crate::artifacts::cleanup::retention::Policy,
@@ -203,6 +205,10 @@ impl Plan {
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fix_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<crate::review::panel::Round>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_check: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

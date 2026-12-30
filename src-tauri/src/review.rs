@@ -13,6 +13,8 @@ pub struct Comment {
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub round: String,
     pub snapshot: String,
     pub files: Vec<String>,
     pub created: u64,
@@ -91,7 +93,12 @@ pub fn validate_job(d: &Db, j: &Job) -> Result<()> {
     {
         return Err("Keep this review local.".into());
     }
-    if !j.route.local && !matches!(j.route.model.as_str(), "gpt-6-luna" | crate::quota::CLAUDE) {
+    let panel = !r.round.is_empty();
+    if panel {
+        panel::eligible(d, author, &j.route)?;
+    } else if !j.route.local
+        && !matches!(j.route.model.as_str(), "gpt-6-luna" | crate::quota::CLAUDE)
+    {
         return Err("No verified read-only adapter for this reviewer.".into());
     }
     if author.route.local && j.route.local && weights(&author.route) == weights(&j.route) {
@@ -105,10 +112,10 @@ pub fn validate_job(d: &Db, j: &Job) -> Result<()> {
     if restricted && (r.author_publisher == "Anthropic" || r.reviewer_publisher == "Anthropic") {
         return Err("Claude is excluded for AI work.".into());
     }
-    if !r.author_publisher.is_empty() && r.author_publisher == r.reviewer_publisher {
+    if !panel && !r.author_publisher.is_empty() && r.author_publisher == r.reviewer_publisher {
         return Err("The reviewer must come from a different publisher.".into());
     }
-    if !author.route.local && !j.route.local && author.route.cli() == j.route.cli() {
+    if !panel && !author.route.local && !j.route.local && author.route.cli() == j.route.cli() {
         return Err("Choose a different provider.".into());
     }
     if j.route.local {
@@ -125,6 +132,7 @@ pub fn validate_job(d: &Db, j: &Job) -> Result<()> {
 }
 
 pub mod diff;
+pub mod panel;
 #[cfg(test)]
 mod tests {
     use super::*;

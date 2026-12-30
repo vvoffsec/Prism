@@ -1,6 +1,6 @@
 #requires -Version 7
 param(
-    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui','completion_ui','verification','cleanup_ui','cleanup','retention_ui','retention','project_files_ui','project_files','ownership_ui','auto_files_ui','file_expiry_ui','ownership','sources','toolchains','auto_files','file_expiry')][string]$Case,
+    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui','completion_ui','verification','cleanup_ui','cleanup','retention_ui','retention','project_files_ui','project_files','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui','panel_idle','ownership','sources','toolchains','auto_files','file_expiry')][string]$Case,
     [switch]$Live, [ValidatePattern('^[a-f0-9]{32}$')][string]$ContinueHosted,
     [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev
 )
@@ -42,7 +42,7 @@ try{
     $features=if($Case -in 'hosted','blind_review','verification','sources'){'--features economy-tests'}else{''}
     $s.Arguments="test --offline --locked --release $features --manifest-path src-tauri/Cargo.toml --bin prism native::acceptance::$Case -- --ignored --exact --nocapture"
     $p=[Diagnostics.Process]::Start($s)
-    if ($Case -in 'artifact_ui','completion_ui','cleanup_ui','retention_ui','project_files_ui','ownership_ui','auto_files_ui','file_expiry_ui') {
+    if ($Case -in 'artifact_ui','completion_ui','cleanup_ui','retention_ui','project_files_ui','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui') {
         $p.WaitForExit()
         if($p.ExitCode){throw "Offline UI test failed, review $dir"}
         return
@@ -57,7 +57,7 @@ try{
     $failed=$p.ExitCode
     $driver=Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json
     if($Case -ne 'routing'){
-        $mode=if($Case -in 'profiles','capability_check','local_review'){'--local'}elseif($Case -in 'memory','phase3'){'--ui-only'}elseif($Case -eq 'blind_review'){'--hosted'}else{"--$Case"}
+        $mode=if($Case -in 'profiles','capability_check','local_review'){'--local'}elseif($Case -in 'memory','phase3','panel_idle'){'--ui-only'}elseif($Case -eq 'blind_review'){'--hosted'}else{"--$Case"}
         node tests/live/report.mjs "$dir/load-$($driver.pid).csv" $mode
         if(!$failed -and $LASTEXITCODE){throw 'Memory gate failed.'}
     }

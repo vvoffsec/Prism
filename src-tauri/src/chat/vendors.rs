@@ -100,6 +100,9 @@ impl Stream {
             }
         } else {
             let step = &v["step_update"];
+            if (job.review.is_some() || job.round.is_some()) && step["step_type"] == "tool" {
+                return Err("Review attempted a tool. Discard this result.".into());
+            }
             if step["step_type"] == "tool" && step["state"] == "DONE" {
                 let name = step["tool_name"].as_str().unwrap_or("Tool");
                 self.denied |= name == "ask_permission" || step["is_error"] == true;
@@ -172,7 +175,7 @@ pub(super) fn run(
                     "acceptEdits"
                 },
                 "--tools",
-                if job.review.is_some() {
+                if job.review.is_some() || job.round.is_some() {
                     ""
                 } else if job.planner {
                     "Read,Glob,Grep"
@@ -200,8 +203,15 @@ pub(super) fn run(
                 "--no-server",
                 "--sandbox",
                 "--mode",
-                if job.planner { "plan" } else { "accept-edits" },
+                if job.planner || job.review.is_some() {
+                    "plan"
+                } else {
+                    "accept-edits"
+                },
             ]);
+            if job.review.is_some() || job.round.is_some() {
+                cmd.args(["--disable-slash-commands","--settings",r#"{"toolPermission":"strict","permissions":{"deny":["read_file(*)","write_file(*)","command(*)","read_url(*)","execute_url(*)","mcp(*)"]}}"#]);
+            }
             if job.planner {
                 cmd.args(["--json-schema", schema]);
             }

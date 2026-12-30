@@ -172,6 +172,9 @@ impl Window {
             "review-save" => "note",
             "review-setup" => "changes",
             "review-start" => "preview",
+            "multi-auto" => "panel-settings",
+            "review-start-round" => "panel-confirm",
+            "review-check-commit" => "panel-findings",
             "patch:0" => "markdown",
             "update-now:codex:1.1.0" => "updates-queued",
             "accept" => "verified",
@@ -577,6 +580,167 @@ fn completion_ui() {
 fn verification() {
     assert_eq!(CLAUDE, "claude-haiku-5-5");
     verify_task(true);
+}
+
+#[test]
+#[ignore = "Offline desktop exercise with fixture reviewer and planner replies"]
+fn panel_ui() {
+    run_panel(false);
+}
+
+#[test]
+#[ignore = "Measure desktop idle after an offline review round"]
+fn panel_idle() {
+    run_panel(true);
+}
+
+fn run_panel(measure: bool) {
+    use crate::review::panel;
+    let mut w = Window::new();
+    let p = w.db().projects[0].clone();
+    let task = Job {
+        id: id(),
+        project: p.id.clone(),
+        base: p.head.clone(),
+        title: "Orchard".into(),
+        state: "Review".into(),
+        route: Route {
+            model: "gpt-6-luna".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let wt = w.core.wt(&task.id).unwrap();
+    git::add(&p.root, &wt, &task.branch(), &task.base).unwrap();
+    fs::write(wt.join("list.txt"), "pear\nplum\n").unwrap();
+    fs::write(wt.join("fruit.txt"), "apple\n").unwrap();
+    // Never allow the fixture to run a provider, even if a UI action pumps.
+    w.core
+        .change(|db| {
+            db.projects[0].limit = 0;
+            db.claude_enabled = true;
+            db.jobs.push(task.clone());
+            Ok(())
+        })
+        .unwrap();
+    w.click(&format!("thread:{}", task.id));
+    w.click("panel:settings");
+    w.click("multi-on");
+    w.click("multi-ask");
+    w.click("dismiss");
+    assert!(!w.db().projects[0].reviews.auto_fixes);
+    w.click("multi-ask");
+    w.click("multi-auto");
+    w.click("panel:");
+    w.click("review-multi");
+    w.submit("review-combine", "rv-criteria", "Check the orchard labels.");
+    assert!(!w.frame().data.contains("+apple"));
+    w.click("review-back");
+    w.click("review-toggle:1");
+    w.submit("review-combine", "rv-criteria", "Check the orchard labels.");
+    let frame = w.frame();
+    for name in ["GPT-6 Luna", "Claude Opus 5.6", "Gemini 4 Neon", "+apple"] {
+        assert!(frame.data.contains(name), "{name}")
+    }
+    assert_eq!(w.db().jobs.len(), 1);
+    w.click("review-start-round");
+    let db = w.db();
+    let lead = db.jobs.last().unwrap();
+    let members = &lead.round.as_ref().unwrap().members;
+    assert_eq!(members.len(), 3);
+    assert_eq!(lead.state, "Collecting");
+    fs::create_dir_all(w.core.dir.join("chats")).unwrap();
+    for (n, key) in members.iter().rev().enumerate() {
+        let reader = db.job(key).unwrap();
+        let text = if n < 2 {
+            "list.txt has duplicate labels"
+        } else {
+            "Check missing fruit.txt labels"
+        };
+        let json = serde_json::json!({"entries":[{"id":id(),"kind":"assistant","text":text,"status":"completed","at":now(),"detail":""}],"cut":false});
+        fs::write(w.core.chat_path(key).unwrap(), json.to_string()).unwrap();
+        w.core
+            .change(|d| {
+                d.update(key, "Answered", "Fixture reply")?
+                    .review
+                    .as_mut()
+                    .unwrap()
+                    .findings = "Private decision".into();
+                panel::answered(d, reader)
+            })
+            .unwrap();
+        assert_eq!(
+            w.db().job(&lead.id).unwrap().state,
+            if n == 2 { "Queued" } else { "Collecting" }
+        );
+    }
+    let data = panel::synthesis(&w.core, lead).unwrap();
+    assert_eq!(data.matches("list.txt has duplicate labels").count(), 2);
+    assert!(data.contains("Check missing fruit.txt labels") && !data.contains("Private decision"));
+    let prompt = |file: &str| Item {
+        title: format!("Fix {file}"),
+        prompt: format!("Severity: low\nFile: {file}\n\nCorrect labels and check the file."),
+        after: vec![],
+    };
+    panel::finish(
+        &w.core,
+        &lead.id,
+        Plan {
+            reply: "Two reports refer to the same list issue. Two independent fixes.".into(),
+            tasks: vec![prompt("list.txt"), prompt("fruit.txt")],
+        },
+    )
+    .unwrap();
+    assert_eq!(w.db().job(&lead.id).unwrap().state, "Awaiting commit");
+    assert_eq!(w.db().jobs.len(), 5);
+    git::run(&wt, &["add", "list.txt", "fruit.txt"]).unwrap();
+    git::run(
+        &wt,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Orchard",
+        ],
+    )
+    .unwrap();
+    w.show();
+    if measure {
+        panel::wake(&w.core).unwrap();
+        for _ in 0..200 {
+            if w.db().job(&lead.id).unwrap().state != "Awaiting commit" {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    } else {
+        w.click("review-check-commit");
+    }
+    let db = w.db();
+    let fixes = &db.jobs[5..];
+    assert_eq!(fixes.len(), 2, "{}", db.job(&lead.id).unwrap().detail);
+    assert_ne!(fixes[0].branch(), fixes[1].branch());
+    for fix in fixes {
+        assert_eq!(fix.base, git::head(&wt).unwrap());
+        assert_eq!(fix.state, "Queued");
+        assert_eq!(fix.parent, lead.id);
+        panel::verify_fix(&w.core, fix).unwrap();
+    }
+    fs::write(wt.join("list.txt"), "changed after review").unwrap();
+    assert!(panel::verify_fix(&w.core, &fixes[0]).is_err());
+    fs::write(wt.join("list.txt"), "pear\nplum\n").unwrap();
+    assert!(panel::check_commit(&w.core, &lead.id).is_err());
+    assert_eq!(w.db().jobs.len(), 7);
+    assert_eq!(fs::read(w.source.join("list.txt")).unwrap(), b"private\n");
+    println!("Three reviews, one synthesis, two isolated fix jobs held by fixture capacity");
+    if measure {
+        w.idle();
+    }
 }
 
 fn verify_task(live: bool) {
@@ -1703,6 +1867,7 @@ fn cleanup_turn(w: &mut Window, j: &Job, p: &Project, fruit: &str, auto: bool) {
                 let e = d.job(&j.id)?.evidence.as_ref().unwrap();
                 let claude_author = j.route.model == CLAUDE;
                 let record = crate::review::Record {
+                    round: String::new(),
                     snapshot: e.snapshot.clone(),
                     files: e.files.clone(),
                     created: now(),

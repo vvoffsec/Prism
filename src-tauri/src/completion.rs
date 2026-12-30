@@ -132,6 +132,9 @@ impl Evidence {
             && self.files == other.files
     }
     pub fn gate(&self, db: &Db, p: &Project, j: &Job) -> Result<Vec<String>> {
+        if !j.fix_paths.is_empty() && self.files.iter().any(|path| !j.fix_paths.contains(path)) {
+            return Err("This fix changed files outside the reviewed scope. Revert those edits before acceptance.".into());
+        }
         if !self.problem.is_empty() {
             return Err(self.problem.clone());
         }

@@ -148,6 +148,7 @@ impl Core {
                 .filter(|j| {
                     j.project == p.id
                         && j.planner
+                        && j.round.is_none()
                         && j.plan.is_some()
                         && j.route == job.route
                         && !j.archived
@@ -167,6 +168,10 @@ impl Core {
         };
         if job.route.local && p.routing.current.local_workers == crate::routing::LocalWorkers::Off {
             return Err("Local models are off for this project.".into());
+        }
+        crate::review::panel::validate_reader(self, &job)?;
+        if job.round.is_some() {
+            job.prompt = crate::review::panel::synthesis(self, &job)?;
         }
         if job.route.local {
             let actual = crate::profiles::inspect(&job.route)?;
@@ -219,6 +224,7 @@ impl Core {
         if pipes.stop.load(Ordering::Relaxed) {
             return Err("Stopped before launch.".into());
         }
+        crate::review::panel::verify_fix(self, &job)?;
         if p.direct {
             p.verify_folder()?;
             if !job.base.is_empty() || job.review.is_some() {
@@ -304,11 +310,17 @@ impl Core {
                     "Answered",
                     "Review complete. Record findings before sharing.",
                 )?;
-                Ok(())
+                crate::review::panel::answered(db, &job)
             });
         }
         if job.planner {
             let (plan, session) = chat::plan(&job, &wt, &pipes, &context)?;
+            if job.round.is_some() {
+                if pipes.stop.load(Ordering::Relaxed) {
+                    return Err("Stopped.".into());
+                }
+                return crate::review::panel::finish(self, id, plan);
+            }
             let mut detail = "Plan ready".to_string();
             if !plan.tasks.is_empty() && self.db.lock().map_err(err)?.auto_kev {
                 self.change(|db| {

@@ -38,6 +38,9 @@ pub fn model_args(model: &str, fixture: bool) -> Result<Vec<String>> {
     Ok(args)
 }
 pub fn prompt(job: &Job, context: &str) -> String {
+    if job.round.is_some() {
+        return job.prompt.clone();
+    }
     format!(
         "You are Prism's project planner. Give a concise reply. Inspect only, never edit or delegate. \
          If available, apply only the planning principles of Superpowers subagent-driven-development. \
@@ -66,7 +69,7 @@ pub fn plan(
         &job.route.model,
         prompt(job, context),
         include_str!("plan.schema.json"),
-        false,
+        job.round.is_some(),
     )?;
     let plan: Plan = serde_json::from_slice(&data).map_err(err)?;
     plan.check()?;
@@ -78,7 +81,7 @@ fn structured(
     model: &str,
     prompt: String,
     json_schema: &str,
-    rules: bool,
+    isolated: bool,
 ) -> Result<(Vec<u8>, Option<String>)> {
     let tmp = tempfile::tempdir().map_err(err)?;
     let schema = tmp.path().join("plan.json");
@@ -91,15 +94,19 @@ fn structured(
             .args((!dir.join(".git").exists()).then_some("--skip-git-repo-check"))
             .args(model_args(
                 model,
-                rules || cfg!(any(test, feature = "live-fixtures")),
+                (isolated && model == "gpt-6-luna") || cfg!(any(test, feature = "live-fixtures")),
             )?)
-            .args(if rules {
+            .args(if isolated {
                 vec![
                     "--ephemeral",
                     "--ignore-user-config",
                     "--ignore-rules",
                     "-c",
                     "features.shell_tool=false",
+                    "-c",
+                    "features.multi_agent=false",
+                    "-c",
+                    "project_doc_max_bytes=0",
                 ]
             } else {
                 vec![]

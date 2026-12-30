@@ -13,6 +13,7 @@ const MAX_PATCH: usize = 96 * 1024;
 #[derive(Default)]
 pub struct Snapshot {
     pub id: String,
+    pub content: String,
     pub files: Vec<File>,
 }
 #[derive(Default)]
@@ -58,14 +59,14 @@ impl File {
             .collect()
     }
 }
-pub fn snapshot(core: &Host, id: &str) -> Result<Snapshot> {
+pub fn snapshot(core: &crate::core::Core, id: &str) -> Result<Snapshot> {
     checkout(core, id, usize::MAX).map(|(s, _)| s)
 }
 // Chat only needs the first few files. A partial read is never an approval snapshot.
 pub fn preview(core: &Host, id: &str, limit: usize) -> Result<(Vec<File>, usize)> {
     checkout(core, id, limit).map(|(s, n)| (s.files, n))
 }
-fn checkout(core: &Host, id: &str, limit: usize) -> Result<(Snapshot, usize)> {
+fn checkout(core: &crate::core::Core, id: &str, limit: usize) -> Result<(Snapshot, usize)> {
     let _guard = core.git.lock().map_err(err)?;
     let (p, j) = {
         let db = core.db.lock().map_err(err)?;
@@ -106,6 +107,7 @@ fn read_limit(wt: &Path, base: &str, limit: usize, check: bool) -> Result<(Snaps
         return Err("Invalid base commit.".into());
     }
     let mut hash = Sha256::new();
+    let mut contents = std::collections::BTreeMap::new();
     hash.update(base);
     let status = git::run(
         wt,
@@ -261,6 +263,17 @@ fn read_limit(wt: &Path, base: &str, limit: usize, check: bool) -> Result<(Snaps
                 }
             };
             hash.update(Sha256::digest(patch.as_bytes()));
+            // Only the fix-plan binding treats a normal untracked file becoming
+            // a committed addition with identical bytes as the same change.
+            if limit == usize::MAX {
+                let extra =
+                    if new || kind == "A" && patch.lines().nth(1) == Some("new file mode 100644") {
+                        "added"
+                    } else {
+                        patch.as_str()
+                    };
+                contents.insert(path, (Sha256::digest(&bytes), Sha256::digest(extra)));
+            }
             if patch.lines().any(|l| l.starts_with("Binary files ")) {
                 file.omitted = "Binary".into()
             }
@@ -274,8 +287,21 @@ fn read_limit(wt: &Path, base: &str, limit: usize, check: bool) -> Result<(Snaps
         }
         files.push(file);
     }
+    let content = if contents.len() == total && files.iter().all(|f| f.omitted.is_empty()) {
+        let mut stamp = Sha256::new();
+        stamp.update(base);
+        for (name, (bytes, patch)) in contents {
+            stamp.update(Sha256::digest(name));
+            stamp.update(bytes);
+            stamp.update(patch);
+        }
+        format!("{:x}", stamp.finalize())
+    } else {
+        String::new()
+    };
     Ok((
         Snapshot {
+            content,
             id: format!("{:x}", hash.finalize()),
             files,
         },

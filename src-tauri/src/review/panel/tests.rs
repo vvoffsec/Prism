@@ -1,0 +1,236 @@
+use super::*;
+#[test]
+fn defaults_are_off_and_models_switch_by_provider() {
+    let db = Db::default();
+    let mut policy = Settings::default();
+    assert!(!policy.auto_fixes && !policy.enabled);
+    policy.toggle(&db, "gpt-6-sol").unwrap();
+    assert_eq!(policy.models.len(), 3);
+    assert!(!policy.models.contains(&"gpt-6-luna".to_string()));
+    policy.toggle(&db, "gpt-6-sol").unwrap();
+    assert_eq!(policy.models.len(), 2);
+}
+fn setup() -> (Db, Job, diff::Snapshot) {
+    let author = Job {
+        id: id(),
+        project: "fruit".into(),
+        state: "Review".into(),
+        title: "Sort the orchard".into(),
+        base: "base".into(),
+        route: Route {
+            model: "gpt-6-luna".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let p = Project {
+        id: "fruit".into(),
+        limit: 4,
+        reviews: Settings {
+            enabled: true,
+            auto_fixes: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let db = Db {
+        projects: vec![p],
+        jobs: vec![author.clone()],
+        claude_enabled: true,
+        ..Default::default()
+    };
+    let snap = diff::Snapshot {
+        id: "patch".into(),
+        content: "bytes".into(),
+        files: ["a.txt", "b.txt", "c.txt", "d.txt"]
+            .map(|name| diff::File {
+                path: name.into(),
+                patch: format!("+{name}\n"),
+                ..Default::default()
+            })
+            .into(),
+    };
+    (db, author, snap)
+}
+fn round(db: &Db, j: &Job, s: &diff::Snapshot) -> Result<Batch> {
+    preview(
+        db,
+        j,
+        s,
+        &BTreeSet::from([0, 1, 2, 3]),
+        "Check labels.",
+        &db.projects[0].reviews.models,
+    )
+}
+fn task(path: &str) -> Item {
+    Item {
+        title: format!("Fix {path}"),
+        prompt: format!("Severity: low\nFile: {path}\n\nFix the label and test it."),
+        after: vec![],
+    }
+}
+#[test]
+fn stale_selection_or_cancelled_permissions_cannot_start_partial_rounds() {
+    let (mut db, j, mut snap) = setup();
+    let batch = round(&db, &j, &snap).unwrap();
+    snap.id = "different".into();
+    assert!(batch.enqueue(&mut db, &snap).is_err());
+    snap.id = "patch".into();
+    db.claude_enabled = false;
+    assert!(batch.enqueue(&mut db, &snap).is_err());
+    db.claude_enabled = true;
+    db.projects[0].reviews.generation += 1;
+    assert!(batch.enqueue(&mut db, &snap).is_err());
+    assert_eq!(db.jobs.len(), 1);
+    let current = round(&db, &j, &snap).unwrap();
+    current.enqueue(&mut db, &snap).unwrap();
+    assert!(current.enqueue(&mut db, &snap).is_err());
+    assert_eq!(db.jobs.len(), 5);
+}
+#[test]
+fn same_provider_never_counts_as_independent_and_failed_reviews_never_queue_synthesis() {
+    let (mut db, j, snap) = setup();
+    let b = round(&db, &j, &snap).unwrap();
+    let id = b.enqueue(&mut db, &snap).unwrap();
+    for (i, reader) in b.readers.iter().enumerate() {
+        assert_eq!(reader.review.as_ref().unwrap().independent(), i != 0);
+        let state = if i == 0 { "Answered" } else { "Failed" };
+        let r = db
+            .update(&reader.id, state, "")
+            .unwrap()
+            .review
+            .as_mut()
+            .unwrap();
+        r.decided = Some(now());
+        r.disposition = "Approved".into();
+        if i == 0 {
+            answered(&mut db, reader).unwrap()
+        }
+    }
+    let e = crate::completion::Evidence {
+        snapshot: snap.id,
+        head: "commit".into(),
+        files: vec!["a.txt".into()],
+        committed: true,
+        ..Default::default()
+    };
+    assert!(e.gate(&db, &db.projects[0], &j).is_err());
+    assert_eq!(db.job(&id).unwrap().state, "Collecting");
+}
+#[test]
+fn routing_exclusions_and_capacity_survive_batch_preview() {
+    let (mut db, mut j, s) = setup();
+    db.projects[0].reviews.models.push("gpt-6-sol".into());
+    assert!(round(&db, &j, &s).is_err());
+    db.projects[0].reviews.models.pop();
+    db.capacity = Some(Capacity {
+        models: vec!["gpt-6-luna".into()],
+        windows: vec![(100, None, None)],
+        checked: now(),
+    });
+    assert!(round(&db, &j, &s).is_err());
+    db.capacity = None;
+    j.prompt = "local only".into();
+    assert!(round(&db, &j, &s).is_err());
+    j.prompt.clear();
+    db.projects[0].routing.current.ai_project = true;
+    assert!(round(&db, &j, &s).is_err());
+    db.projects[0].reviews.models.remove(1);
+    let b = round(&db, &j, &s).unwrap();
+    assert_eq!(b.lead.route.cli(), "codex");
+    assert!(b.readers.iter().all(|r| r.route.cli() != "claude"));
+}
+#[test]
+fn only_qualified_selected_local_profiles_can_join_hosted_work() {
+    let (mut d, j, s) = setup();
+    let tmp = tempfile::tempdir().unwrap();
+    let file = |name: &str| {
+        let p = tmp.path().join(name);
+        std::fs::write(&p, b"fixture").unwrap();
+        Some(p)
+    };
+    let route = Route {
+        local: true,
+        model: "prism-gguf".into(),
+        fingerprint: Some("engine:weights".into()),
+        engine: file("llama-server.exe"),
+        weights: file("test.gguf"),
+        ..Default::default()
+    };
+    d.profiles.push(crate::profiles::Profile {
+        name: "Orchard".into(),
+        route,
+    });
+    d.projects[0].reviews.models.push("engine:weights".into());
+    assert!(round(&d, &j, &s).is_err());
+    d.record_test("engine:weights".into(), None);
+    let b = round(&d, &j, &s).unwrap();
+    assert_eq!(b.readers.len(), 4);
+    let local = b.readers.last().unwrap();
+    assert!(local.route.local && !local.review.as_ref().unwrap().independent());
+    d.projects[0].routing.current.local_workers = LocalWorkers::Off;
+    assert!(round(&d, &j, &s).is_err());
+}
+fn dispatch(tasks: Vec<Item>, enabled: bool) -> (Db, String) {
+    let (mut d, j, s) = setup();
+    d.projects[0].reviews.auto_fixes = enabled;
+    let b = round(&d, &j, &s).unwrap();
+    let id = b.enqueue(&mut d, &s).unwrap();
+    let lead = d.update(&id, "Proposed", "").unwrap();
+    lead.plan = Some(Plan {
+        reply: "Grouped results".into(),
+        tasks,
+    });
+    auto_queue(&mut d, &id).unwrap();
+    (d, id)
+}
+#[test]
+fn hold_overlapping_unreviewed_high_risk_and_sensitive_fixes() {
+    let mut high = task("c.txt");
+    high.prompt = high.prompt.replace("low", "high");
+    let mut sensitive = task("d.txt");
+    sensitive.prompt.push_str(" Check authentication.");
+    let (d, id) = dispatch(
+        vec![
+            task("a.txt"),
+            task("a.txt"),
+            task("b.txt"),
+            task("other.txt"),
+            high,
+            sensitive,
+        ],
+        true,
+    );
+    let fixes = d.jobs.iter().filter(|j| j.parent == id).collect::<Vec<_>>();
+    assert_eq!(fixes.len(), 1);
+    assert_eq!(fixes[0].title, "Fix b.txt");
+    assert_eq!(fixes[0].fix_paths, ["b.txt"]);
+    let mut check = crate::completion::Evidence {
+        files: vec!["b.txt".into()],
+        committed: true,
+        snapshot: "new".into(),
+        ..Default::default()
+    };
+    assert!(check.gate(&d, &d.projects[0], fixes[0]).is_ok());
+    check.files.push("outside.txt".into());
+    assert!(check.gate(&d, &d.projects[0], fixes[0]).is_err());
+    let lead = d.job(&id).unwrap();
+    assert_eq!(lead.state, "Proposed");
+    assert_eq!(lead.plan.as_ref().unwrap().tasks.len(), 5);
+}
+#[test]
+fn no_unattended_dispatch_for_missing_opt_in_or_incomplete_scopes() {
+    let mut malformed = task("a.txt");
+    malformed.prompt = "Do some work".into();
+    let mut dependent = task("c.txt");
+    dependent.after = vec![0];
+    for (items, auto) in [
+        (vec![task("a.txt")], false),
+        (vec![malformed, task("b.txt")], true),
+        (vec![task("b.txt"), dependent], true),
+    ] {
+        let (d, id) = dispatch(items, auto);
+        assert_eq!(d.job(&id).unwrap().state, "Proposed");
+        assert!(d.jobs.iter().all(|j| j.parent != id));
+    }
+}

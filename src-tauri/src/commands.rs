@@ -385,26 +385,30 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
             items,
             selections,
             confirm_risk,
-        } => core.change(|d| {
-            let first = d.jobs.len();
-            d.approve_routes(&id, items, selections, confirm_risk)?;
-            for (index, fingerprint) in attachments {
-                let worker = d.jobs[first..].get(index).ok_or("Missing task.")?;
-                let memory = &d.project(&worker.project)?.memory;
-                let route = &worker.route;
-                if memory.trim().is_empty()
-                    || memory.len() > MEMORY_LIMIT
-                    || memory_stamp(memory, route)? != fingerprint
-                {
-                    return Err(
-                        "Reference notes or model changed. Preview the attachment again.".into(),
-                    );
+        } => {
+            crate::review::panel::verify_approval(&core, &id)?;
+            core.change(|d| {
+                let first = d.jobs.len();
+                d.approve_routes(&id, items, selections, confirm_risk)?;
+                for (index, fingerprint) in attachments {
+                    let worker = d.jobs[first..].get(index).ok_or("Missing task.")?;
+                    let memory = &d.project(&worker.project)?.memory;
+                    let route = &worker.route;
+                    if memory.trim().is_empty()
+                        || memory.len() > MEMORY_LIMIT
+                        || memory_stamp(memory, route)? != fingerprint
+                    {
+                        return Err(
+                            "Reference notes or model changed. Preview the attachment again."
+                                .into(),
+                        );
+                    }
+                    check_memory(memory, route)?;
+                    d.jobs[first + index].memory = memory.clone();
                 }
-                check_memory(memory, route)?;
-                d.jobs[first + index].memory = memory.clone();
-            }
-            Ok(())
-        })?,
+                Ok(())
+            })?
+        }
         SaveRules {
             id,
             revision,
