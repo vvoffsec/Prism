@@ -773,6 +773,28 @@ fn phase3() {
         })
         .unwrap();
     w.click(&format!("thread:{}", j.id));
+    let start = std::time::Instant::now();
+    while !w.frame().buttons.contains("patch:1") {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "Missing chat preview"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    w.show();
+    let chat = w.frame().data;
+    assert!(chat.contains("\0patch-picked\0patch:0\0list.txt"));
+    assert!(chat.contains("\0plus\x001\0plum\0") && !chat.contains("Private draft"));
+    w.click("patch:0");
+    assert!(!w.frame().data.contains("\0plus\0"));
+    let reply = format!("reply-{}", j.id);
+    w.submit("patch:1", &reply, "Unsent message");
+    assert!(w.frame().data.contains("\0plus\x001\0Private draft\0"));
+    w.click("review-open");
+    let review = w.frame().data;
+    assert!(review.contains("+Private draft") && !review.contains("+plum"));
+    w.click("review-close");
+    assert_eq!(w.frame().inputs[&reply], "Unsent message");
     w.click("panel:commands");
     w.submit("panel:", "", "@escape");
     w.submit("panel:commands", "", "@alternate");

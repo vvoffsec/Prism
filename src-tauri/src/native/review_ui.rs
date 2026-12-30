@@ -465,7 +465,17 @@ impl Desk {
             let snapshot = diff::snapshot(core, &j.id)?;
             self.panel.clear();
             self.clear_changes();
-            self.changes = Some(Changes::load(snapshot));
+            let mut changes = Changes::load(snapshot);
+            if let Some(name) = self.patch.selected_path() {
+                changes.file = changes
+                    .snapshot
+                    .files
+                    .iter()
+                    .position(|f| f.path == name)
+                    .unwrap_or(0);
+            }
+            self.patch = Default::default();
+            self.changes = Some(changes);
             return Ok(());
         }
         if op == "review-verdict" {

@@ -6,6 +6,8 @@ A Windows desktop workspace for coordinating coding tasks in separate Git worktr
 
 The [native desktop](desktop/) is the default. The [earlier prototype](experiments/blood-live/README.md) and the optional Tauri reference build remain available for comparisons.
 
+In a finished worker chat, expand a filename to preview its first change. **Review changes** opens the selected file in the full review. Expand **Worktree** for the full branch and checkout details. See the [Vellum chat design and research](CHAT-DESIGN.md).
+
 ## Run locally
 
 Use Windows x64, current Node 22 LTS, Git, the Rust MSVC toolchain, Visual Studio C++ build tools, a Windows SDK, PowerShell 7, [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27), Clang and lld-link 21.1.8. Put the compilers on PATH or use the existing local layout under `blood.local/bin` and `blood.local/llvm`. The first build needs the locked package downloads. Install the official CLIs you want to use separately. Sign in through each CLI. Prism can open projects without a model or an account.

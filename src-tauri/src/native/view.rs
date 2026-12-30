@@ -78,20 +78,36 @@ impl Frame {
     pub(super) fn text(&mut self, kind: &str, s: impl AsRef<str>) {
         self.emit(kind, "", s.as_ref())
     }
+    fn prose(&mut self, text: &str) {
+        // Limit the number of layout nodes produced by one streamed message.
+        if text.matches("\n\n").count() > 32 {
+            self.text("prose", text);
+            return;
+        }
+        for part in text.split("\n\n").filter(|p| !p.trim().is_empty()) {
+            self.text("prose", part.trim_end());
+        }
+    }
     // Keep the original message for Copy. Render only text and fenced code.
     fn message(&mut self, author: &str, entry: &crate::chat::Entry) {
         let state = if entry.status == "incomplete" {
-            "    /    Interrupted"
+            "   Interrupted"
         } else {
             ""
         };
+        let time = stamp(entry.at);
+        let time = time.split_once(", ").map_or(time.as_str(), |(_, t)| t);
+        if entry.kind == "user" {
+            self.emit("prompt", &entry.text, &format!("{time}{state}"));
+            return;
+        }
         self.emit(
             "speaker",
             &entry.text,
-            &format!("{}    /    {}{}", author, stamp(entry.at), state),
+            &format!("{}\x1f{time}{state}", author.replace('\x1f', " ")),
         );
-        if entry.kind == "user" || entry.text.matches("```").count() > 64 {
-            self.text("body", &entry.text);
+        if entry.text.matches("```").count() > 64 {
+            self.prose(&entry.text);
             return;
         }
         for (i, part) in entry.text.split("```").enumerate() {
@@ -110,7 +126,7 @@ impl Frame {
                     .map_or(part, |(_, code)| code);
                 self.text("copy", code.trim_end_matches('\n'));
             } else {
-                self.text("body", part.trim());
+                self.prose(part.trim());
             }
         }
     }
@@ -478,13 +494,12 @@ impl Desk {
                 if count > 1 {
                     f.line();
                 }
-                f.text("byline", format!("You    {}", stamp(j.at)));
-                f.text("body", &j.prompt);
+                f.emit("prompt", &j.prompt, &stamp(j.at));
                 f.button(
                     &format!("thread:{}", j.id),
                     &format!("Coordinator  ·  {}", j.route.model),
                 );
-                f.text("body", j.plan.as_ref().map_or(&j.detail, |p| &p.reply));
+                f.prose(j.plan.as_ref().map_or(&j.detail, |p| &p.reply));
                 if j.state == "Proposed"
                     && f.batch_id.is_empty()
                     && j.plan.as_ref().is_some_and(|p| !p.tasks.is_empty())
@@ -590,19 +605,15 @@ impl Desk {
         }
         if j.planner {
             f.line();
-            f.text("label", "You");
-            f.text("body", &j.prompt);
+            f.emit("prompt", &j.prompt, &stamp(j.at));
             if let Some(plan) = &j.plan {
                 f.text("label", "Coordinator");
-                f.text("body", &plan.reply);
+                f.prose(&plan.reply);
                 if j.state == "Proposed" && !j.archived && !plan.tasks.is_empty() {
                     self.batch(f, j, db)?;
                 }
             }
         } else {
-            if let Some(d) = &j.decision {
-                f.text("note", format!("{}    /    {}", d.source, d.reason))
-            }
             if !j.after.is_empty() {
                 f.text(
                     "note",
@@ -617,27 +628,30 @@ impl Desk {
                     ),
                 )
             }
-            if review_ui::can_open(j) {
-                f.button("review-open", "Changes")
-            }
+
             if let Some(record) = &j.review {
                 self.verdict(f, j, record);
             }
             self.chat(f, j, core)?;
         }
         f.zone = "feed";
-        f.line();
+        if self.page == 0 && review_ui::can_open(j) {
+            self.patch.render(f, j, core);
+        } else {
+            f.line()
+        }
         let showing = self.expanded.contains("checkout");
-        f.button(
+        f.buttons.insert("expand:checkout".into());
+        f.emit(
+            if showing { "branch-open" } else { "branch" },
             "expand:checkout",
-            if showing {
-                "Hide worktree"
-            } else {
-                "Worktree and changes"
-            },
+            &clip(&j.branch(), 14),
         );
         if showing {
             f.text("mono", j.branch());
+            if let Some(d) = &j.decision {
+                f.text("note", format!("{}    /    {}", d.source, d.reason))
+            }
             if j.removed {
                 f.text("note", "Checkout removed. Branch retained.")
             } else {
@@ -666,7 +680,7 @@ impl Desk {
                 }
             }
         }
-        if !j.live() {
+        if showing && !j.live() {
             f.button(
                 "archive",
                 if j.archived {
@@ -691,8 +705,7 @@ impl Desk {
             f.text("history", "");
         }
         if log.entries.is_empty() {
-            f.text("label", "You");
-            f.text("body", &j.prompt)
+            f.emit("prompt", &j.prompt, &stamp(j.at))
         }
         let start = self.page * 36;
         if log.cut {
@@ -711,14 +724,7 @@ impl Desk {
             .rev()
         {
             match e.kind.as_str() {
-                "user" | "assistant" => f.message(
-                    if e.kind == "user" {
-                        "You"
-                    } else {
-                        &j.route.model
-                    },
-                    e,
-                ),
+                "user" | "assistant" => f.message(&j.route.model, e),
                 "notice" | "decision" => f.text("note", format!("{}  {}", e.text, e.detail)),
                 _ => {
                     let key = format!("entry-{i}");
@@ -726,16 +732,34 @@ impl Desk {
                         .text
                         .split_once(" -Command ")
                         .map_or(e.text.as_str(), |(_, s)| s);
-                    let short = if e.kind == "edit" {
-                        text.rsplit('\\').next().unwrap_or(text)
+                    let op = format!("expand:{key}");
+                    let summary = if e.kind == "edit" {
+                        text.rsplit(['\\', '/']).next().unwrap_or(text)
                     } else {
                         text
                     };
-                    f.link(
-                        &format!("expand:{key}"),
-                        &format!("{}    /    {}    ›", e.kind, e.status),
-                        &clip(short, 120),
-                        false,
+                    let verb = match (e.status.as_str(), e.kind.as_str()) {
+                        ("completed", "command") => "Ran",
+                        ("completed", "edit") => "Edited",
+                        ("completed", _) => "Used",
+                        ("running", "command") => "Running",
+                        ("running", "edit") => "Editing",
+                        ("running", _) => "Using",
+                        ("failed", _) => "Failed",
+                        _ => "Interrupted",
+                    };
+                    f.buttons.insert(op.clone());
+                    f.emit(
+                        if self.expanded.contains(&key) {
+                            "activity-open"
+                        } else {
+                            "activity"
+                        },
+                        &op,
+                        &format!(
+                            "{verb}\x1f{}",
+                            clip(&summary.replace(['\r', '\n', '\x1f'], " "), 94)
+                        ),
                     );
                     if self.expanded.contains(&key) {
                         f.text("mono", &e.text);
@@ -785,7 +809,8 @@ impl Desk {
                     ("restore-message", "Restore unsent message"),
                 ]);
             } else {
-                f.button("*reply", "Send");
+                f.buttons.insert("reply".into());
+                f.text("send", "");
             }
         }
         Ok(())

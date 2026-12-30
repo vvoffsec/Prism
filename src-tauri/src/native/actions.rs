@@ -175,6 +175,7 @@ impl Desk {
                     arg.into()
                 }
             }
+            "patch" => self.patch.pick(arg)?,
             "expand" => self.toggle(arg),
             "older" => self.page += 1,
             "newer" => self.page = self.page.saturating_sub(1),
@@ -282,6 +283,7 @@ impl Desk {
                 self.open(&pid, "");
             }
             "inspect" => {
+                self.patch = Default::default();
                 run(Action::Inspect { id })?;
             }
             "accept" => {

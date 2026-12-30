@@ -2,6 +2,7 @@
 //! HTTP listener, provider credentials, shell commands or paths from widgets.
 mod actions;
 mod capability;
+mod chat_patch;
 #[cfg(feature = "live-fixtures")]
 mod fixture;
 mod review_ui;
@@ -45,6 +46,7 @@ impl AppHandle {
 
 #[derive(Default)]
 struct Desk {
+    patch: chat_patch::Cache,
     changes: Option<review_ui::Changes>,
     project: String,
     thread: String,
@@ -74,6 +76,7 @@ impl Desk {
             .into()
     }
     fn open(&mut self, project: &str, id: &str) {
+        self.patch = Default::default();
         self.clear_changes();
         self.attachments.clear();
         if self.project != project {
@@ -150,6 +153,9 @@ fn handle(d: &mut Desk, f: &Frame, core: &Host, request: &str) -> Result<()> {
                     | "settings"
                     | "theme"
                     | "expand"
+                    | "patch"
+                    | "review-open"
+                    | "review-close"
                     | "dismiss"
             )
         )

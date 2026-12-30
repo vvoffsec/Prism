@@ -59,6 +59,13 @@ impl File {
     }
 }
 pub fn snapshot(core: &Host, id: &str) -> Result<Snapshot> {
+    checkout(core, id, usize::MAX).map(|(s, _)| s)
+}
+// Chat only needs the first few files. A partial read is never an approval snapshot.
+pub fn preview(core: &Host, id: &str, limit: usize) -> Result<(Vec<File>, usize)> {
+    checkout(core, id, limit).map(|(s, n)| (s.files, n))
+}
+fn checkout(core: &Host, id: &str, limit: usize) -> Result<(Snapshot, usize)> {
     let _guard = core.git.lock().map_err(err)?;
     let (p, j) = {
         let db = core.db.lock().map_err(err)?;
@@ -78,7 +85,7 @@ pub fn snapshot(core: &Host, id: &str) -> Result<Snapshot> {
         return Err("Project changed.".into());
     }
     git::verify(&p.root, &wt, &j.branch())?;
-    read(&wt, &j.base)
+    read_limit(&wt, &j.base, limit)
 }
 fn safe_path(path: &str) -> bool {
     !path.is_empty()
@@ -87,7 +94,11 @@ fn safe_path(path: &str) -> bool {
             .components()
             .all(|c| matches!(c, Component::Normal(_)))
 }
+#[cfg(test)]
 fn read(wt: &Path, base: &str) -> Result<Snapshot> {
+    read_limit(wt, base, usize::MAX).map(|(s, _)| s)
+}
+fn read_limit(wt: &Path, base: &str, limit: usize) -> Result<(Snapshot, usize)> {
     if !matches!(base.len(), 40 | 64) || !base.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Invalid base commit.".into());
     }
@@ -126,6 +137,8 @@ fn read(wt: &Path, base: &str) -> Result<Snapshot> {
     if paths.len() > 512 {
         return Err("More than 512 changed files. Split the review.".into());
     }
+    let total = paths.len();
+    paths.truncate(limit);
     let mut files = Vec::new();
     let mut retained = 0;
     for (kind, old, path) in paths {
@@ -242,10 +255,13 @@ fn read(wt: &Path, base: &str) -> Result<Snapshot> {
         }
         files.push(file);
     }
-    Ok(Snapshot {
-        id: format!("{:x}", hash.finalize()),
-        files,
-    })
+    Ok((
+        Snapshot {
+            id: format!("{:x}", hash.finalize()),
+            files,
+        },
+        total,
+    ))
 }
 impl Snapshot {
     pub fn packet(

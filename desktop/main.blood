@@ -19,6 +19,9 @@ enum Msg {
 
 @derive(Copy)
 struct Palette {
+    addition_bg:u32 = 0x23342C
+    removal_bg:u32 = 0x402B27
+    removal:u32 = 0xF39A86
     paper: u32 = 0x211F1C
     rail: u32 = 0x191816
     label: u32 = 0xF3EBDC
@@ -33,7 +36,7 @@ struct Palette {
 }
 fn palette(light: bool) -> Palette {
     if !light { return Palette {} }
-    Palette { paper: 0xFFFDF7, rail: 0xF4EEE3, label: 0x30271F, soft: 0x746755,
+    Palette { addition_bg:0xE4F1E6,removal_bg:0xF9E6DD,removal:0xA63D2A,paper: 0xFFFDF7, rail: 0xF4EEE3, label: 0x30271F, soft: 0x746755,
         line: 0xE5DACC, accent: 0x9E402B, ink: 0xFFFFFF, positive: 0x176554,
         warn: 0x944109, hover: 0xF4E8E1, field: 0xFFFEFA }
 }
@@ -180,7 +183,26 @@ fn glyph(mut v: ui.View<Msg>, op: str, tint: u32) {
     v.canvas("icon",ui.Size { w:15.0,h:15.0 },|mut c,_| {
         let st = ui.canvas.StrokeStyle { ink: color(tint), width: 1.05 }
         let mid = ui.canvas.Pt.new(7.5,7.5)
-        if op == "add" {
+        if op=="fold" {
+            line(mut c,st,3.5,5.4,7.5,9.5)
+            line(mut c,st,7.5,9.5,11.5,5.4)
+        } else if op=="unfold" {
+            line(mut c,st,5.4,3.5,9.5,7.5)
+            line(mut c,st,9.5,7.5,5.4,11.5)
+        } else if op=="duplicate" {
+            line(mut c,st,5.0,5.0,13.0,5.0)
+            line(mut c,st,13.0,5.0,13.0,13.0)
+            line(mut c,st,13.0,13.0,5.0,13.0)
+            line(mut c,st,5.0,13.0,5.0,5.0)
+            line(mut c,st,9.8,3.0,9.8,1.8)
+            line(mut c,st,9.8,1.8,1.8,1.8)
+            line(mut c,st,1.8,1.8,1.8,9.8)
+            line(mut c,st,1.8,9.8,3.0,9.8)
+        } else if op=="diff" {
+            line(mut c,st,1.0,4.5,8.0,4.5)
+            line(mut c,st,4.5,1.0,4.5,8.0)
+            line(mut c,st,7.0,11.0,14.0,11.0)
+        } else if op == "add" {
             line(mut c,st,2.5,7.5,12.5,7.5)
             line(mut c,st,7.5,2.5,7.5,12.5)
         } else if op == "theme" {
@@ -306,13 +328,133 @@ fn first_result(s: Desktop, query:str, start:u64) -> u64 {
     }
     0u64
 }
+// The transcript uses a measured baseline. Code and line numbers share a
+// monospace face. The enclosing document supplies the wider paragraph gaps.
+fn reading(mut v:ui.View<Msg>, value:str, rgb:u32, face_id:u8, size:f32, pitch:f32) {
+    let st=v.style(ui.Style {color:.Some(color(rgb)),font:ui.Font {size_pt:size,face:face_id,explicit_face:true,line_height:pitch,trim_line_height:false}})
+    v.label_styled(value,st)
+}
+fn copy_message(mut v:ui.View<Msg>,p:Palette,i:u64) {
+    let st=v.style(ui.Style {radius:4.0,hover_bg:.Some(color(p.hover))})
+    v.row("copy",ui.Box {style:st,w:fixed(26.0),h:fixed(26.0),align:.Center,justify:.Center}) {mut v =>
+        v.on_click(.Copy(i))
+        glyph(mut v,"duplicate",p.soft)
+    }
+}
+fn chat_entry(mut v:ui.View<Msg>,p:Palette,s:Desktop,i:u64) {
+    let kind=s.rows[i+1]
+    let key=s.rows[i+2]
+    let value=s.rows[i+3]
+    let hover=v.style(ui.Style {radius:4.0,hover_bg:.Some(color(p.hover))})
+    if kind=="prompt" {
+        v.col_ix(i,ui.Box {pad:ui.Insets {left:30.0,top:8.0,right:0.0,bottom:4.0},gap:3.0}) {mut v =>
+            let paper=v.style(ui.Style {bg:.Some(color(p.field)),radius:9.0})
+            v.col("question",ui.Box {style:paper,pad:ui.Insets.xy(14.0,9.0)}) {mut v =>
+                reading(mut v,key,p.label,ui.FACE_REGULAR,14.0,21.0)
+            }
+            v.row("signature",ui.Box {align:.Center,h:fixed(22.0),gap:6.0}) {mut v =>
+                v.spacer("space",.Fill,fixed(1.0))
+                text(mut v,"You",12.0,p.soft,ui.FACE_MEDIUM)
+                text(mut v,value,12.0,p.soft,ui.FACE_REGULAR)
+                copy_message(mut v,p,i+2)
+            }
+        }
+    } else if kind=="speaker" {
+        let parts=split(value,31)
+        v.row_ix(i,ui.Box {h:fixed(27.0),align:.Center,gap:8.0}) {mut v =>
+            mark(mut v,p)
+            if parts.len()>0 {text(mut v,parts[0],13.0,p.label,ui.FACE_SEMIBOLD)}
+            if parts.len()>1 {text(mut v,parts[1],12.0,p.soft,ui.FACE_REGULAR)}
+            v.spacer("space",.Fill,fixed(1.0))
+            copy_message(mut v,p,i+2)
+        }
+    } else if kind=="prose" {
+        reading(mut v,value,p.label,ui.FACE_REGULAR,14.5,22.0)
+    } else if kind=="branch" || kind=="branch-open" {
+        v.row_ix(i,ui.Box {style:hover,align:.Center,h:fixed(29.0),gap:7.0,pad:ui.Insets.xy(4.0,0.0)}) {mut v =>
+            v.on_click(.Click(key.clone()))
+            glyph(mut v,"branch",p.soft)
+            text(mut v,value,12.0,p.soft,ui.FACE_MONO)
+            v.spacer("space",.Fill,fixed(1.0))
+            text(mut v,"Worktree",12.0,p.soft,ui.FACE_MEDIUM)
+            glyph(mut v,if kind=="branch-open"{"fold"}else{"unfold"},p.soft)
+        }
+    } else {
+        let parts=split(value,31)
+        if parts.len()!=2 {return}
+        let ink=if parts[0]=="Failed" || parts[0]=="Interrupted" {p.warn}else{p.soft}
+        v.row_ix(i,ui.Box {style:hover,align:.Center,gap:6.0,pad:ui.Insets.xy(3.0,4.0)}) {mut v =>
+            v.on_click(.Click(key.clone()))
+            glyph(mut v,if kind=="activity-open" {"fold"}else{"unfold"},ink)
+            text(mut v,parts[0],12.5,ink,ui.FACE_MEDIUM)
+            v.col("operation",ui.Box {w:.Fill}) {mut v =>
+                reading(mut v,parts[1],ink,ui.FACE_MONO,12.0,17.0)
+            }
+        }
+    }
+}
+fn patch_row(mut v:ui.View<Msg>,p:Palette,s:Desktop,i:u64) {
+    let kind=s.rows[i+1]
+    let key=s.rows[i+2]
+    let value=s.rows[i+3]
+    if kind=="patch-head" {
+        let rule=surface(mut v,p.line)
+        v.rect("top",ui.Box {h:fixed(1.0),style:rule})
+        v.row("summary",ui.Box {h:fixed(38.0),align:.Center,gap:8.0}) {mut v =>
+            glyph(mut v,"diff",p.accent)
+            text(mut v,value,13.0,p.label,ui.FACE_SEMIBOLD)
+            v.spacer("space",.Fill,fixed(1.0))
+            command(mut v,p,"review-open","Review changes","open")
+        }
+    } else if kind=="patch-file" || kind=="patch-picked" {
+        let a=split(value,31)
+        // split omits a trailing empty field. Only the excerpt note is optional.
+        if a.len()<5 {return}
+        let selected=kind=="patch-picked"
+        let st=v.style(ui.Style {hover_bg:.Some(color(p.hover))})
+        v.row_ix(i,ui.Box {style:st,pad:ui.Insets.xy(5.0,5.0),align:.Center,gap:8.0}) {mut v =>
+            v.on_click(.Click(key.clone()))
+            glyph(mut v,if selected{"fold"}else{"unfold"},if selected{p.accent}else{p.soft})
+            v.col("path",ui.Box {w:.Fill}) {mut v =>
+                text(mut v,a[0],13.0,p.label,ui.FACE_MEDIUM)
+                if a[1]!="" {text(mut v,a[1],12.0,p.soft,ui.FACE_REGULAR)}
+            }
+            if a[2]!="Modified" {text(mut v,a[2],12.0,p.soft,ui.FACE_REGULAR)}
+            if a.len()>5 && a[5]!="" {text(mut v,a[5],12.0,p.soft,ui.FACE_REGULAR)}
+            if a[3]!="+0" || a[4]!="−0" {
+                text(mut v,a[3],12.5,p.positive,ui.FACE_MONO)
+                text(mut v,a[4],12.5,p.removal,ui.FACE_MONO)
+            }
+        }
+    } else {
+        let ink=if kind=="plus"{p.positive}else if kind=="minus"{p.removal}else{p.soft}
+        let bg=surface(mut v,if kind=="plus"{p.addition_bg}else if kind=="minus"{p.removal_bg}else{p.field})
+        v.row_ix(i,ui.Box {style:bg,pad:ui.Insets.xy(8.0,2.0),gap:7.0}) {mut v =>
+            v.col("gutter",ui.Box {w:fixed(42.0),align:.End}) {mut v =>
+                reading(mut v,key,p.soft,ui.FACE_MONO,12.0,18.0)
+            }
+            reading(mut v,if kind=="plus"{"+"}else if kind=="minus"{"−"}else{" "},ink,ui.FACE_MONO,13.0,18.0)
+            v.col("source",ui.Box {w:.Fill}) {mut v =>
+                reading(mut v,if value==""{" "}else{value},p.label,ui.FACE_MONO,12.5,18.0)
+            }
+        }
+    }
+}
+fn patch_kind(k:str)->bool {
+    k=="patch-head" || k=="patch-file" || k=="patch-picked" || k=="plus" || k=="minus" || k=="same"
+}
+
 fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
     let kind = s.rows[i+1]
     let key = s.rows[i+2]
     let value = s.rows[i+3]
     let area = s.rows[i]
     if kind=="composer" || kind=="history" || kind=="modal" || kind=="child" {return}
-    if kind == "date" {return}
+    if kind=="date" || kind=="send" {return}
+    if kind=="prompt" || kind=="speaker" || kind=="prose" || kind=="activity" || kind=="activity-open" || kind=="branch" || kind=="branch-open" {
+        chat_entry(mut v,p,s,i)
+        return
+    }
     if kind == "search" {text(mut v,value,13.0,p.accent,ui.FACE_SEMIBOLD)
         return}
     if area=="dialog" && (kind=="buttons" || kind=="link") {
@@ -389,7 +531,7 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
             if queue {glyph(mut v,"open",p.soft)}
         }
     } else if field(kind) {
-        let base = face(if area=="bottom" {14.0}else{13.0},p.label,if area=="bottom"{16u8}else{ui.FACE_REGULAR})
+        let base = face(if area=="bottom" {14.0}else{13.0},p.label,ui.FACE_REGULAR)
         let st = v.style(ui.Style { bg: .Some(color(p.field)),border_w:if area=="bottom" {0.0}else{1.0},border:.Some(color(p.line)),radius: 5.0, pad: ui.Insets.xy(7.0,5.0), ..base })
         if s.rows[i-1]=="Project context" {
             let used = value.len()
@@ -412,6 +554,7 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
             let first = std.text.from_utf8_lossy(raw[0..bound])
             text(mut v,"${first} …",14.0,p.label,ui.FACE_REGULAR)
             button(mut v,p,"edit${key}","Edit full text",.Expand(i+3,false),false)
+            if area=="bottom" && tag(s,"send")>0 {button(mut v,p,"send","Send",.Click("reply"),true)}
         } else {
             v.row("input${key}",ui.Box { align: .Center, h: fixed(if kind=="compose" {38.0}else{31.0}), gap: 8.0 }) { mut v =>
                 v.field(key, if s.rows[i-1]=="Message coordinator" { "Describe the work…" } else if s.rows[i-1]=="Message worker" { "Continue this conversation…" } else { "" }, value, ui.FieldSpec { h: fixed(if kind=="compose" {36.0}else{31.0}), style: st }, { move t => .Edit(i+3, move t) })
@@ -425,17 +568,13 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
                     }
                     v.on_key(.Enter,ui.Mods { shift: true },.Expand(i+3,true))
                     button(mut v,p,"expand","Expand",.Expand(i+3,false),false)
+                    if area=="bottom" && tag(s,"send")>0 {button(mut v,p,"send","Send",.Click("reply"),true)}
                 }
             }
         }
     } else if kind == "line" {
         let st = surface(mut v,p.line)
         v.rect("line${i}",ui.Box { h: fixed(1.0), style: st })
-    } else if kind == "speaker" {
-        v.row("message${i}",ui.Box { h: fixed(32.0), align: .Center, gap: 12.0 }) { mut v =>
-            text(mut v,value,13.0,p.accent,ui.FACE_SEMIBOLD)
-            button(mut v,p,"copy","Copy",.Copy(i+2),false)
-        }
     } else if kind == "copy" {
         text(mut v,value,12.5,p.soft,ui.FACE_MONO)
         button(mut v,p,"copy${i}","Copy",.Copy(i+3),false)
@@ -462,6 +601,19 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
 fn zone(mut v: ui.View<Msg>, s: Desktop, p: Palette, name: str) {
     let i = 4u64
     while i < s.rows.len() {
+        if s.rows[i]==name && s.rows[i+1]=="patch-head" {
+            let first=i
+            while i<s.rows.len() && s.rows[i]==name && patch_kind(s.rows[i+1]) {i+=4}
+            let end=i
+            v.col("patch",ui.Box {pad:ui.Insets {top:7.0,left:0.0,right:0.0,bottom:0.0}}) {mut v =>
+                let j=first
+                while j<end {
+                    patch_row(mut v,p,s,j)
+                    j+=4
+                }
+            }
+            continue
+        }
         if s.rows[i] == name { entry(mut v,p,s,i) }
         i += 4
     }
@@ -536,9 +688,12 @@ fn draw(s: Desktop, mut v: ui.View<Msg>) {
     let height = v.height()
     let compact = width<=1080.0
     let pad = if compact {36.0}else{clamp(width*0.05,30.0,76.0)}
-    let inset = if compact {20.0}else{clamp(width*0.03,20.0,56.0)}
+
     let sidebar = clamp(width*0.15,170.0,224.0)
     let right = if compact {242.0}else{clamp(width*0.21,236.0,312.0)}
+    let available=width-right-(if compact {0.0}else{sidebar})
+    let gutter=if compact {22.0}else{clamp(width*0.03,24.0,56.0)}
+    let inset=if available>750.0+gutter*2.0 {(available-750.0)*0.5}else{gutter}
     let compose = v.style(ui.Style { bg:.Some(color(p.field)),border_w:1.0,border:.Some(color(p.line)),radius:6.0 })
     v.stack("root",ui.Box {h:.Fill}) {mut v =>
         if tag(s,"modal")==0 {
@@ -559,9 +714,9 @@ fn draw(s: Desktop, mut v: ui.View<Msg>) {
                             command(mut v,p,"panel:settings","","panel:settings")
                         }
                         v.rect("edge",ui.Box {h:fixed(1.0),style:rule})
-                        v.scroll("feed${s.rows[3]}",ui.Box {h:.Fill,gap:9.0}) {mut v => zone(mut v,s,p,"feed")}
+                        v.scroll("feed${s.rows[3]}",ui.Box {h:.Fill,gap:if tag(s,"history")>0 {6.0}else{9.0}}) {mut v => zone(mut v,s,p,"feed")}
                         if tag(s,"composer")>0 {
-                            v.col("composer",ui.Box {style:compose,pad:ui.Insets.all(9.0),gap:5.0}) {mut v => zone(mut v,s,p,"bottom")}
+                            v.col("composer",ui.Box {style:compose,pad:ui.Insets.xy(9.0,7.0),gap:5.0}) {mut v => zone(mut v,s,p,"bottom")}
                         } else {zone(mut v,s,p,"bottom")}
                         v.spacer("foot",fixed(1.0),fixed(14.0))
                     }
@@ -668,6 +823,9 @@ pub fn main() -> u8 {
             if count > 0 {
                 let old_page = if s.rows.len()>0 {s.rows[3].clone()} else {""}
                 let was_dialog = tag(s,"modal")>0
+                // Git may finish during an unrelated click, including a theme
+                // switch. Keep a reader at the bottom pinned through that frame.
+                let waiting_patch = tag(s,"patch-head")>0 && tag(s,"patch-picked")==0 && tag(s,"patch-file")==0
                 let streaming = !s.pending
                 if !receive(mut s,data.view_range(0,count.to_u64())) { return 4 }
                 if !was_dialog && tag(s,"modal")>0 {previous = scene.focused()}
@@ -675,7 +833,7 @@ pub fn main() -> u8 {
                 restore = was_dialog && tag(s,"modal")==0
                 if tag(s,"history")>0 && tag(s,"modal")==0 {
                     follow = old_page!=s.rows[3]
-                    if !follow && streaming {
+                    if !follow && (streaming || (waiting_patch && tag(s,"patch-picked")>0)) {
                         let feed = ui.key("root").child("page").child("panes").child("document").child("feed${s.rows[3]}")
                         if scene.scroll_range_of(feed) is .Some(range) {
                             follow = range.most-scene.scroll_of(feed)<48.0

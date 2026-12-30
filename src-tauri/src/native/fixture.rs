@@ -56,7 +56,12 @@ pub struct Driver {
 }
 impl Driver {
     pub fn seen(&mut self, _: &str) {
-        self.seen += 1
+        self.seen += 1;
+        // A Git preview can arrive after the navigation frame. Blood applies
+        // scroll-follow after presenting it, so capture the settled frame.
+        if offline() {
+            self.last = Some(Instant::now());
+        }
     }
     pub fn advance(
         &mut self,
@@ -87,20 +92,37 @@ impl Driver {
             match self.step {
                 0 => format!("project:{}", p.id),
                 1 => format!("thread:{}", db.jobs[1].id),
+                2 if !f.buttons.contains("patch:1") => return Ok(()),
                 2 => {
                     shot = "conversation";
-                    f.buttons
-                        .iter()
-                        .filter(|b| b.starts_with("expand:entry-"))
-                        .max()
-                        .ok_or("Missing transcript tools")?
-                        .clone()
+                    "patch:1".into()
                 }
                 3 => {
+                    shot = "file-preview";
+                    "review-open".into()
+                }
+                4 => {
+                    shot = "file-review";
+                    "review-close".into()
+                }
+                5 => "theme".into(),
+                6 if !f.buttons.contains("patch:1") => return Ok(()),
+                6 => {
+                    shot = "conversation-light";
+                    "theme".into()
+                }
+                7 => f
+                    .buttons
+                    .iter()
+                    .filter(|b| b.starts_with("expand:entry-"))
+                    .max()
+                    .ok_or("Missing transcript tools")?
+                    .clone(),
+                8 => {
                     shot = "tool";
                     "expand:checkout".into()
                 }
-                4 => {
+                9 => {
                     shot = "checkout";
                     "home".into()
                 }
