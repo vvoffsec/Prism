@@ -1,0 +1,45 @@
+namespace prism
+
+// Keep one DirectWrite cache alive across navigation. A smaller atlas can
+// lose glyphs when full even if each screen passes in a fresh window.
+fn exercise(scale: ui.BackingScale, prefix: str) -> bool needs { ui.WindowHost } {
+    let win = ui.Window.open(1160.0, 720.0, "Cache test", .Dark, .Headless { scale })
+    defer win.close()
+    if !win.is_open() { return false }
+    let scene = ui.Scene.open<Msg>(256, 1160.0, 720.0)
+    scene.prefer(.Instant)
+    let s = State {}
+    for pass in 0u64..3u64 {
+        for project in 0u64..6u64 {
+            for step in 0u64..10u64 {
+                let msg: Msg = match step {
+                    0 => .Open(project)
+                    1 => .Select(1)
+                    2 => .Usage
+                    3 => .Toggle
+                    4 => .Toggle
+                    5 => .Tick
+                    6 => .Tick
+                    7 => .Home
+                    8 => .Usage
+                    _ => .Reset
+                }
+                change(mut s, msg)
+                scene.invalidate()
+                let kind = scene.step_host_with(s, mut win, draw)
+                let _ = win.present_offscreen(mut scene, kind, false)
+                if pass == 2 && !win.screenshot("${prefix}-${project}-${step}.png") { return false }
+            }
+        }
+    }
+    true
+}
+
+namespace prism.verify
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        if !prism.exercise(.Scale1x, "standard") { return 1 }
+        if !prism.exercise(.Retina2x, "retina") { return 2 }
+        0
+    }
+}

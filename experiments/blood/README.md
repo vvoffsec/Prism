@@ -8,32 +8,56 @@ Open Atlas, select Connection indicator, then choose View usage. Pause and enabl
 
 This is a native Windows UI experiment. Its state lives in the Blood process. It uses the same six project names and summaries as the Rust comparison fixture. Tasks, clocks, allowances and sessions are simulated. It never opens a real repository or starts an agent. Rust still owns the working CLI adapters, routing, persistence, queue and approvals.
 
-## Windows x64 comparison
+## Windows x64 memory comparison
 
-| Metric | Rust + Tauri | Blood + ui.app |
+The compact preview passed Prism's 100 MiB mean idle budget with normal Windows text settings. The two Blood builds use the same UI, release settings and local workspace. Only the glyph atlas dimension changes. Each row covers a separate visible six-project briefing with no workers or inference. The Rust row comes from the earlier release fixture with WebView2 debugging enabled.
+
+| Build and run order | Mean private working set | Peak | Mean private commit | Mean GPU usage | Samples |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rust + Tauri 2, earlier fixture | 55.2 | 120.1 | 203.3 | 61.4 | 97 |
+| Blood 2048, first pair | 103.4 | 103.8 | 167.8 | 88.3 | 89 |
+| Blood 1024, first pair | 58.2 | 65.5 | 122.8 | 58.7 | 90 |
+| Blood 1024, reverse order | 58.3 | 65.4 | 123.1 | 58.2 | 85 |
+| Blood 2048, reverse order | 102.1 | 102.2 | 167.4 | 85.9 | 92 |
+
+All memory values are MiB. Sampling covers seconds 15–75 after window detection for Blood and after the first sample for Rust. [Private working set](https://learn.microsoft.com/en-us/windows/win32/memory/working-set) counts resident private pages across Prism and its helpers. Private commit also counts private allocations outside RAM. GPU counters include shared and dedicated memory and may overlap these figures. Do not add the columns. Neither build was minimized or manually trimmed. The Blood releases from the local workspace are both 1.49 MiB on disk.
+
+The original 1.40 MiB Blood executable measured 131.9 MiB resident and 213.8 MiB committed in the first comparison. The same executable later averaged 101.9 and 167.1 MiB. The reason for the shift is unresolved. Use the matched pairs to estimate savings. The first pair overlapped other build and offscreen rendering work. The reverse pair ran separately and saved 43.9 MiB resident and 44.2 MiB committed.
+
+### Where the memory went
+
+Blood's Windows text renderer caches rasterized letters in square textures called glyph atlases. With ClearType enabled, the [DirectWrite code](https://github.com/anomalyco/blood/blob/635fdfc3b31d20361847ba01d5da6d3fd8193937/pkg/ui/win/text_win.c) holds one grayscale byte and four color bytes per pixel. The [Direct3D 12 renderer](https://github.com/anomalyco/blood/blob/635fdfc3b31d20361847ba01d5da6d3fd8193937/pkg/ui/win/d3d12_win.c) also creates upload buffers and textures.
+
+| Capacity with ClearType | 2048 × 2048 | 1024 × 1024 |
 | --- | ---: | ---: |
-| Main executable | 12.95 MiB | 1.40 MiB |
-| Mean idle private working set | 55.2 MiB | 131.9 MiB |
-| Peak idle private working set | 120.1 MiB | 131.9 MiB |
-| Mean private commit | 203.3 MiB | 213.8 MiB |
-| Samples | 97 | 94 |
+| CPU glyph data | 20 MiB | 5 MiB |
+| Upload buffers | 20 MiB | 5 MiB |
+| GPU textures | 20 MiB | 5 MiB |
+| Total nominal storage | 60 MiB | 15 MiB |
 
-One visible six-project briefing per run. No worker or model inference was active. Sampling used the same Windows private working set counters during seconds 15–75 of an idle observation. Rust includes the WebView2 tree. Blood includes its Windows console helper. The Rust app requests the low WebView2 memory target after ten seconds without interaction. The default Blood window uses Direct3D 12 and DirectWrite. Shared memory, GPU allocations, installed runtimes and optional Kev files are outside the reported executable sizes. The working set omits GPU allocations and shared pages. The Rust fixture uses a test-only WebView debugging connection. These results describe the builds and machine tested. They do not isolate language overhead or predict memory under a full Blood port.
+These are resource sizes. Residency and accounting depend on the driver. The first pair saved 45.3 MiB resident and 45.0 MiB committed on Intel Arc graphics. Disabling ClearType alone gave 53.8 MiB resident in a diagnostic run. The compact build preserves ClearType and the existing rendering pipeline.
 
-**Recommendation.** Keep the Rust scheduler and shell. The Blood preview is compact on disk and offers a useful way to try a persistent side panel. It exceeded the 100 MiB working-set target before adding a real transcript, Git or process management. Retest after the [experimental Windows desktop backend](https://github.com/anomalyco/blood/blob/dev/docs/windows-bootstrap.md) matures.
+Rust requests [WebView2's low memory target](../../src-tauri/webview-memory/src/lib.rs) after ten idle seconds. Its private working set averaged 111.8 MiB during seconds 15–30 and 26.9 MiB during seconds 60–75. Private commit stayed near 203 MiB. That makes the idle mean sensitive to timing. The data cannot isolate the effect of the memory hint or the cost of either language.
 
-## Reproduce
+### What still needs testing
 
-Use [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27), Clang and lld-link 21.1.8, Visual Studio C++ tools and the Windows SDK. Use a compiler cache outside the checkout. The dependency lock pins the native UI library. In this folder run the following commands in PowerShell 7.
+Each compact PNG matched its control byte for byte in 240 comparisons. The test cycles through six projects, both workers, usage, pause, recheck, resume and reset three times on one persistent window per scale and font mode. It checks the final pass at 1× and 2× with grayscale and ClearType. This covers the sample text. A smaller atlas can fill sooner during long transcripts with new characters, fonts or large display scales. Test those workloads and replay the same four-worker transcripts in both apps before choosing a language. The working Rust app remains unchanged.
+
+## Reproduce on Windows x64
+
+Use [Blood 0.0.27](https://github.com/anomalyco/blood/releases/tag/v0.0.27), Clang and lld-link 21.1.8, Visual Studio C++ tools and the Windows SDK. From this directory in PowerShell 7, use an absolute cache directory outside the checkout and leave `BLOOD_UI_CLEARTYPE` unset during idle measurements.
 
 ```powershell
+$env:BLOOD_CACHE_DIR = Join-Path $env:TEMP 'prism-blood-027'
 blood pkg fetch
-blood check
-blood test
-blood build prism.main --release -o Prism-Blood.exe
-./measure.ps1 -Preview ./Prism-Blood.exe
-blood build prism.preview.main --release -o render.exe
-./render.exe
+blood test --offline
+./build-compact.ps1 -Output ../../blood.local/optimized -Verify
+./build-compact.ps1 -Output ../../blood.local/reference -Atlas 2048 -Verify
+./verify.ps1 -Control ../../blood.local/reference -Compact ../../blood.local/optimized
+./measure.ps1 -Preview ../../blood.local/reference/Prism-Blood.exe -CloseAfter
+./measure.ps1 -Preview ../../blood.local/optimized/Prism-Blood.exe -CheckBudget -CloseAfter
 ```
 
-The renderer writes the three Blood PNGs into its working directory. For the Rust comparison use the [dedicated desktop test instructions](../../tests/live/README.md) with `start --briefing --live`, leave the window idle, run the sampler for 82 seconds and use the report's `--ui-only` option. Do not submit any work in a comparison fixture.
+The compact build is opt-in. Plain `blood build prism.main --release -o Prism-Blood.exe` still uses upstream defaults. The script copies locked packages into a disposable workspace, checks the pinned Windows header and changes one definition there. The shared package cache stays intact. Review the patch when upgrading Blood. The output folders retain the workspaces, verification images and measurements. Run `render.exe` in a separate directory to export the three standard screenshots.
+
+The budget check fails above 100 MiB mean, at 200 MiB peak, on incomplete sampling or if the preview stops responding. Omit `-CloseAfter` to leave the window open. For Rust, use the [dedicated desktop test instructions](../../tests/live/README.md) with `start --briefing --live`, leave the window idle, run the sampler for 82 seconds and use the report's `--ui-only` option. Do not submit any work in a comparison fixture.
