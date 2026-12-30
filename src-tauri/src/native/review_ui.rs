@@ -34,7 +34,7 @@ fn targets(db: &Db) -> Vec<(String, Route)> {
     )];
     if db.claude_enabled {
         rows.push((
-            "Claude Code".into(),
+            format!("Claude Code · {}", crate::quota::CLAUDE),
             Route {
                 model: crate::quota::CLAUDE.into(),
                 ..Default::default()

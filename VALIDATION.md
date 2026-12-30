@@ -2,6 +2,31 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Phase 3 live cross-vendor acceptance
+
+The native Blood fixture and release-optimized Rust host completed a seven-turn live run using Codex 0.180.0, Claude Code 2.1.358 and Antigravity 1.6.6. All tasks used disposable fruit data. The test supplied a prepared plan and checked allowances before approving the three workers. Three jobs overlapped in preflight, with up to two running workers observed at a time. Each author and reviewer used its own session, branch and checkout.
+
+| Author | Read-only reviewer | Finding |
+| --- | --- | --- |
+| Claude Haiku 5.5 | GPT-6 Luna low | Found plum instead of pear |
+| Gemini Helium Low | Claude Haiku 5.5 | Found lime instead of pear |
+| GPT-6 Luna low | Claude Haiku 5.5 | Found kiwi instead of pear |
+
+The harness checked each saved Prism prompt against its frozen preview. Only the approved new file was included. An unselected file, the original instructions, an attached memory marker and author identifiers stayed out of all three packets. Reviewers performed no observed tool actions and left clean checkouts at the original base. This tests what Prism supplies. It cannot establish what the vendor already knows. Antigravity was used only as an author. Its CLI listed the pinned model and received the explicit model flag.
+
+Three dispositions survived reload. A separate approved line comment resumed the original Haiku session. The worker corrected its own file, leaving the other file and the source checkout untouched. Prism marked the earlier review outdated. The follow-up contained only the approved note and line reference.
+
+| Native run | Idle samples | Mean private working set | Peak private working set |
+| --- | ---: | ---: | ---: |
+| Hosted cross-vendor review and feedback | 58 | 65.4 MiB | 65.4 MiB |
+| Local Qwen3 4B Vulkan review | 60 | 64.9 MiB | 72.3 MiB |
+| Changes, keyboard and stale feedback | 60 | 63.5 MiB | 63.5 MiB |
+| Shared Memory | 60 | 62.9 MiB | 62.9 MiB |
+
+The windows remained open for the full idle interval. Some fixtures overlapped, each measured as its own process tree. The 100 MiB mean gate applies to private working set during seconds 15 through 75 after work ends. Hosted idle private commit averaged 134.5 MiB. The local process tree peaked at 5,474.5 MiB while inference was active. The 4B engine and weight pair also passed a fresh randomized challenge in 149 seconds with a persisted version 2 result.
+
+The default and low-cost test builds each passed 57 offline tests. All six reporter tests passed. The opt-in test configuration originally misidentified the disabled Opus CVP preview as Codex when Haiku was selected. The test configuration now keeps that preview classified under Claude. The regular desktop keeps its original provider choices.
+
 ## Phase 3 and the local qualification retest
 
 The original failures did not preserve enough detail for a retrospective diagnosis. Fresh controlled runs isolated two distinct failures. Qwen3 0.6B Q8_0 CPU returned the randomized value without using a tool. After the changes it echoed the command, still without a tool call or file. Qwen3 4B Q4_K_M Vulkan issued the right command, but Codex reported an unavailable Windows app runtime provisioning service. An independent sandbox echo reproduced that failure without any model. Launching the standalone CLI without the parent Codex desktop instance registration restored sandboxed commands. The shipping app leaves the CLI sandbox and the caller’s environment settings intact. Use a standalone launch for testing.

@@ -48,6 +48,7 @@ npm run kev
 ./tests/live/acceptance.ps1 -Case memory
 ./tests/live/acceptance.ps1 -Case phase3
 ./tests/live/acceptance.ps1 -Case local_review -Engine $vulkan -Weights $large
+./tests/live/acceptance.ps1 -Case blind_review -Live
 ./tests/live/acceptance.ps1 -Case hosted -Live
 ```
 
@@ -70,7 +71,10 @@ cargo test --release --manifest-path src-tauri/Cargo.toml --offline --locked --b
 - **routing** uses a simulated capability pass in the isolated test profile and runs the CPU sidecar on a mixed batch using fixture capacities. It checks four predictions, explicit rule precedence and rejection of exhausted destinations. It never approves workers.
 - **profiles** selects two local models, starts a short reply and changes the selected profile during execution. It verifies the original route and saved selection independently.
 - **local** checks an actual file edit, a single completed shell or edit event, follow-up recall, session identity and Git isolation. It will fail if the model cannot perform the task. A six-minute prefill can be insufficient on CPU. The current test bounds each turn at ten minutes.
-- **hosted** spends allowance on a tiny fruit edit and one continuation per provider. It uses an explicit synthetic plan, standard Claude Opus, Gemini Neon and GPT-6 Luna at low effort for Codex. The harness simulates two exhausted windows after the verified first turn. It checks the later reset, persistence, fresh official CLI allowance checks, single resumption, matching session IDs and unchanged branches. It never exhausts real limits on purpose. If a run stopped after the initial edits and before scheduling, `-ContinueHosted <run-id>` rechecks the three existing outputs before testing the continuations. Already-resumed logs fail the one-turn precondition.
+- **blind_review** spends allowance for three real authors, three read-only reviews and a single approved inline follow-up. It uses a prepared plan, one synthetic Shared Memory attachment, three distinct untracked edits and an unselected file in each checkout. GPT-6 Luna reviews Haiku, and Haiku reviews both Gemini and Luna. The driver checks the actual saved prompts and responses, verdict persistence, branch and session isolation, clean reviewer checkouts, feedback content and outdated status after revision. Gemini can only author work in this test.
+- **hosted** spends allowance on a tiny fruit edit and one continuation per provider. It uses an explicit synthetic plan, Claude Haiku 5.5, Gemini Helium Low and GPT-6 Luna at low effort for Codex. The harness simulates two exhausted windows after the verified first turn. It checks the later reset, persistence, fresh official CLI allowance checks, single resumption, matching session IDs and unchanged branches. It never exhausts real limits on purpose. If a run stopped after the initial edits and before scheduling, `-ContinueHosted <run-id>` rechecks the three existing outputs before testing the continuations. Already-resumed logs fail the one-turn precondition. Resuming requires the same three models.
+
+The PowerShell runner opts these two live cases into the Rust `economy-tests` feature. This selection is scoped to test binaries. The regular desktop retains its own destinations. Usage must confirm each requested model before dispatch. Run `cargo test --locked --manifest-path src-tauri/Cargo.toml --features economy-tests` to exercise the same routing and allowance guards offline.
 
 The sampler separates Prism, CLI and inference processes. The hosted report requires three jobs in flight including preflight, and shows observed worker overlaps. The original four-worker test still requires one, two and four simultaneous workers. Both reports enforce the 100 MiB private working set mean and 200 MiB peak limit during seconds 15–75 after process exit. A passing memory report alone does not establish task success.
 

@@ -5,6 +5,7 @@ edition = "2021"
 default-run = "prism"
 
 [features]
+economy-tests = []
 webview = ["dep:tauri", "dep:tauri-plugin-single-instance", "dep:tauri-build", "dep:prism-webview-memory"]
 live-fixtures = []
 blood-host = ["live-fixtures"]

@@ -1,11 +1,11 @@
 #requires -Version 7
 param(
-    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review')][string]$Case,
+    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review')][string]$Case,
     [switch]$Live, [ValidatePattern('^[a-f0-9]{32}$')][string]$ContinueHosted,
     [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev
 )
 $ErrorActionPreference='Stop'
-if($Case -eq 'hosted' -and !$Live){throw 'The hosted run uses allowance. Pass -Live to opt in.'}
+if($Case -in 'hosted','blind_review' -and !$Live){throw 'The hosted run uses allowance. Pass -Live to opt in.'}
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
 Push-Location $root
 try{
@@ -31,7 +31,8 @@ try{
         $s.Environment['PRISM_QA_CONTINUE']='1'
         $old=(Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json).pid
     }else{$null=$s.Environment.Remove("PRISM_QA_CONTINUE")}
-    $s.Arguments="test --offline --locked --release --manifest-path src-tauri/Cargo.toml --bin prism native::acceptance::$Case -- --ignored --exact --nocapture"
+    $features=if($Case -in 'hosted','blind_review'){'--features economy-tests'}else{''}
+    $s.Arguments="test --offline --locked --release $features --manifest-path src-tauri/Cargo.toml --bin prism native::acceptance::$Case -- --ignored --exact --nocapture"
     $p=[Diagnostics.Process]::Start($s)
     while(!$p.HasExited){
         Start-Sleep -Milliseconds 250
@@ -43,7 +44,7 @@ try{
     $failed=$p.ExitCode
     $driver=Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json
     if($Case -ne 'routing'){
-        $mode=if($Case -in 'profiles','capability_check','local_review'){'--local'}elseif($Case -in 'memory','phase3'){'--ui-only'}else{"--$Case"}
+        $mode=if($Case -in 'profiles','capability_check','local_review'){'--local'}elseif($Case -in 'memory','phase3'){'--ui-only'}elseif($Case -eq 'blind_review'){'--hosted'}else{"--$Case"}
         node tests/live/report.mjs "$dir/load-$($driver.pid).csv" $mode
         if(!$failed -and $LASTEXITCODE){throw 'Memory gate failed.'}
     }

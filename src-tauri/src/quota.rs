@@ -3,7 +3,15 @@ use serde_json::Value;
 use std::{io::Read, process::Stdio};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
+// Opt-in low-cost routes only in test binaries. A production build, even
+// with all features enabled, keeps the user's original model choices.
+#[cfg(all(test, feature = "economy-tests"))]
+pub const CLAUDE: &str = "claude-haiku-5-5";
+#[cfg(all(test, feature = "economy-tests"))]
+pub const GEMINI: &str = "gemini-helium-low";
+#[cfg(not(all(test, feature = "economy-tests")))]
 pub const CLAUDE: &str = "claude-opus-5-6";
+#[cfg(not(all(test, feature = "economy-tests")))]
 pub const GEMINI: &str = "gemini-4-neon-medium";
 pub const CAPPED: &str = "Provider reported a stopped turn at the usage limit.";
 
@@ -97,7 +105,13 @@ fn parse_claude(data: &str) -> Result<Capacity> {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_lowercase();
-                if !scope.is_empty() && !scope.contains("opus") {
+                if !scope.is_empty()
+                    && !scope.contains(if CLAUDE.contains("haiku") {
+                        "haiku"
+                    } else {
+                        "opus"
+                    })
+                {
                     continue;
                 }
                 let kind = limit["kind"].as_str().unwrap_or("");
@@ -341,6 +355,28 @@ mod tests {
         db.queue_hold("one", false).unwrap();
         db.jobs[0].after.push("unreviewed".into());
         assert_eq!(db.next(), None);
+    }
+    #[test]
+    fn scoped_claude_exhaustion_is_bound_to_the_requested_family() {
+        let (current, other) = if CLAUDE.contains("haiku") {
+            ("Haiku", "Opus")
+        } else {
+            ("Opus", "Haiku")
+        };
+        let report = |model: &str, scope: &str| {
+            let lines = [
+                serde_json::json!({"type":"system","subtype":"init","model":model}),
+                serde_json::json!({"usage_report":{"rate_limits":{"limits":[
+                    {"kind":"weekly_all","percent":9},
+                    {"scope":{"model":{"display_name":scope}},"percent":100}
+                ]}}}),
+                serde_json::json!({"type":"result","is_error":false,"num_turns":0}),
+            ];
+            parse_claude(&lines.map(|v| v.to_string()).join("\n")).unwrap()
+        };
+        assert!(report(CLAUDE, current).check(Some(CLAUDE)).is_err());
+        assert!(report(CLAUDE, other).check(Some(CLAUDE)).is_ok());
+        assert!(report("unexpected", other).check(Some(CLAUDE)).is_err());
     }
     #[test]
     fn unrelated_scopes_and_sign_in_failures_cannot_open_gates() {

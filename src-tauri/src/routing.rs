@@ -114,14 +114,22 @@ pub const LANES: [Lane; 8] = [
     Lane {
         id: "antigravity",
         cli: "agy",
-        label: "Gemini · Neon",
-        model: "gemini-4-neon-medium",
+        label: if cfg!(all(test, feature = "economy-tests")) {
+            "Gemini · Helium Low"
+        } else {
+            "Gemini · Neon"
+        },
+        model: crate::quota::GEMINI,
         unavailable: None,
     },
     Lane {
         id: "claude-opus",
         cli: "claude",
-        label: "Opus 5.6 · standard",
+        label: if cfg!(all(test, feature = "economy-tests")) {
+            "Haiku 5.5"
+        } else {
+            "Opus 5.6 · standard"
+        },
         model: crate::quota::CLAUDE,
         unavailable: None,
     },

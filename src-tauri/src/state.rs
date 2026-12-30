@@ -79,6 +79,10 @@ pub struct Route {
 impl Route {
     pub fn cli(&self) -> &'static str {
         match self.model.as_str() {
+            // The disabled CVP preview remains an Opus route even when the
+            // standard Claude test worker is pinned to Haiku.
+            #[cfg(all(test, feature = "economy-tests"))]
+            "claude-opus-5-6" => "claude",
             crate::quota::CLAUDE => "claude",
             crate::quota::GEMINI => "agy",
             _ => "codex",

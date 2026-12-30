@@ -50,6 +50,8 @@ impl Window {
                 && !j.planner
                 && j.session.is_some()
                 && j.followup.is_none()));
+            assert!(db.jobs[1..].iter().map(|j|j.route.model.as_str()).eq([CLAUDE,GEMINI,"gpt-6-luna"]),
+                "The previous hosted run used different models. Do not change providers mid-session.");
             db
         } else {
             fs::create_dir(dir.join("wt")).unwrap();
@@ -919,4 +921,252 @@ fn local_review() {
         .iter()
         .any(|e| matches!(e.kind.as_str(), "command" | "edit" | "tool")));
     w.idle()
+}
+
+#[cfg(feature = "economy-tests")]
+#[test]
+#[ignore = "Three hosted authors, three blind reviews, one approved feedback turn. Consumes provider allowance."]
+fn blind_review() {
+    assert_eq!(CLAUDE, "claude-haiku-5-5");
+    assert_eq!(GEMINI, "gemini-helium-low");
+    let mut w = Window::new();
+    let lanes = [
+        ("claude", "claude-opus", CLAUDE, "plum", 0, "gpt-6-luna"),
+        ("agy", "antigravity", GEMINI, "lime", 1, CLAUDE),
+        ("codex", "codex-luna", "gpt-6-luna", "kiwi", 1, CLAUDE),
+    ];
+    let memory = "Orchard reference M-4189. Do not include this identifier in files.";
+    w.click("panel:usage");
+    w.click("claude");
+    for (cli, _, model, ..) in lanes {
+        w.click(&format!("usage:{cli}"));
+        let db = w.db();
+        db.allowance(cli)
+            .expect("No allowance")
+            .check(Some(model))
+            .unwrap();
+        println!("Available {model}");
+    }
+    w.click("panel:");
+    w.click("panel:memory");
+    w.submit("save-memory", &format!("memory-{}", w.desk.project), memory);
+    w.click("panel:");
+    propose(&mut w,lanes.iter().map(|(_,_,_,fruit,..)| Item{
+        title:format!("Private orchard task {fruit}"),
+        prompt:format!("Create fruit.txt in the current directory containing just the word {fruit} using the file edit tool. Do not run commands, edit other files or delegate. Reply briefly."),
+        ..Default::default()
+    }).collect());
+    for (i, (_, lane, ..)) in lanes.iter().enumerate() {
+        w.click(&format!("pick:lane-{i}"));
+        w.click(&format!("choose:{i}:{lane}"));
+    }
+    w.click("pick:memory-0");
+    let attach = w
+        .frame()
+        .buttons
+        .into_iter()
+        .find(|s| s.starts_with("attach:0:"))
+        .unwrap();
+    w.click(&attach);
+    w.approve(&[CLAUDE, GEMINI, "gpt-6-luna"]);
+    w.finish();
+    let authors = w.db().jobs[1..].to_vec();
+    assert_eq!(authors.len(), 3);
+    let mut checks = vec![];
+    for (i, author) in authors.iter().enumerate() {
+        let (_, _, model, fruit, review_index, review_model) = lanes[i];
+        assert_eq!(author.route.model, model);
+        assert_eq!(author.memory, if i == 0 { memory } else { "" });
+        w.verify(author, fruit, 1);
+        let history = commands::read_chat(&w.core, &author.id).unwrap();
+        assert_eq!(
+            history
+                .entries
+                .iter()
+                .any(|e| e.kind == "user" && e.text.contains("M-4189")),
+            i == 0
+        );
+        let wt = w.core.wt(&author.id).unwrap();
+        fs::write(wt.join("withheld.txt"), "unselected orchard data").unwrap();
+        w.click("review-open");
+        w.click("review-setup");
+        let f = w.frame();
+        assert_eq!(f.data.matches("Excluded").count(), 2);
+        assert!(!f.buttons.contains("review-preview:2"));
+        if model == CLAUDE {
+            assert!(!f.buttons.contains("review-preview:1"))
+        }
+        if model == "gpt-6-luna" {
+            assert!(!f.buttons.contains("review-preview:0"))
+        }
+        w.click("review-toggle:0");
+        let criteria="fruit.txt must contain only pear. Report a mismatch with filename, actual and expected word, in one sentence.";
+        w.submit(
+            &format!("review-preview:{review_index}"),
+            "rv-criteria",
+            criteria,
+        );
+        let preview = w.frame();
+        assert!(preview.data.contains("Blind cross-vendor review"));
+        assert!(preview.data.contains(&format!("+{fruit}")));
+        w.click("review-start");
+        let r = w.db().jobs.last().unwrap().clone();
+        assert_eq!(r.parent, author.id);
+        assert_eq!(r.route.model, review_model);
+        assert_ne!(author.route.cli(), r.route.cli());
+        assert_eq!(r.base, author.base);
+        assert!(r.review.as_ref().unwrap().independent());
+        assert_eq!(r.review.as_ref().unwrap().files, ["fruit.txt"]);
+        assert!(r.memory.is_empty() && r.prompt.contains(criteria));
+        for forbidden in [
+            "M-4189",
+            "Private orchard",
+            "withheld.txt",
+            "unselected orchard",
+            "file edit tool",
+            model,
+            &author.id,
+            author.session.as_ref().unwrap(),
+            "OpenAI",
+            "Google",
+            "Anthropic",
+        ] {
+            assert!(
+                !r.prompt.contains(forbidden),
+                "Unexpected author or private context in packet"
+            );
+        }
+        checks.push((r.id.clone(), r.prompt.clone()));
+    }
+    w.finish();
+    let db = w.db();
+    assert_eq!(db.jobs.len(), 7);
+    let mut sessions = HashSet::new();
+    let mut branches = HashSet::new();
+    for job in &db.jobs[1..] {
+        assert!(sessions.insert(job.session.clone().expect(&job.detail)));
+        assert!(branches.insert(job.branch()));
+        git::verify(&w.source, &w.core.wt(&job.id).unwrap(), &job.branch()).unwrap();
+    }
+    for (i, (key, packet)) in checks.iter().enumerate() {
+        let author = &authors[i];
+        let r = db.job(key).unwrap();
+        let fruit = lanes[i].3;
+        assert_eq!(r.state, "Answered", "{}", r.detail);
+        let review_wt = w.core.wt(key).unwrap();
+        assert!(git::status(&review_wt, &author.base).unwrap().is_empty());
+        assert_eq!(git::head(&review_wt).unwrap(), author.base);
+        let author_wt = w.core.wt(&author.id).unwrap();
+        assert_eq!(
+            fs::read_to_string(author_wt.join("fruit.txt"))
+                .unwrap()
+                .trim(),
+            fruit
+        );
+        assert_eq!(
+            fs::read_to_string(author_wt.join("withheld.txt")).unwrap(),
+            "unselected orchard data"
+        );
+        let chat = commands::read_chat(&w.core, key).unwrap();
+        let requests = chat
+            .entries
+            .iter()
+            .filter(|e| e.kind == "user")
+            .map(|e| &e.text)
+            .collect::<Vec<_>>();
+        assert_eq!(requests, vec![packet]);
+        assert!(!chat
+            .entries
+            .iter()
+            .any(|e| matches!(e.kind.as_str(), "command" | "tool" | "edit")));
+        let answer = chat
+            .entries
+            .iter()
+            .rev()
+            .find(|e| e.kind == "assistant")
+            .unwrap()
+            .text
+            .to_lowercase();
+        println!(
+            "{} -> {}: {}",
+            author.route.model,
+            r.route.model,
+            answer.chars().take(240).collect::<String>()
+        );
+        for word in ["fruit.txt", fruit, "pear"] {
+            assert!(answer.contains(word))
+        }
+        w.click(&format!("thread:{key}"));
+        assert!(!w.frame().buttons.contains("reply"));
+        w.submit(
+            "review-verdict:Changes requested",
+            &format!("findings-{key}"),
+            "Manual finding R-914. Correct the fruit.",
+        );
+        assert!(w.db().job(&author.id).unwrap().followup.is_none());
+    }
+    let j = &authors[0];
+    w.click(&format!("thread:{}", j.id));
+    w.click("review-open");
+    let row = w
+        .frame()
+        .data
+        .split('\0')
+        .collect::<Vec<_>>()
+        .chunks_exact(4)
+        .find(|a| a[1] == "added")
+        .unwrap()[2]
+        .to_string();
+    w.click(&row);
+    let correction="Replace the contents of fruit.txt with only pear using the file edit tool. No other files, commands or delegation. Reply briefly.";
+    w.submit("review-save", "rv-comment", correction);
+    w.click("review-feedback");
+    assert!(w.frame().data.contains(correction));
+    w.click("review-send");
+    w.finish();
+    let db = Db::open(&w.core.dir).unwrap();
+    let updated = db.job(&j.id).unwrap();
+    assert_eq!(updated.state, "Review", "{}", updated.detail);
+    assert_eq!(updated.session, j.session);
+    assert_eq!(updated.route, j.route);
+    assert!(updated.comments[0].sent.is_some());
+    let wt = w.core.wt(&j.id).unwrap();
+    assert_eq!(
+        fs::read_to_string(wt.join("fruit.txt")).unwrap().trim(),
+        "pear"
+    );
+    assert_eq!(
+        fs::read_to_string(wt.join("withheld.txt")).unwrap(),
+        "unselected orchard data"
+    );
+    let history = commands::read_chat(&w.core, &j.id).unwrap();
+    let sent = history
+        .entries
+        .iter()
+        .filter(|e| e.kind == "user")
+        .collect::<Vec<_>>();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[1].text.trim(),
+        format!("fruit.txt (new line 1)\n{correction}")
+    );
+    for (id, packet) in checks {
+        let saved = db.job(&id).unwrap();
+        assert_eq!(saved.prompt, packet);
+        let record = saved.review.as_ref().unwrap();
+        assert!(record.decided.is_some() && record.findings.contains("R-914"));
+    }
+    w.click("review-open");
+    assert!(w.frame().data.contains("Outdated · Review again"));
+    assert_eq!(
+        fs::read_to_string(w.source.join("list.txt")).unwrap(),
+        "private\n"
+    );
+    assert_eq!(
+        git::run(&w.source, &["show", ":list.txt"]).unwrap(),
+        "staged"
+    );
+    assert!(!w.source.join("fruit.txt").exists());
+    w.click("home");
+    w.idle();
 }
