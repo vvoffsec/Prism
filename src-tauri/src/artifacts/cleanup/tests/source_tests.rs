@@ -378,3 +378,296 @@ fn antigravity_separates_path_reports_from_byte_matches() {
         assert_eq!(r.declarations[0].status.content_matched(), case == "bytes");
     }
 }
+
+#[test]
+#[ignore = "Requires the four build tools on PATH. See tests/live/README.md."]
+fn parallel_toolchains() {
+    use crate::artifacts::build_fixtures::{invoke, CASES};
+    let f = workspace();
+    git::run(&f.work, &["init", "-q"]).unwrap();
+    git::run(
+        &f.work,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Fixture",
+        ],
+    )
+    .unwrap();
+    let base = git::head(&f.work).unwrap();
+    for round in 0..2 {
+        let mut workers = vec![];
+        for (i, case) in CASES.iter().copied().enumerate() {
+            let root = f.home.with_file_name(format!("worker {round}-{i}"));
+            if i / 2 == round {
+                git::add(&f.work, &root, &format!("prism/t{round}-{i}"), &base).unwrap();
+            } else {
+                fs::create_dir(&root).unwrap();
+            }
+            case.prepare(&root);
+            fs::create_dir_all(root.join("build")).unwrap();
+            fs::write(root.join("build/keep.js"), format!("existing {i}")).unwrap();
+            let obs = observation(&f.home, &root, case.file);
+            workers.push((case, root, obs));
+        }
+        let barrier = &Barrier::new(4);
+        std::thread::scope(|scope| {
+            for (case, root, mut obs) in workers {
+                scope.spawn(move || {
+                    let mut e = Events::default();
+                    let mut item = command(&root, case.cmd);
+                    e.command(&mut obs, &item, true);
+                    barrier.wait();
+                    complete(&mut item, invoke(&root, case.cmd));
+                    e.command(&mut obs, &item, false);
+                    let r = obs.finish(true);
+                    assert_eq!(
+                        r.declarations[0].status, case.status,
+                        "{item} {:?}",
+                        r.samples
+                    );
+                    assert!(r.outputs.iter().any(|x| x.relative == Path::new(case.file)
+                        && Some(&x.token) == r.declarations[0].output.as_ref()));
+                    println!(
+                        "{} {:?} matched",
+                        if root.join(".git").exists() {
+                            "worktree"
+                        } else {
+                            "folder"
+                        },
+                        case.status
+                    );
+                });
+            }
+        });
+        for (i, case) in CASES.iter().enumerate() {
+            let root = f.home.with_file_name(format!("worker {round}-{i}"));
+            assert_eq!(
+                fs::read_to_string(root.join("build/keep.js")).unwrap(),
+                format!("existing {i}")
+            );
+            assert!(!fs::read(root.join(case.file)).unwrap().is_empty());
+            assert!(!f.work.join(case.file).exists());
+        }
+    }
+    assert_eq!(git::head(&f.work).unwrap(), base);
+    assert!(git::run(&f.work, &["status", "--porcelain"])
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn deliverable_extensions_require_a_declared_build_report() {
+    for path in [
+        "dist/app.js",
+        "build/code.mjs",
+        "build/module.cjs",
+        "bin/Debug/app.dll",
+        "build/module.lib",
+        "build/libmodule.a",
+    ] {
+        for declared in [true, false] {
+            let f = workspace();
+            let file = f.work.join(path);
+            let mut obs = if declared {
+                observation(&f.home, &f.work, path)
+            } else {
+                Observation::start(&f.home, &f.work)
+            };
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, b"keep").unwrap();
+            obs.codex_edit(&json!({"type":"fileChange","status":"completed","changes":[{"path":file,"kind":{"type":"add"},"diff":"keep"}]}));
+            let report = obs.finish(true);
+            assert!(report.outputs.is_empty(), "{path}");
+            if declared {
+                assert_eq!(report.declarations[0].status, Status::Unverified);
+            }
+            assert_eq!(fs::read(file).unwrap(), b"keep");
+        }
+    }
+}
+
+#[test]
+fn build_reports_must_be_fresh_and_match_the_exact_declared_file() {
+    use crate::artifacts::build_fixtures::CASES;
+    for (i, special) in [
+        (
+            0,
+            &[
+                "old manifest",
+                "linked",
+                "bad size",
+                "bad json",
+                "oversized",
+                "outside",
+                "duplicate flags",
+            ][..],
+        ),
+        (1, &["relative", "extra text", "missing flag"][..]),
+        (2, &["failed target", "wrong identity", "partial"][..]),
+        (
+            3,
+            &[
+                "stale",
+                "replaced",
+                "edited prefix",
+                "wrong directory",
+                "invalid log",
+                "no generator",
+                "unknown version",
+            ][..],
+        ),
+    ] {
+        for &reason in [
+            "valid",
+            "other workspace",
+            "failed",
+            "changed",
+            "chained",
+            "occupied",
+            "unmatched",
+        ]
+        .iter()
+        .chain(special)
+        {
+            let f = workspace();
+            let case = CASES[i];
+            let rel = if i == 3 {
+                "build/result.lib"
+            } else {
+                case.file
+            };
+            let out = f.work.join(rel);
+            let dir = f.work.join("build");
+            fs::create_dir(&dir).unwrap();
+            let meta = dir.join("meta.json");
+            let log = dir.join(".ninja_log");
+            let old = "# ninja log v7\n1\t2\t300\told.obj\tabc1\n";
+            if i == 3 {
+                fs::write(&log, old).unwrap();
+                if reason != "no generator" {
+                    fs::write(
+                        dir.join("build.ninja"),
+                        "# CMAKE generated file: DO NOT EDIT!\n",
+                    )
+                    .unwrap();
+                }
+            }
+            if reason == "old manifest" {
+                fs::write(&meta, "{}").unwrap();
+            }
+            let mut obs = observation(&f.home, &f.work, rel);
+            let mut events = Events::default();
+            let cmd = match reason {
+                "valid" if i == 1 => case.cmd.replace("tsc.cmd", r".\node_modules\.bin\tsc.cmd"),
+                "chained" => format!("echo hi; {}", case.cmd),
+                "outside" => case.cmd.replace("build/meta.json", "../meta.json"),
+                "duplicate flags" => format!("{} --metafile=another.json", case.cmd),
+                "missing flag" => case.cmd.replace("--listEmittedFiles", ""),
+                _ => case.cmd.into(),
+            };
+            let mut item = command(
+                &f.work,
+                &format!(r#""C:\Program Files\PowerShell\7\pwsh.exe" -Command '{cmd}'"#),
+            );
+            if reason == "occupied" {
+                fs::write(&out, "keep").unwrap();
+            }
+            events.command(&mut obs, &item, true);
+            fs::write(&out, b"test").unwrap();
+            let name = match reason {
+                "other workspace" => f.home.join(rel),
+                "unmatched" => dir.join("other.js"),
+                _ => out.clone(),
+            };
+            let mut output = String::new();
+            match i {
+                0 => {
+                    let bytes = if reason == "bad size" { 5 } else { 4 };
+                    let path = if reason == "other workspace" || reason == "unmatched" {
+                        name.to_str().unwrap()
+                    } else {
+                        rel
+                    };
+                    let data=json!({"inputs":{"in.js":{}},"outputs":{(path):{"inputs":{},"bytes":bytes}}}).to_string();
+                    match reason {
+                        "bad json" => fs::write(meta, "{").unwrap(),
+                        "oversized" => fs::write(meta, data + &" ".repeat(1024 * 1024)).unwrap(),
+                        "linked" => {
+                            fs::write(&meta, data).unwrap();
+                            fs::hard_link(&meta, f.home.join("other.json")).unwrap();
+                        }
+                        "outside" => fs::write(f.home.with_file_name("meta.json"), data).unwrap(),
+                        _ => fs::write(meta, data).unwrap(),
+                    }
+                }
+                1 => {
+                    output = format!("TSFILE: {}\n", name.display());
+                    if reason == "relative" {
+                        output = format!("TSFILE: {rel}");
+                    }
+                    if reason == "extra text" {
+                        output += "unrecognized line";
+                    }
+                }
+                2 => {
+                    let identity = if reason == "wrong identity" {
+                        f.home.join("other.dll")
+                    } else {
+                        name.clone()
+                    };
+                    output=json!({"TargetResults":{"Build":{"Result":if reason=="failed target"{"Failure"}else{"Success"},"Items":[{"Identity":identity,"FullPath":name}]}}}).to_string();
+                    if reason == "partial" {
+                        output.pop();
+                    }
+                }
+                _ => {
+                    let path = match reason {
+                        "wrong directory" => String::from("../build/result.lib"),
+                        "other workspace" | "unmatched" => name.to_string_lossy().into_owned(),
+                        _ => "result.lib".into(),
+                    };
+                    let mut data = format!("{old}3\t4\t500\t{path}\tabc2\n");
+                    match reason {
+                        "stale" => data = old.to_string(),
+                        "replaced" => fs::rename(&log, f.home.join("old")).unwrap(),
+                        "edited prefix" => data = data.replace("old.obj", "mod.obj"),
+                        "invalid log" => data += "broken\n",
+                        "unknown version" => data = data.replace("v7", "v9"),
+                        _ => {}
+                    }
+                    fs::write(log, data).unwrap();
+                }
+            }
+            complete(&mut item, output);
+            if reason == "failed" {
+                item["exitCode"] = json!(1);
+            }
+            events.command(&mut obs, &item, false);
+            if reason == "changed" {
+                fs::write(&out, "edit").unwrap();
+            }
+            let r = obs.finish(true);
+            let expected = if reason == "valid" {
+                case.status
+            } else {
+                Status::Unverified
+            };
+            assert_eq!(r.declarations[0].status, expected, "{} {reason}", case.cmd);
+            assert_eq!(
+                r.outputs.iter().any(|x| x.relative == Path::new(rel)),
+                reason == "valid",
+                "{} {reason}",
+                case.cmd
+            );
+            assert!(out.exists());
+        }
+    }
+}

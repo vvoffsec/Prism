@@ -2,7 +2,7 @@
 
 A Windows desktop workspace for coordinating coding tasks in local folders or isolated Git worktrees. Blood renders the native Vellum interface in light or dark mode. Rust owns scheduling, Git, provider subprocesses and saved state. The two executables communicate through private standard I/O pipes.
 
-**Phase 4G preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
+**Phase 4H preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
 
 The [native desktop](desktop/) is the default. The [earlier prototype](experiments/blood-live/README.md) and the optional Tauri reference build remain available for comparisons.
 
@@ -40,7 +40,20 @@ Prism checks the initial inventory and records task, turn, workspace and path be
 - **Creator unconfirmed** covers a declared file without matching evidence, including shell redirection, chained commands and unsupported build tools.
 - **Observed only** means no declaration was made. Existing project recovery rules still apply.
 
-For Rust builds, ask the worker to run a single command from the workspace root. Use [rustc artifact messages](https://doc.rust-lang.org/rustc/command-line-arguments.html#--json-configure-json-messages-printed-by-the-compiler) with `--error-format=json --json=artifacts`, or [Cargo reports](https://doc.rust-lang.org/cargo/reference/external-tools.html) with `cargo build` or `cargo check` and `--quiet --message-format=json`. Cargo must report a new artifact and a successful finish. Mixed or truncated output, cached products and hard-linked files cannot qualify. Prism does not change build flags or rerun commands.
+### Matching build reports
+
+Declare the disposable output before launch and ask the Codex worker to run one standalone command from the workspace root. Keep the tool's report separate from the artifact. These examples assume installed tools and prepared inputs.
+
+| Toolchain | Example command | What Prism checks |
+| --- | --- | --- |
+| JavaScript | `esbuild sample.js --bundle --outfile=build/bundle.js --metafile=build/meta.json` | A new [esbuild metafile](https://esbuild.github.io/api/#metafile) lists the exact bundle or source map and its size. Use a fresh manifest path each turn. |
+| TypeScript | `tsc sample.ts --outDir build --pretty false --listEmittedFiles` | [TypeScript's emitted files](https://www.typescriptlang.org/tsconfig/listEmittedFiles.html) list contains the absolute output path. Mixed diagnostic text prevents a match. |
+| .NET | `dotnet build Sample.csproj -o build -v:q -getTargetResult:Build` | A successful [MSBuild target result](https://learn.microsoft.com/en-us/visualstudio/msbuild/evaluate-items-and-properties) identifies the same DLL by identity and full path. |
+| CMake | `cmake --build build` | A [CMake Ninja](https://cmake.org/cmake/help/latest/generator/Ninja.html) build adds the output to its [build log](https://ninja-build.org/manual.html#ref_log). Prism checks only new rows, rejects a replaced or rewritten log, and recognizes log versions 5–7. |
+
+Generated JavaScript, DLLs and static libraries require a matching declaration and build report for recovery. Files named as temporary tests still follow the test rules. Use output directories such as `build` and `dist`, or `bin` for DLLs. The report reader limits each report to 1 MiB. Complex shell expressions, unrecognized wrappers, generic npm scripts and other CMake generators don't establish a match. A build report supports attribution inside Prism and cannot rule out another process writing concurrently.
+
+For Rust builds, use [rustc artifact messages](https://doc.rust-lang.org/rustc/command-line-arguments.html#--json-configure-json-messages-printed-by-the-compiler) with `--error-format=json --json=artifacts`, or [Cargo reports](https://doc.rust-lang.org/cargo/reference/external-tools.html) with `cargo build` or `cargo check` and `--quiet --message-format=json`. Cargo must report a new artifact and a successful finish. Mixed or truncated output, cached products and hard-linked files cannot qualify. Prism does not change build flags or rerun commands.
 
 Contradictory evidence, incomplete or interrupted work and missing outputs do not authorize moves. No declaration permits automatic cleanup, overrides Git or folder approval, or grants the CLI extra access. Scratch retention remains separate.
 

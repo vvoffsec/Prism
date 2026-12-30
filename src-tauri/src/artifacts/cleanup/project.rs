@@ -71,6 +71,12 @@ fn classify(path: &Path) -> Option<&'static str> {
     {
         return Some("Temporary test");
     }
+    if report_extension(path)
+        && (crate::artifacts::output_path(path)
+            || ext == "dll" && path.iter().any(|s| s.eq_ignore_ascii_case("bin")))
+    {
+        return Some("Build output");
+    }
     if crate::artifacts::output_path(path)
         && matches!(
             ext.as_str(),
@@ -95,10 +101,28 @@ fn classify(path: &Path) -> Option<&'static str> {
     None
 }
 
+// These may be source files or deliverables. Never offer incidental recovery.
+fn report_only(path: &Path) -> bool {
+    report_extension(path) && classify(path) == Some("Build output")
+}
+fn report_extension(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "js" | "cjs" | "mjs" | "dll" | "lib" | "a"
+    )
+}
+
 fn parents(root: &Path, relative: &Path, git_root: bool) -> Result<Vec<File>> {
     if classify(relative).is_none() {
         return Err("Unsupported output path.".into());
     }
+    pin_parents(root, relative, git_root)
+}
+fn pin_parents(root: &Path, relative: &Path, git_root: bool) -> Result<Vec<File>> {
     let mut dir = root.to_owned();
     let mut held = vec![pin(&dir)?];
     if !git_root && root.ancestors().any(|p| !absent(&p.join(".git"))) {
@@ -204,6 +228,10 @@ pub(in crate::artifacts) fn observe(
             break;
         }
         if size > budget
+            || report_only(rel)
+                && !declarations
+                    .iter()
+                    .any(|d| d.relative == *rel && d.has_build_report())
             || size > 16 * 1024 * 1024
             || classify(rel).is_none()
             || before.files.contains_key(rel)

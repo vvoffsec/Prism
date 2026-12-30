@@ -1,5 +1,20 @@
 # Opt-in desktop validation
 
+## Phase 4H build reports
+
+Use Windows with Node, the repository's `npm ci` dependencies, .NET SDK 8 or newer, CMake and Ninja. Add the CMake and Ninja directories from Visual Studio to the current shell's PATH if needed. The tests use installed tools and an empty NuGet source list. The CMake fixture uses a Ninja custom target to package a small data file.
+
+```powershell
+$env:Path = "$PWD/node_modules/@esbuild/win32-x64;$PWD/node_modules/.bin;$env:Path"
+cargo test --manifest-path src-tauri/Cargo.toml --locked --offline source_tests
+cargo test --manifest-path src-tauri/Cargo.toml --locked --offline parallel_toolchains -- --ignored --nocapture
+./desktop/build.ps1 -Fixture -UIOnly
+# Optional. Uses four GPT-6 Luna turns.
+./tests/live/acceptance.ps1 -Case toolchains -Live
+```
+
+The offline integration test runs four concurrent builds twice, swapping worktrees and ordinary folders. The desktop case runs esbuild and tsc in Git worktrees, plus dotnet and CMake in separate ordinary folders. It requires a matching report per build and an exact Codex edit per temporary test. Prepared tasks, private scratch probes and simulated Git review approvals isolate recovery from planning and review. Idle sampling starts after all eight files have been returned.
+
 ## Phase 4G compiler and vendor evidence
 
 Run the local Rust tests filtered by `source_tests` for four parallel real builds, Cargo reports and synthetic vendor events. The optional desktop case requires rustc on PATH and signed-in Codex, Claude Code and Antigravity CLIs with remaining usage. It runs two GPT-6 Luna builds, one Claude Haiku task and one Gemini Helium Low task. Luna uses a Git worktree and an ordinary folder. Claude uses a second worktree and Gemini a second folder. The driver checks reported paths separately from byte matches, then exercises the same recovery and memory gates as 4F. Git review decisions and scratch probes are fixtures.

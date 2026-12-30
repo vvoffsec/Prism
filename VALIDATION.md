@@ -2,6 +2,23 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Phase 4H JavaScript, TypeScript, .NET and CMake
+
+Four concurrent GPT-6 Luna workers ran in the open native desktop. JavaScript and TypeScript used separate worktrees in one Git repository. .NET and CMake used two ordinary folders. Prism matched all four new build outputs to tool reports and all four temporary tests to exact Codex file additions. The desktop driver checked cancellation, individual moves and persisted recovery, then restored all eight files byte-for-byte. Deliverables, sibling outputs, the original Git checkout and pre-existing folder probes stayed intact.
+
+| Tool | Live output | Evidence |
+| --- | --- | --- |
+| esbuild 0.28.2 | JavaScript bundle | New output manifest and matching byte count |
+| TypeScript 5.9.3 | Emitted JavaScript | Absolute path in the emitted-file list |
+| .NET SDK 11.0.101 | Managed DLL | Successful MSBuild Build result with matching full path and identity |
+| CMake 4.3.1 and Ninja 1.13.2 | Archive from a custom target | New Ninja log entry in a preconfigured build directory |
+
+Prism averaged **66.0 MiB** idle private working set over 84 samples in the first minute after a 15-second settling period. Peak idle also rounded to 66.0 MiB. Idle commit averaged 134.8 MiB and GPU allocations peaked at 55.8 MiB, both measured separately. Across 16 samples with four workers, Prism averaged 63.9 MiB. The full process tree averaged 540.5 MiB and peaked at 884.6 MiB. The 100 MiB limit applies to idle private working set.
+
+Two additional offline rounds ran the four tools concurrently and swapped workspace types so each tool was exercised both ways. The tests use real tool processes with synthetic command events. Cases include stale, overwritten and hard-linked reports, conflicting identities, wrong paths, changes after a command and failed commands.
+
+The live desktop used prepared tasks and build inputs, private scratch probes and simulated Git review approvals. It did not call a planner or an independent reviewer. Project-local Windows shim recognition and skipping report reads for test-only declarations were added after the live run and checked offline. Matching a build report cannot exclude unrelated writes from outside Prism.
+
 ## Phase 4G compiler and vendor evidence
 
 Four live workers overlapped in the native desktop. GPT-6 Luna compiled real Rust object files in one Git worktree and one ordinary folder. Claude Haiku 5.5 used the second worktree and Gemini Helium Low used the second ordinary folder. All four workers wrote a deliverable and a temporary test. The two vendor tasks also wrote build logs.

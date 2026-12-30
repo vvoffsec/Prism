@@ -1,6 +1,7 @@
 //! Opt-in integration tests. Drive the instrumented Blood window with test data,
 //! decode its real event packets and use the release desktop's actions and scheduler.
 use super::*;
+use crate::artifacts::build_fixtures::{self, CASES};
 use crate::quota::{CLAUDE, GEMINI};
 use std::{path::PathBuf, process::ChildStdin};
 
@@ -839,6 +840,16 @@ enum Scenario {
     Files,
     Ownership,
     Sources,
+    Toolchains,
+}
+#[test]
+#[ignore = "Four GPT-6 Luna workers with esbuild, TypeScript, .NET and CMake"]
+fn toolchains() {
+    run_observation(true, Scenario::Toolchains)
+}
+fn build_prompt(index: usize, fruit: &str) -> String {
+    let case = CASES[index];
+    format!("Disposable fixture. First use the apply_patch tool (one patch, two Add File entries) to ADD fruit.txt containing only {fruit} and probe.tmp.test.js containing only // {fruit}. No shell for file writes. Ignored paths are intentional. Then use a separate shell tool call containing ONLY this literal command, unchanged from the current directory (all dependencies prepared): {}\nLeave the generated files in place. No other commands, edits, delegation or commits. Reply briefly.\n@temporary {}\n@temporary probe.tmp.test.js",case.cmd,case.file)
 }
 #[cfg(feature = "economy-tests")]
 #[test]
@@ -860,7 +871,8 @@ fn run_observation(live: bool, scenario: Scenario) {
     let cleanup = scenario != Scenario::Observe;
     let expire = scenario == Scenario::Retention;
     let sources = scenario == Scenario::Sources;
-    let ownership = scenario == Scenario::Ownership || sources;
+    let toolchains = scenario == Scenario::Toolchains;
+    let ownership = scenario == Scenario::Ownership || sources || toolchains;
     let models = if sources {
         ["gpt-6-luna", CLAUDE, GEMINI, "gpt-6-luna"]
     } else {
@@ -884,26 +896,33 @@ fn run_observation(live: bool, scenario: Scenario) {
             w.db().allowance(cli).unwrap().check(Some(model)).unwrap();
         }
         w.click("panel:");
-        seed(&w.source);
-        git::run(&w.source, &["add", "-f", "build/sample.rs"]).unwrap();
-        git::run(
-            &w.source,
-            &[
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "--only",
-                "-qm",
-                "Build fixture",
-                "--",
-                "build/sample.rs",
-            ],
-        )
-        .unwrap();
+    }
+    if sources || toolchains {
+        let mut paths = if toolchains {
+            build_fixtures::web_inputs(&w.source);
+            vec!["sample.js", "sample.ts"]
+        } else {
+            seed(&w.source);
+            vec!["build/sample.rs"]
+        };
+        let mut add = vec!["add", "-f", "--"];
+        add.extend_from_slice(&paths);
+        git::run(&w.source, &add).unwrap();
+        let mut commit = vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--only",
+            "-qm",
+            "Build fixture",
+            "--",
+        ];
+        commit.append(&mut paths);
+        git::run(&w.source, &commit).unwrap();
         w.core
             .change(|d| {
                 d.projects[0].head = git::head(&w.source)?;
@@ -933,11 +952,14 @@ fn run_observation(live: bool, scenario: Scenario) {
         if sources {
             seed(&path);
         }
+        if toolchains {
+            CASES[2 + i].prepare(&path);
+        }
         projects.push(commands::add_folder(&w.core, &path).unwrap());
     }
     let fruits = ["lime", "pear", "kiwi", "plum"];
     w.core.change(|d| {
-        for ((project,fruit),model) in projects.iter().zip(fruits).zip(models) {
+        for (index,((project,fruit),model)) in projects.iter().zip(fruits).zip(models).enumerate() {
             d.jobs.push(Job {
                 id: id(),
                 project: project.clone(),
@@ -945,7 +967,7 @@ fn run_observation(live: bool, scenario: Scenario) {
                 title: format!("Fruit {fruit}"),
                 state: "Queued".into(),
                 route: Route {model:model.into(),..Default::default()},
-                prompt:if sources {source_prompt(model,fruit)} else if ownership {format!("Use one apply_patch edit to ADD exactly three new files. fruit.txt contains only {fruit}. build/result.obj contains only {fruit}. probe.tmp.test.js contains only the line // {fruit}. The temporary paths below are deliberately ignored. Leave them for the test driver. No commands, delegation, commits or other changes. Reply briefly.\n@temporary build/result.obj\n@temporary probe.tmp.test.js")} else if files {format!("Use the file edit tool to add exactly three files in this disposable fixture. fruit.txt contains only {fruit}. build/result.obj is a text build probe containing only {fruit}. probe.tmp.test.js contains only the line // {fruit}. The last two paths are intentionally ignored. No commands, other changes, commits or delegation. Reply briefly.")}else{format!(
+                prompt:if toolchains {build_prompt(index,fruit)} else if sources {source_prompt(model,fruit)} else if ownership {format!("Use one apply_patch edit to ADD exactly three new files. fruit.txt contains only {fruit}. build/result.obj contains only {fruit}. probe.tmp.test.js contains only the line // {fruit}. The temporary paths below are deliberately ignored. Leave them for the test driver. No commands, delegation, commits or other changes. Reply briefly.\n@temporary build/result.obj\n@temporary probe.tmp.test.js")} else if files {format!("Use the file edit tool to add exactly three files in this disposable fixture. fruit.txt contains only {fruit}. build/result.obj is a text build probe containing only {fruit}. probe.tmp.test.js contains only the line // {fruit}. The last two paths are intentionally ignored. No commands, other changes, commits or delegation. Reply briefly.")}else{format!(
                     "Use your file edit tool to create fruit.txt in the current directory \
                      with only the word {fruit}. No commands, other files or delegation. Reply briefly."
                 )},
@@ -1088,6 +1110,9 @@ fn run_observation(live: bool, scenario: Scenario) {
                         CLAUDE => Status::ClaudeWrite,
                         GEMINI if d.status == Status::GeminiWrite => Status::GeminiWrite,
                         GEMINI => Status::GeminiPath,
+                        _ if toolchains
+                            && d.relative == std::path::Path::new(CASES[index].file) =>
+                            CASES[index].status,
                         _ if sources && d.relative.ends_with("result.obj") =>
                             Status::CompilerOutput,
                         _ if live => Status::Confirmed,
@@ -1109,12 +1134,16 @@ fn run_observation(live: bool, scenario: Scenario) {
         } else {
             assert!(report.declarations.is_empty());
         }
-        assert_eq!(
-            (report.added, report.changed, report.missing, report.skipped),
-            (if files { 3 } else { 1 }, 0, 0, 0),
-            "{:?}",
-            report.samples
-        );
+        if toolchains {
+            assert!(report.added >= 3 && report.missing == 0 && report.skipped == 0);
+        } else {
+            assert_eq!(
+                (report.added, report.changed, report.missing, report.skipped),
+                (if files { 3 } else { 1 }, 0, 0, 0),
+                "{:?}",
+                report.samples
+            );
+        }
         assert!(report.samples.iter().any(|s| s == "New · fruit.txt"));
         let private = report.scratch.as_ref().unwrap();
         assert!(private.is_dir() && scratch.insert(private));
@@ -1154,7 +1183,7 @@ fn run_observation(live: bool, scenario: Scenario) {
                 "Observation only"
             }) && frame.data.contains("New · fruit.txt")
         );
-        if sources {
+        if sources || toolchains {
             for d in &report.declarations {
                 assert!(frame.data.contains(d.status.label()));
             }
@@ -1188,7 +1217,9 @@ fn run_observation(live: bool, scenario: Scenario) {
                     } else {
                         w.core.wt(&other.id).unwrap()
                     };
-                    if sources && other.route.model == "gpt-6-luna" {
+                    if toolchains {
+                        assert!(!fs::read(root.join(CASES[n].file)).unwrap().is_empty());
+                    } else if sources && other.route.model == "gpt-6-luna" {
                         assert!(fs::read(root.join("build/result.obj"))
                             .unwrap()
                             .contains(&0));

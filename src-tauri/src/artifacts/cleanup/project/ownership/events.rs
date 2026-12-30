@@ -1,11 +1,27 @@
 //! Ephemeral evidence for one worker invocation. No transcript replay,
 //! command execution or extra permissions. Only the verdict survives.
 use super::*;
+mod builds;
+use builds::Compiler;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 impl Declaration {
+    pub(in crate::artifacts::cleanup::project) fn has_build_report(&self) -> bool {
+        self.edit
+            .as_ref()
+            .is_some_and(|(_, source)| source.build_report())
+    }
     pub(super) fn capture(&mut self, root: &Path, bytes: Option<&[u8]>, source: Status) {
+        self.capture_checked(root, bytes, source, None)
+    }
+    fn capture_checked(
+        &mut self,
+        root: &Path,
+        bytes: Option<&[u8]>,
+        source: Status,
+        reported_size: Option<u64>,
+    ) {
         if self.edit.is_some() || self.status != Status::Pending || self.root != root {
             self.status = Status::Unverified;
             return;
@@ -17,7 +33,9 @@ impl Declaration {
             }
             let path = root.join(&self.relative);
             let size = fs::symlink_metadata(&path).map_err(err)?.len();
-            if bytes.is_some_and(|b| b.len() as u64 != size) {
+            if reported_size.is_some_and(|n| n != size)
+                || bytes.is_some_and(|b| b.len() as u64 != size)
+            {
                 return Err("Write size changed.".into());
             }
             let (_, seal) = inspect_file(
@@ -46,7 +64,7 @@ pub(crate) struct Events {
 struct Build {
     id: String,
     text: String,
-    cargo: bool,
+    compiler: Option<Compiler>,
     absent: Vec<usize>,
 }
 fn index(obs: &Observation, path: &str) -> Option<usize> {
@@ -197,8 +215,14 @@ impl Events {
                 self.disabled = true;
                 return;
             }
-            let cargo = compiler(text);
-            let absent = if cargo.is_some() && cwd == Some(&obs.root) {
+            let compiler = if cwd == Some(&obs.root)
+                && obs.report.declarations.iter().any(Declaration::kind_build)
+            {
+                Compiler::start(&obs.root, text)
+            } else {
+                None
+            };
+            let absent = if compiler.is_some() {
                 obs.report
                     .declarations
                     .iter()
@@ -217,7 +241,7 @@ impl Events {
                 } else {
                     text.into()
                 },
-                cargo: cargo.unwrap_or(false),
+                compiler,
                 absent,
             });
             return;
@@ -238,56 +262,19 @@ impl Events {
         else {
             return;
         };
-        let mut matched = HashSet::new();
-        let mut finished = false;
-        for line in output.lines().filter(|l| !l.trim().is_empty()) {
-            let Ok(v) = serde_json::from_str::<Value>(line) else {
-                return;
+        let Some(compiler) = build.compiler else {
+            return;
+        };
+        let Some(report) = compiler.read(obs, output) else {
+            return;
+        };
+        for k in build.absent {
+            let Some(size) = report.files.get(&k) else {
+                continue;
             };
-            if finished {
-                return;
-            }
-            if build.cargo {
-                match v["reason"].as_str() {
-                    Some("build-finished") if v["success"] == true => finished = true,
-                    Some("build-finished") => break,
-                    Some("compiler-artifact")
-                        if v["fresh"] == false
-                            && v["target"].is_object()
-                            && v["package_id"].is_string() =>
-                    {
-                        for file in v["filenames"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                        {
-                            if let Some(k) = index(obs, file) {
-                                matched.insert(k);
-                            }
-                        }
-                    }
-                    Some("compiler-artifact" | "compiler-message" | "build-script-executed") => {}
-                    _ => return,
-                }
-            } else if v["$message_type"] == "artifact"
-                && matches!(
-                    v["emit"].as_str(),
-                    Some("obj" | "metadata" | "dep-info" | "link")
-                )
-            {
-                if let Some(k) = v["artifact"].as_str().and_then(|p| index(obs, p)) {
-                    matched.insert(k);
-                }
-            } else if v["$message_type"] != "diagnostic" {
-                return;
-            }
-        }
-        for k in build.absent.into_iter().filter(|k| matched.contains(k)) {
             let d = &mut obs.report.declarations[k];
-            if item["status"] == "completed" && item["exitCode"] == 0 && (!build.cargo || finished)
-            {
-                d.capture(&obs.root, None, Status::CompilerOutput)
+            if item["status"] == "completed" && item["exitCode"] == 0 && report.success {
+                d.capture_checked(&obs.root, None, report.source, *size)
             } else {
                 d.status = Status::Unverified
             }
@@ -297,55 +284,5 @@ impl Events {
 impl Declaration {
     fn kind_build(&self) -> bool {
         classify(&self.relative) == Some("Build output")
-    }
-}
-
-// Recognize a single, literal compiler invocation, never execute it. Reject
-// pipelines, shell substitution, chained commands and unrecognized wrappers.
-fn compiler(raw: &str) -> Option<bool> {
-    if raw.len() > 4096 || raw.contains(['\r', '\n']) {
-        return None;
-    }
-    let mut text = raw;
-    if let Some((wrapper, command)) = raw.split_once(" -Command ") {
-        let exe = wrapper.trim_matches('"').replace("\\\\", "\\");
-        if !matches!(
-            Path::new(&exe)
-                .file_name()?
-                .to_str()?
-                .to_ascii_lowercase()
-                .as_str(),
-            "pwsh.exe" | "powershell.exe"
-        ) || exe.contains(['"', ';', '|', '&'])
-            || (!Path::new(&exe).is_absolute() && Path::new(&exe).components().count() != 1)
-        {
-            return None;
-        }
-        text = command
-            .strip_prefix('\'')
-            .and_then(|s| s.strip_suffix('\''))
-            .or_else(|| command.strip_prefix('"').and_then(|s| s.strip_suffix('"')))?;
-    }
-    if !text
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b" ./_\\-=:".contains(&b))
-    {
-        return None;
-    }
-    let mut words = text.split_ascii_whitespace();
-    match words.next()? {
-        "rustc" | "rustc.exe"
-            if words.clone().any(|w| w == "--json=artifacts")
-                && words.any(|w| w == "--error-format=json") =>
-        {
-            Some(false)
-        }
-        "cargo" | "cargo.exe"
-            if matches!(words.next(), Some("build" | "check"))
-                && words.any(|w| w == "--message-format=json") =>
-        {
-            Some(true)
-        }
-        _ => None,
     }
 }

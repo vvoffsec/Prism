@@ -327,5 +327,7 @@ fn output_path(path: &Path) -> bool {
     })
 }
 
+#[cfg(all(test, not(feature = "webview")))]
+pub(crate) mod build_fixtures;
 #[cfg(test)]
 mod tests;

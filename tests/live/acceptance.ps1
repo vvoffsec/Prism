@@ -1,15 +1,23 @@
 #requires -Version 7
 param(
-    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui','completion_ui','verification','cleanup_ui','cleanup','retention_ui','retention','project_files_ui','project_files','ownership_ui','ownership','sources')][string]$Case,
+    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui','completion_ui','verification','cleanup_ui','cleanup','retention_ui','retention','project_files_ui','project_files','ownership_ui','ownership','sources','toolchains')][string]$Case,
     [switch]$Live, [ValidatePattern('^[a-f0-9]{32}$')][string]$ContinueHosted,
     [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev
 )
 $ErrorActionPreference='Stop'
-if($Case -in 'hosted','blind_review','observation','verification','cleanup','retention','project_files','ownership','sources' -and !$Live){throw 'The hosted run uses allowance. Pass -Live to opt in.'}
+if($Case -in 'hosted','blind_review','observation','verification','cleanup','retention','project_files','ownership','sources','toolchains' -and !$Live){throw 'The hosted run uses allowance. Pass -Live to opt in.'}
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
 Push-Location $root
 try{
     if(!(Test-Path src-tauri/target/fixture/Prism-UI.exe)){throw 'Build ./desktop/build.ps1 -Fixture -UIOnly first.'}
+    if($Case -eq 'toolchains'){
+        $env:Path="$root/node_modules/@esbuild/win32-x64;$root/node_modules/.bin;$env:Path"
+        $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
+        $env:DOTNET_NOLOGO='1'
+        foreach($name in 'esbuild.exe','tsc.cmd','dotnet.exe','cmake.exe','ninja.exe'){
+            $null=Get-Command $name -CommandType Application -ErrorAction Stop
+        }
+    }
     $run=[guid]::NewGuid().ToString('N')
     if($ContinueHosted){
         if($Case -ne 'hosted'){throw 'Only a hosted fixture can continue.'}
@@ -44,7 +52,7 @@ try{
         if((Test-Path "$dir/driver.json") -and (Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json).pid -ne $old){break}
     }
     if($p.HasExited -or !(Test-Path "$dir/driver.json")){throw 'The integration test did not start.'}
-    & "$PSScriptRoot/sample.ps1" -Acceptance $run -Seconds 1500 -Probe:($Case -eq 'capability_check') -Cleanup:($Case -eq 'cleanup') -Retention:($Case -eq 'retention') -ProjectFiles:($Case -in 'project_files','ownership','sources')
+    & "$PSScriptRoot/sample.ps1" -Acceptance $run -Seconds 1500 -Probe:($Case -eq 'capability_check') -Cleanup:($Case -eq 'cleanup') -Retention:($Case -eq 'retention') -ProjectFiles:($Case -in 'project_files','ownership','sources','toolchains')
     $p.WaitForExit()
     $failed=$p.ExitCode
     $driver=Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json

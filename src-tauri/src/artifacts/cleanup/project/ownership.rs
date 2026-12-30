@@ -14,11 +14,21 @@ pub enum Status {
     GeminiWrite,
     GeminiPath,
     CompilerOutput,
+    Esbuild,
+    TypeScript,
+    MsBuild,
+    CMake,
     Missing,
     Unverified,
     Interrupted,
 }
 impl Status {
+    fn build_report(self) -> bool {
+        matches!(
+            self,
+            Self::CompilerOutput | Self::Esbuild | Self::TypeScript | Self::MsBuild | Self::CMake
+        )
+    }
     pub fn content_matched(self) -> bool {
         matches!(
             self,
@@ -34,6 +44,10 @@ impl Status {
             Self::GeminiWrite => "Declared · Contents matched an Antigravity write",
             Self::GeminiPath => "Antigravity reported this path · Contents unconfirmed",
             Self::CompilerOutput => "Declared · Matched a compiler artifact report",
+            Self::Esbuild => "Declared · Matched esbuild output and size",
+            Self::TypeScript => "Declared · Listed by the TypeScript compiler",
+            Self::MsBuild => "Declared · Matched an MSBuild target result",
+            Self::CMake => "Declared · Matched a new CMake Ninja log entry",
             Self::Missing => "Declared · No file found",
             Self::Unverified => "Declaration unverified · Keep",
             Self::Interrupted => "Declaration interrupted · Keep",
@@ -56,6 +70,29 @@ pub struct Declaration {
 
 // A small, unambiguous Windows path vocabulary. No wildcard expansion,
 // quoting, device names, streams, aliases, path normalization or shell syntax.
+fn invalid_relative(raw: &str) -> bool {
+    raw.is_empty()
+        || raw.len() > 200
+        || raw.split('/').count() > 13
+        || raw.split('/').any(|part| {
+            let stem = part
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .trim_end()
+                .to_ascii_uppercase();
+            part.is_empty()
+                || part.starts_with([' ', '.'])
+                || part.ends_with([' ', '.'])
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b" _.-".contains(&b))
+                || matches!(stem.as_str(), "CON" | "AUX" | "PRN" | "NUL")
+                || (stem.len() == 4
+                    && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                    && stem.as_bytes()[3].is_ascii_digit())
+        })
+}
 pub fn paths(text: &str) -> Result<Vec<PathBuf>> {
     let mut result: Vec<PathBuf> = Vec::new();
     for line in text
@@ -68,29 +105,7 @@ pub fn paths(text: &str) -> Result<Vec<PathBuf>> {
             .ok_or("Use @temporary followed by one relative file path.")?
             .trim()
             .replace('\\', "/");
-        if raw.is_empty()
-            || raw.len() > 200
-            || raw.split('/').count() > 13
-            || raw.split('/').any(|part| {
-                let stem = part
-                    .split('.')
-                    .next()
-                    .unwrap_or_default()
-                    .trim_end()
-                    .to_ascii_uppercase();
-                part.is_empty()
-                    || part.starts_with([' ', '.'])
-                    || part.ends_with([' ', '.'])
-                    || !part
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b" _.-".contains(&b))
-                    || matches!(stem.as_str(), "CON" | "AUX" | "PRN" | "NUL")
-                    || (stem.len() == 4
-                        && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                        && stem.as_bytes()[3].is_ascii_digit())
-            })
-            || classify(Path::new(&raw)).is_none()
-        {
+        if invalid_relative(&raw) || classify(Path::new(&raw)).is_none() {
             return Err("Declare only an exact new build output or temporary test, such as @temporary probe.tmp.test.js.".into());
         }
         if result.len() >= 12
@@ -303,6 +318,15 @@ pub fn interrupt(report: &mut Report) {
     }
 }
 pub fn verify_binding(r: &Report, job: &Job, x: &Output, root: &Path) -> Result<()> {
+    if report_only(&x.relative)
+        && !r.declarations.iter().any(|d| {
+            d.relative == x.relative
+                && d.status.build_report()
+                && d.output.as_deref() == Some(&x.token)
+        })
+    {
+        return Err("Missing build report. Keep the file.".into());
+    }
     for d in &r.declarations {
         if same(&d.relative, &x.relative) || d.output.as_deref() == Some(&x.token) {
             if d.task != job.id
@@ -311,10 +335,8 @@ pub fn verify_binding(r: &Report, job: &Job, x: &Output, root: &Path) -> Result<
                 || d.relative != x.relative
                 || d.output.as_deref() != Some(&x.token)
                 || !(d.status.content_matched()
-                    || matches!(
-                        d.status,
-                        Status::Declared | Status::GeminiPath | Status::CompilerOutput
-                    ))
+                    || d.status.build_report()
+                    || matches!(d.status, Status::Declared | Status::GeminiPath))
                 || !x.parents.starts_with(&d.parents)
             {
                 return Err("Temporary file ownership changed. Keep the file.".into());
