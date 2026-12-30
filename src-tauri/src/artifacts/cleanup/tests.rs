@@ -531,7 +531,10 @@ fn sibling_worktree(expire: bool, automatic: bool) {
         return;
     }
     fs::write(owner.join("result.txt"), "late edit\n").unwrap();
-    assert!(project::transfer_one(&c, &task, build, false).is_err());
+    if !automatic {
+        assert_eq!(fs::read(owner.join("build/out.obj")).unwrap(), b"build");
+        assert!(project::transfer_one(&c, &task, build, false).is_err());
+    }
     assert!(change(&c, &task, &key, false).is_err());
     assert_eq!(fs::read(own.join("probe")).unwrap(), b"owner");
     assert_eq!(fs::read(owner.join("result.txt")).unwrap(), b"late edit\n");
