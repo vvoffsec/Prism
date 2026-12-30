@@ -329,6 +329,13 @@ impl Window {
 
 fn local_window() -> Window {
     let mut w = Window::new();
+    save_local_profile(&mut w, "Test GGUF");
+    w.click("pick:model");
+    w.click("models:local/gguf");
+    w
+}
+
+fn save_local_profile(w: &mut Window, name: &str) {
     let weights = path("PRISM_GGUF");
     let engine = path("PRISM_LLAMA");
     w.core
@@ -340,12 +347,9 @@ fn local_window() -> Window {
         .unwrap();
     w.click("panel:settings");
     w.click("panel:local");
-    w.submit("save-profile", "profile-name", "Test GGUF");
+    w.submit("save-profile", "profile-name", name);
     assert!(w.db().selected().fingerprint.is_some());
     w.click("panel:");
-    w.click("pick:model");
-    w.click("models:local/gguf");
-    w
 }
 
 #[test]
@@ -592,6 +596,16 @@ fn panel_ui() {
 #[ignore = "Measure desktop idle after an offline review round"]
 fn panel_idle() {
     run_panel(true);
+}
+
+#[cfg(feature = "economy-tests")]
+mod panel_round;
+
+#[cfg(feature = "economy-tests")]
+#[test]
+#[ignore = "Four real reviewers, Luna synthesis and two automatic Luna repairs. Consumes provider allowance."]
+fn panel_live() {
+    panel_round::run();
 }
 
 fn run_panel(measure: bool) {

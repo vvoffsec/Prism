@@ -1,0 +1,321 @@
+//! A seeded author patch. All four reviews, synthesis and both repairs run live.
+use super::*;
+use crate::review::panel;
+
+const LUNA: &str = "gpt-6-luna";
+const PRIVATE: &str = "Orchard memory M-4189";
+const FILES: [(&str, &str, &str); 2] = [
+    ("apple.txt", "aple", "apple"),
+    ("banana.txt", "bananna", "banana"),
+];
+const CRITERIA: &str = "Check two independent, low-severity spelling issues. \
+    apple.txt must contain exactly apple and one LF. banana.txt must contain exactly banana and one LF. \
+    Each file can be fixed and checked independently. Report only one short line per incorrect file, \
+    in the form 'low path:1 replace ACTUAL with EXPECTED'. No tools or other text. /no_think";
+
+fn local_profile(w: &mut Window) -> Route {
+    assert_eq!(
+        path("PRISM_GGUF").file_name().unwrap(),
+        "Qwen3-4B-Q4_K_M.gguf"
+    );
+    save_local_profile(w, "Qwen3 4B");
+    // SaveProfile hashes the actual binaries. Read only matching capability
+    // evidence, without opening or performing recovery on the source profile.
+    #[derive(serde::Deserialize)]
+    struct Evidence {
+        local_tests: HashMap<String, crate::profiles::TestResult>,
+    }
+    let local = w.db().selected();
+    let key = local.fingerprint.as_ref().unwrap();
+    let mut evidence: Evidence =
+        serde_json::from_slice(&fs::read(path("PRISM_PANEL_EVIDENCE")).unwrap()).unwrap();
+    let result = evidence
+        .local_tests
+        .remove(key)
+        .expect("No test for this engine and weights");
+    w.core
+        .change(|d| {
+            d.local_tests.insert(key.clone(), result);
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        w.db().qualified(&local),
+        "Local qualification failed or expired"
+    );
+    local
+}
+
+fn launch(w: &mut Window, author: &Job, local: &Route) {
+    w.click("panel:usage");
+    w.click("claude");
+    for (cli, model) in [("codex", LUNA), ("agy", GEMINI), ("claude", CLAUDE)] {
+        w.click(&format!("usage:{cli}"));
+        w.db().allowance(cli).unwrap().check(Some(model)).unwrap();
+    }
+    w.click("panel:");
+    w.click(&format!("thread:{}", author.id));
+    w.click("panel:settings");
+    w.click("multi-on");
+    let index = panel::choices(&w.db())
+        .iter()
+        .position(|(_, r)| r == local)
+        .unwrap();
+    w.click(&format!("multi-model:{index}"));
+    w.click("multi-ask");
+    w.click("multi-auto");
+    w.click("panel:");
+    let db = w.db();
+    let p = &db.projects[0];
+    assert!(p.routing.current.rows.is_empty() && !db.auto_kev && p.reviews.auto_fixes);
+    assert_eq!(
+        p.reviews.models,
+        [LUNA, CLAUDE, GEMINI, local.fingerprint.as_deref().unwrap()]
+    );
+    w.click("review-multi");
+    w.click("review-toggle:0");
+    w.click("review-toggle:1");
+    w.submit("review-combine", "rv-criteria", CRITERIA);
+    let preview = w.frame().data;
+    for text in [
+        "GPT-6 Luna    /    Advisory · Same publisher",
+        "Claude Haiku 5.5",
+        "Gemini Helium Low",
+        "Local · Qwen3 4B",
+        "Planner    /    Hosted · GPT-6 Luna",
+        "Automatic fixes are on",
+        "+aple",
+        "+bananna",
+    ] {
+        assert!(preview.contains(text), "Missing {text}");
+    }
+    assert!(!preview.contains(PRIVATE));
+    w.click("review-start-round");
+}
+
+// There can be a gap between the last reviewer exiting and the planner
+// starting. Wait for queued jobs as well as running processes.
+fn wait(w: &mut Window, repairs: bool) -> Db {
+    let start = Instant::now();
+    let mut previous = vec![];
+    let mut overlap = false;
+    loop {
+        let db = w.db();
+        let events = db.jobs.iter().map(|j| j.event).collect::<Vec<_>>();
+        if events != previous {
+            for (i, j) in db.jobs.iter().enumerate() {
+                if previous.get(i) != Some(&j.event) {
+                    println!("{} {} {} {}", j.title, j.route.model, j.state, j.detail);
+                }
+                assert!(
+                    !matches!(
+                        j.state.as_str(),
+                        "Approval" | "Held" | "Failed" | "Stopped" | "Waiting"
+                    ),
+                    "{}",
+                    j.detail
+                );
+            }
+            previous = events;
+            w.show();
+        }
+        assert!(start.elapsed().as_secs() < 1800, "Panel timeout");
+        overlap |= db
+            .jobs
+            .iter()
+            .filter(|j| !j.fix_paths.is_empty() && j.state == "Running" && j.session.is_some())
+            .count()
+            == 2;
+        if w.core.active.lock().unwrap().is_empty()
+            && !db.jobs.iter().any(|j| j.live() || j.state == "Queued")
+        {
+            if !repairs || db.jobs.last().unwrap().state != "Awaiting commit" {
+                assert!(!repairs || overlap, "Repairs did not overlap");
+                return db;
+            }
+            assert!(
+                w.core.app.fault.lock().unwrap().is_none(),
+                "Commit watcher failed"
+            );
+            assert!(
+                start.elapsed().as_secs() < 60,
+                "Commit watcher did not dispatch fixes"
+            );
+        }
+        thread::sleep(Duration::from_millis(120));
+    }
+}
+
+fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db) {
+    assert_eq!(db.jobs.len(), 6);
+    let lead = &db.jobs[5];
+    assert!(lead.planner && lead.route == author.route && lead.parent == author.id);
+    assert_eq!(lead.state, "Awaiting commit", "{}", lead.detail);
+    let round = lead.round.as_ref().unwrap();
+    assert!(round.automatic && round.members.len() == 4);
+    let mut sessions = HashSet::new();
+    for (id, model) in round
+        .members
+        .iter()
+        .zip([LUNA, CLAUDE, GEMINI, "prism-gguf"])
+    {
+        let j = db.job(id).unwrap();
+        let r = j.review.as_ref().unwrap();
+        assert_eq!(j.route.model, model);
+        assert_eq!(j.route == *local, model == "prism-gguf");
+        assert_eq!(j.state, "Answered");
+        assert!(sessions.insert(j.session.as_ref().unwrap()));
+        assert_eq!(r.independent(), matches!(model, CLAUDE | GEMINI));
+        assert_eq!(r.files, ["apple.txt", "banana.txt"]);
+        assert!(j.parent == author.id && j.base == author.base && r.round == lead.id);
+        assert!(j.memory.is_empty() && j.prompt.contains(CRITERIA) && !j.prompt.contains(PRIVATE));
+        let wt = w.core.wt(id).unwrap();
+        git::verify(&w.source, &wt, &j.branch()).unwrap();
+        assert_eq!(git::head(&wt).unwrap(), author.base);
+        assert!(git::status(&wt, &author.base).unwrap().is_empty());
+        let chat = commands::read_chat(&w.core, id).unwrap();
+        assert!(
+            !chat.cut
+                && !chat
+                    .entries
+                    .iter()
+                    .any(|e| matches!(e.kind.as_str(), "tool" | "edit" | "command"))
+        );
+        let answer = chat
+            .entries
+            .iter()
+            .filter(|e| e.kind == "assistant" && e.status == "completed")
+            .map(|e| e.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_lowercase();
+        println!("{model}: {}", answer.chars().take(280).collect::<String>());
+        for (file, typo, word) in FILES {
+            assert!(
+                answer.lines().any(|line| line.contains(file)
+                    && line.contains(typo)
+                    && line.replace(file, "").contains(word)),
+                "{model} missing {file} correction"
+            );
+        }
+    }
+    assert!(!panel::synthesis(&w.core, lead).unwrap().contains(PRIVATE));
+    let plan = lead.plan.as_ref().unwrap();
+    println!("Combined review: {}", plan.reply);
+    assert_eq!(plan.tasks.len(), 2);
+    for (file, _, word) in FILES {
+        let scope = format!("Severity: low\nFile: {file}\n\n");
+        assert!(
+            plan.tasks.iter().any(|t| t.after.is_empty()
+                && t.prompt.starts_with(&scope)
+                && t.prompt.replace(file, "").contains(word)),
+            "Expected separate low-severity fix for {file}"
+        );
+    }
+}
+
+pub(super) fn run() {
+    assert_eq!(std::env::var("PRISM_PANEL_LIVE").as_deref(), Ok("1"));
+    assert!(std::env::var_os("PRISM_QA_CONTINUE").is_none());
+    assert_eq!(CLAUDE, "claude-haiku-5-5");
+    assert_eq!(GEMINI, "gemini-helium-low");
+    let mut w = Window::new();
+    let local = local_profile(&mut w);
+    let p = w.db().projects[0].clone();
+    let author = Job {
+        id: id(),
+        project: p.id.clone(),
+        base: p.head.clone(),
+        title: "Fruit labels".into(),
+        state: "Review".into(),
+        memory: PRIVATE.into(),
+        route: Route {
+            model: LUNA.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let wt = w.core.wt(&author.id).unwrap();
+    git::run(&w.source, &["config", "--local", "core.autocrlf", "false"]).unwrap();
+    git::add(&p.root, &wt, &author.branch(), &author.base).unwrap();
+    for (file, typo, _) in FILES {
+        fs::write(wt.join(file), format!("{typo}\n")).unwrap();
+    }
+    w.core
+        .change(|d| {
+            d.projects[0].routing.current.rows.clear();
+            d.jobs.push(author.clone());
+            Ok(())
+        })
+        .unwrap();
+    launch(&mut w, &author, &local);
+    let db = wait(&mut w, false);
+    check_reviews(&w, &author, &local, &db);
+    assert!(w.frame().buttons.contains("review-check-commit"));
+    git::run(&wt, &["add", "apple.txt", "banana.txt"]).unwrap();
+    git::run(
+        &wt,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Fruit labels",
+        ],
+    )
+    .unwrap();
+    let head = git::head(&wt).unwrap();
+    tick(&w.core, now()).unwrap();
+    let db = wait(&mut w, true);
+    assert_eq!(db.jobs.len(), 8);
+    let lead = &db.jobs[5];
+    assert_eq!(lead.state, "Dispatched");
+    assert_ne!(db.jobs[6].branch(), db.jobs[7].branch());
+    for (file, typo, word) in FILES {
+        let fix = db.jobs[6..].iter().find(|j| j.fix_paths == [file]).unwrap();
+        assert_eq!(fix.state, "Review", "{}", fix.detail);
+        assert!(fix.base == head && fix.parent == lead.id && fix.route == author.route);
+        assert_eq!(fix.decision.as_ref().unwrap().risk_level, "low");
+        let dir = w.core.wt(&fix.id).unwrap();
+        git::verify(&p.root, &dir, &fix.branch()).unwrap();
+        assert_eq!(git::head(&dir).unwrap(), head);
+        assert_eq!(
+            git::run(&dir, &["status", "--porcelain", "--untracked-files=all"]).unwrap(),
+            format!(" M {file}")
+        );
+        assert_eq!(
+            fs::read(dir.join(file)).unwrap(),
+            format!("{word}\n").as_bytes()
+        );
+        for (other, original, _) in FILES {
+            if other != file {
+                assert_eq!(
+                    fs::read(dir.join(other)).unwrap(),
+                    format!("{original}\n").as_bytes()
+                );
+            }
+        }
+        assert_eq!(
+            fs::read(wt.join(file)).unwrap(),
+            format!("{typo}\n").as_bytes()
+        );
+        assert!(!dir.join("private.txt").exists());
+    }
+    git::verify(&p.root, &wt, &author.branch()).unwrap();
+    assert_eq!(git::head(&wt).unwrap(), head);
+    assert!(git::status(&wt, &head).unwrap().is_empty());
+    assert_eq!(git::head(&p.root).unwrap(), p.head);
+    assert_eq!(
+        git::run(&p.root, &["status", "--porcelain"]).unwrap(),
+        "MM list.txt\n?? private.txt"
+    );
+    assert_eq!(git::run(&p.root, &["show", ":list.txt"]).unwrap(), "staged");
+    assert_eq!(fs::read(p.root.join("list.txt")).unwrap(), b"private\n");
+    assert_eq!(fs::read(p.root.join("private.txt")).unwrap(), b"untouched");
+    println!("Four reviews, one synthesis and two concurrent isolated repairs verified");
+    w.idle();
+}
