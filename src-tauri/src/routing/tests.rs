@@ -178,6 +178,13 @@ fn local_path_change_and_ai_scope_are_checked_before_enqueue() {
     }
     d.engine = Some(engine);
     d.weights = Some(model.clone());
+    let mut route = d.selected();
+    route.fingerprint = Some("test".into());
+    d.profiles.push(crate::profiles::Profile {
+        name: "test".into(),
+        route,
+    });
+    d.select_profile("test".into()).unwrap();
     let mut rules = Rules::default();
     rules.rows[0] = Rule {
         mode: LOCAL.id.into(),
@@ -266,4 +273,77 @@ fn paused_work_preserves_dependencies_and_route_until_released() {
     assert!(d.next().is_none());
     d.jobs[1].state = "Accepted".into();
     assert_eq!(d.next(), Some(d.jobs[2].id.clone()));
+}
+#[test]
+fn kev_is_advisory_and_bound_to_content_revision_and_project() {
+    let mut db = fixture();
+    let text = "Correct spelling";
+    let k = crate::kev::key("a", Some("plan"), &task(text), &Rules::default(), 0, false);
+    db.suggestions.insert(
+        k,
+        crate::kev::Suggestion {
+            mode: "codex-luna".into(),
+            confidence: 0.95,
+            audit: true,
+            risk: "high".into(),
+        },
+    );
+    let chosen = pick(&db, text, None);
+    assert_eq!(chosen.expected.source, "kev");
+    assert_eq!(chosen.expected.confidence, Some(0.95));
+    assert_eq!(chosen.expected.risk_level, "high");
+    assert_eq!(pick(&db, "Changed", None).expected.source, "default");
+    assert_eq!(
+        pick(&db, text, Some("coordinator")).expected.source,
+        "manual"
+    );
+    let mut rules = Rules::default();
+    rules.rows.clear();
+    db.save_rules("a", 0, rules).unwrap();
+    assert_eq!(pick(&db, text, None).expected.source, "default");
+    assert!(db
+        .approve_routes("plan", vec![task(text)], vec![chosen], true)
+        .is_err());
+}
+#[test]
+fn ai_exclusion_local_requests_and_provider_windows_are_independent() {
+    let mut db = fixture();
+    db.claude_enabled = true;
+    for (cli, model) in [
+        ("claude", crate::quota::CLAUDE),
+        ("agy", crate::quota::GEMINI),
+    ] {
+        let mut c = db.capacity.clone().unwrap();
+        c.models = vec![model.into()];
+        db.allowances.insert(cli.into(), c);
+    }
+    db.capacity.as_mut().unwrap().windows[0].0 = 100;
+    assert_eq!(
+        pick(&db, "Write docs", Some("claude-opus"))
+            .expected
+            .blocked
+            .is_none(),
+        !cfg!(feature = "live-fixtures")
+    );
+    for mode in ["claude-cvp", "claude-opus"] {
+        assert!(
+            pick(&db, "Update the model evaluation pipeline", Some(mode))
+                .expected
+                .blocked
+                .unwrap()
+                .contains("AI development")
+        );
+    }
+    assert!(
+        pick(&db, "Use my local model for this", Some("antigravity"))
+            .expected
+            .blocked
+            .is_some()
+    );
+    assert!(rule_request("From now on use local workers for tests"));
+    db.jobs[0].route.model = crate::quota::CLAUDE.into();
+    assert!(pick(&db, "Fine-tune a language model", None)
+        .expected
+        .blocked
+        .is_some());
 }

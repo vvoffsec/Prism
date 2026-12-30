@@ -3,6 +3,9 @@
 mod chat;
 mod checks;
 mod git;
+mod kev;
+mod profiles;
+mod quota;
 mod routing;
 mod runner;
 mod state;
@@ -37,6 +40,22 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
     });
     app.manage(core.clone());
     core.releases();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let at = state::now();
+        if core.db.lock().is_ok_and(|db| db.due(at)) {
+            if let Err(e) = core
+                .change(|db| {
+                    db.wake(at);
+                    Ok(())
+                })
+                .and_then(|_| core.pump())
+            {
+                use tauri::Emitter;
+                let _ = core.app.emit("fault", e);
+            }
+        }
+    });
     Ok(())
 }
 fn close(window: &tauri::Window, event: &tauri::WindowEvent) {

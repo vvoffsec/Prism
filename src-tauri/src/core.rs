@@ -1,6 +1,6 @@
 use crate::{
     chat::{self, Control},
-    checks, err, git, runner,
+    checks, err, git,
     state::*,
     Result,
 };
@@ -55,25 +55,29 @@ impl Core {
             .store(true, Ordering::Relaxed);
         Ok(())
     }
-    pub fn capacity(&self, model: Option<&str>) -> Result<()> {
+    pub fn capacity(&self, cli: &str, fresh: bool) -> Result<Capacity> {
         let _guard = self.checking.lock().map_err(err)?;
-        if model.is_some() {
-            let db = self.db.lock().map_err(err)?;
-            if let Some(c) = db
-                .capacity
-                .as_ref()
-                .filter(|c| (c.checked..=c.checked + 5).contains(&now()) && !c.models.is_empty())
-            {
-                return c.check(model);
+        if !fresh {
+            if let Some(c) = self.db.lock().map_err(err)?.allowance(cli).filter(|c| {
+                (c.checked..=c.checked + 5).contains(&now())
+                    && c.windows.iter().all(|w| w.2.is_none_or(|r| r > now()))
+            }) {
+                return Ok(c.clone());
             }
         }
-        let info = checks::usage().map_err(|e| format!("Usage unknown. {e}"))?;
-        let ready = info.check(model);
+        let info = crate::quota::usage(cli);
         self.change(|d| {
-            d.capacity = Some(info);
+            let cap = info.as_ref().ok().cloned();
+            if cli == "codex" {
+                d.capacity = cap
+            } else if let Some(c) = cap {
+                d.allowances.insert(cli.into(), c);
+            } else {
+                d.allowances.remove(cli);
+            }
             Ok(())
         })?;
-        ready
+        info
     }
     pub fn pump(self: &Arc<Self>) -> Result<()> {
         let _guard = self.queue.lock().map_err(err)?;
@@ -156,24 +160,46 @@ impl Core {
         if job.route.local && p.routing.current.local_workers == crate::routing::LocalWorkers::Off {
             return Err("Local workers are off for this project.".into());
         }
+        if job.route.local {
+            let actual = crate::profiles::inspect(&job.route)?;
+            if job.route.fingerprint.as_deref() != Some(&actual) {
+                return Err("Save a verified profile. Engine or model identity changed.".into());
+            }
+        }
         job.route.validate(
-            p.routing.current.ai_project || is_ai(job.followup.as_ref().unwrap_or(&job.prompt)),
+            p.routing.current.ai_project
+                || p.name.eq_ignore_ascii_case("Prism")
+                || is_ai(&job.prompt)
+                || is_ai(&job.title)
+                || job.followup.as_ref().is_some_and(|t| is_ai(t)),
             job.planner,
         )?;
         if !job.route.local && cfg!(feature = "live-fixtures") && job.route.model != "gpt-6-luna" {
             return Err("Only GPT-6 Luna is enabled for live tests.".into());
         }
         if let Some(d) = &job.decision {
-            if d.target_cli != "codex" || d.blocked.is_some() || d.route != job.route {
+            if d.target_cli != job.route.cli() || d.blocked.is_some() || d.route != job.route {
                 return Err("The approved destination does not match this worker.".into());
             }
         }
-        let codex = git::binary("codex")?;
+        let cli = job.route.cli();
+        if cli == "claude" && !self.db.lock().map_err(err)?.claude_enabled {
+            return Err("Enable Claude Code in Usage first.".into());
+        }
+        let codex = git::binary(cli)?;
         if codex.starts_with(&p.root) {
-            return Err("Install Codex outside the project.".into());
+            return Err("Install the CLI outside the project.".into());
         }
         if !job.route.local {
-            self.capacity(Some(&job.route.model))?;
+            let cap = self.capacity(cli, false)?;
+            if let Err(e) = cap.check(Some(&job.route.model)) {
+                if !pipes.stop.load(Ordering::Relaxed)
+                    && self.change(|db| db.schedule(id, &cap, false, now()))?
+                {
+                    return Ok(());
+                }
+                return Err(e);
+            }
         }
         if pipes.stop.load(Ordering::Relaxed) {
             return Err("Stopped before launch.".into());
@@ -231,7 +257,26 @@ impl Core {
             Ok(())
         })?;
         if job.planner {
-            let (plan, session) = runner::plan(&job, &wt, &pipes.stop, &context)?;
+            let (plan, session) = chat::plan(&job, &wt, &pipes, &context)?;
+            let mut detail = "Coordinator finished".to_string();
+            if !plan.tasks.is_empty() && self.db.lock().map_err(err)?.auto_kev {
+                self.change(|db| {
+                    db.update(id, "Running", "Classifying tasks with Kev")?;
+                    Ok(())
+                })?;
+                if let Err(e) = crate::kev::ask(
+                    self,
+                    job.project.clone(),
+                    Some(id.clone()),
+                    plan.tasks.clone(),
+                    None,
+                ) {
+                    detail = format!("Kev unavailable. {e} Using local rules.")
+                }
+            }
+            if pipes.stop.load(Ordering::Relaxed) {
+                return Err("Stopped.".into());
+            }
             self.change(|d| {
                 let j = d.update(
                     id,
@@ -240,13 +285,14 @@ impl Core {
                     } else {
                         "Proposed"
                     },
-                    "Coordinator finished",
+                    &detail,
                 )?;
                 j.plan = Some(plan);
                 j.session = session;
                 Ok(())
             })
         } else {
+            let stop = pipes.stop.clone();
             let outcome = chat::worker(self, &job, &wt, pipes);
             git::verify(&p.root, &wt, &job.branch())?;
             let changes = git::status(&wt, &job.base)?;
@@ -264,6 +310,16 @@ impl Core {
                 j.changes = changes;
                 Ok(())
             })?;
+            if outcome.as_ref().err().map(String::as_str) == Some(crate::quota::CAPPED)
+                && !job.route.local
+            {
+                let cap = self.capacity(cli, true)?;
+                if !stop.load(Ordering::Relaxed)
+                    && self.change(|db| db.schedule(id, &cap, true, now()))?
+                {
+                    return Ok(());
+                }
+            }
             outcome
         }
     }

@@ -1,0 +1,265 @@
+namespace prism
+
+// Interactive, offline comparison. No process, filesystem or network access in the model.
+@derive(Copy, Eq)
+pub enum Msg { Open(u64), Home, Usage, Toggle, Tick, Select(u64), Reset }
+@derive(Copy)
+pub struct State {
+    home: bool = true
+    project: u64 = 0
+    usage: bool = false
+    automatic: bool = true
+    step: u64 = 0
+    worker: u64 = 0
+}
+
+const PAPER: u32 = 0x211F1C
+const RAIL: u32 = 0x191816
+const TEXT: u32 = 0xF3EBDC
+const MUTED: u32 = 0xC3B4A3
+const LINE: u32 = 0x49413A
+const CORAL: u32 = 0xFFA188
+const MINT: u32 = 0x90DBBF
+const GOLD: u32 = 0xFFBF82
+
+fn name(i: u64) -> str {
+    match i {
+        0 => "Atlas"
+        1 => "Field notes"
+        2 => "Desktop search"
+        3 => "Build tools"
+        4 => "Documentation"
+        _ => "Design system"
+    }
+}
+fn goal(i: u64) -> str {
+    match i {
+        0 => "Make search work offline"
+        1 => "Fix the export dialog"
+        2 => "Add keyboard shortcuts"
+        3 => "Update build scripts"
+        4 => "Add an example"
+        _ => "Review color contrast"
+    }
+}
+fn summary(i: u64) -> str {
+    match i {
+        0 => "The local index is ready. The connection indicator is waiting for usage to reset."
+        1 => "Exports now keep their original filenames. Two checks passed."
+        2 => "The shortcut map is ready for review. Three files changed."
+        3 => "The Windows build passed. No changes to the release configuration."
+        4 => "The quick start now includes a working example."
+        _ => "Two muted labels need more contrast in light mode."
+    }
+}
+
+fn status(s: State) -> str {
+    if s.step == 2 { "Running" } else if s.step == 1 { "Rechecking" } else if s.automatic { "Waiting" } else { "Paused" }
+}
+fn change(mut s: State, msg: Msg) {
+    match msg {
+        .Open(i) => { s.home = false; s.usage = false; s.project = i; s.worker = 0 }
+        .Home => { s.home = true; s.usage = false }
+        .Usage => s.usage = !s.usage
+        .Toggle => { if s.step < 2 { s.automatic = !s.automatic } }
+        .Tick => { if s.automatic && s.step < 2 { s.step += 1 } }
+        .Select(i) => s.worker = i
+        .Reset => { s.step = 0; s.automatic = true }
+    }
+}
+fn ink(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+fn surface(c: u32) -> ui.Style { ui.Style { bg: .Some(ink(c)) } }
+fn fixed(n: f32) -> ui.Sizing { ui.Sizing.fixed(n) }
+fn line(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(surface(LINE))
+    v.rect(key, ui.Box { h: fixed(1.0), style: st })
+}
+fn gap(mut v: ui.View<Msg>) { v.spacer("space", .Fill, fixed(1.0)) }
+fn typeface(sz: f32, c: u32, face: u8) -> ui.Style {
+    ui.Style { color: .Some(ink(c)), font: ui.Font { size_pt: sz, face, explicit_face: true } }
+}
+fn txt(mut v: ui.View<Msg>, t: str, sz: f32, c: u32, face: u8) {
+    let st = v.style(typeface(sz, c, face))
+    v.label_styled(t, st)
+}
+fn body(mut v: ui.View<Msg>, t: str) { txt(mut v, t, 14.0, TEXT, ui.FACE_REGULAR) }
+fn note(mut v: ui.View<Msg>, t: str) { txt(mut v, t, 12.5, MUTED, ui.FACE_REGULAR) }
+fn head(mut v: ui.View<Msg>, t: str) { txt(mut v, t, 17.0, TEXT, ui.FACE_SEMIBOLD) }
+fn tag(mut v: ui.View<Msg>, t: str, c: u32) { txt(mut v, t, 12.5, c, ui.FACE_SEMIBOLD) }
+fn button(mut v: ui.View<Msg>, key: str, t: str, msg: Msg, primary: bool) {
+    let base = typeface(13.0, if primary { RAIL } else { TEXT }, ui.FACE_SEMIBOLD)
+    let st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 6.0), radius: 5.0, bg: .Some(ink(if primary { CORAL } else { 0x302C27 })), hover_bg: .Some(ink(if primary { 0xFFB399 } else { LINE })), ..base })
+    v.button_box(key, t, .Hug, fixed(31.0), st, msg)
+}
+fn briefing(s: State, mut v: ui.View<Msg>) {
+    v.col("brief", ui.Box { h: .Fill, pad: ui.Insets.xy(40.0, 26.0), gap: 6.0 }) { mut v =>
+        v.row("heading", ui.Box { align: .Center, h: fixed(44.0) }) { mut v =>
+            txt(mut v, "All projects", 27.0, TEXT, ui.FACE_SEMIBOLD)
+            gap(mut v)
+            note(mut v, "Tuesday, December 29")
+        }
+        note(mut v, "Since your last visit")
+        v.spacer("breath", .Fill, fixed(4.0))
+        line(mut v, "rule")
+        let st = v.style(ui.Style { hover_bg: .Some(ink(0x302C27)), radius: 5.0 })
+        for i in 0u64..6u64 {
+            v.col_ix(i, ui.Box { gap: 6.0, pad: ui.Insets.xy(8.0, 8.0), style: st }) { mut v =>
+                v.on_click(.Open(i))
+                v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                    head(mut v, name(i))
+                    if i == 0 { tag(mut v, status(s), if s.step == 2 { MINT } else { GOLD }) }
+                    if i == 1 || i == 2 { tag(mut v, "Review", MINT) }
+                    gap(mut v)
+                    note(mut v, match i { 0 => "Now", 1 => "8 min", 2 => "22 min", 3 => "1 hr", 4 => "2 hr", _ => "3 hr" })
+                }
+                txt(mut v, if i == 0 && s.step == 2 { "The connection indicator resumed in its original worktree." } else { summary(i) }, 13.5, MUTED, ui.FACE_REGULAR)
+            }
+            line(mut v, "line${i}")
+        }
+    }
+}
+fn focus(s: State, mut v: ui.View<Msg>) {
+    head(mut v, "Needs attention")
+    tag(mut v, "Atlas", CORAL)
+    body(mut v, "Connection indicator")
+    note(mut v, if s.step == 2 { "Resumed in prism/indicator" } else { "Gemini   /   5-hour limit reached" })
+    button(mut v, "queue", "View usage", .Usage, false)
+    line(mut v, "r")
+    head(mut v, "Ready to review")
+    for i in 1u64..3u64 {
+        v.col_ix(i, ui.Box { gap: 5.0 }) { mut v =>
+            v.on_click(.Open(i))
+            tag(mut v, name(i), MINT)
+            body(mut v, goal(i))
+            note(mut v, if i == 1 { "2 files   /   +18   -6" } else { "3 files   /   +42   -11" })
+        }
+    }
+}
+fn quota(mut v: ui.View<Msg>, key: str, provider: str, detail: str, width: f32, c: u32) {
+    v.col(key, ui.Box { gap: 7.0 }) { mut v =>
+        body(mut v, provider)
+        let bar = v.style(surface(LINE))
+        let fill = v.style(surface(c))
+        v.row("track", ui.Box { w: fixed(240.0), h: fixed(4.0), style: bar }) { mut v =>
+            v.rect("used", ui.Box { w: fixed(width), h: .Fill, style: fill })
+        }
+        note(mut v, detail)
+    }
+}
+fn usage(s: State, mut v: ui.View<Msg>) {
+    head(mut v, "Usage")
+    quota(mut v, "a", "Codex", "38% used   /   Resets at 4:00 PM", 91.2, MINT)
+    quota(mut v, "b", "Claude Code", "62% used   /   Resets Friday", 148.8, MINT)
+    if s.step < 2 {
+        quota(mut v, "c", "Antigravity   /   Gemini", "100% used   /   Resets at 2:30 PM", 240.0, CORAL)
+    } else {
+        quota(mut v, "c", "Antigravity   /   Gemini", "1% used   /   Resets at 7:30 PM", 2.4, MINT)
+    }
+    line(mut v, "rule")
+    head(mut v, "Task queue")
+    tag(mut v, status(s), if s.step == 2 { MINT } else { GOLD })
+    body(mut v, "Atlas   /   Connection indicator")
+    txt(mut v, "prism/indicator", 12.0, MUTED, ui.FACE_MONO)
+    if s.step < 2 {
+        button(mut v, "pause", if s.automatic { "Pause automatic resume" } else { "Enable automatic resume" }, .Toggle, false)
+        if s.automatic { button(mut v, "tick", if s.step == 0 { "Simulate reset" } else { "Confirm allowance" }, .Tick, true) }
+    } else {
+        note(mut v, "Same session and worktree")
+        button(mut v, "reset", "Reset demo", .Reset, false)
+    }
+}
+fn threads(s: State, mut v: ui.View<Msg>) {
+    head(mut v, "Threads")
+    tag(mut v, "Coordinator", CORAL)
+    note(mut v, "Codex   /   GPT-6 Luna")
+    line(mut v, "r")
+    button(mut v, "primary", if s.project == 0 { "Local index" } else { "Implementation" }, .Select(0), s.worker == 0)
+    note(mut v, "Codex   /   Ready for review")
+    button(mut v, "second", if s.project == 0 { "Connection indicator" } else { "Verification" }, .Select(1), s.worker == 1)
+    tag(mut v, if s.project == 0 { status(s) } else { "Complete" }, GOLD)
+    note(mut v, "Antigravity   /   Gemini")
+    button(mut v, "queue", "View usage", .Usage, false)
+}
+fn workspace(s: State, mut v: ui.View<Msg>) {
+    v.col("workspace", ui.Box { h: .Fill, pad: ui.Insets.xy(44.0, 32.0), gap: 18.0 }) { mut v =>
+        txt(mut v, name(s.project), 25.0, TEXT, ui.FACE_SEMIBOLD)
+        note(mut v, "Coordinator    /    main    /    c6e893a")
+        line(mut v, "hr")
+        tag(mut v, "You       1:42 PM", MUTED)
+        txt(mut v, goal(s.project), 17.0, TEXT, ui.FACE_REGULAR)
+        tag(mut v, "Coordinator       1:43 PM", CORAL)
+        body(mut v, if s.project == 0 { "I split the local index and connection indicator into separate worktrees." } else { summary(s.project) })
+        line(mut v, "div")
+        if s.worker == 0 {
+            head(mut v, if s.project == 0 { "Local index" } else { "Implementation" })
+            tag(mut v, "Ready for review", MINT)
+            body(mut v, if s.project == 0 { "Search reads the saved index when the network is unavailable." } else { summary(s.project) })
+            txt(mut v, "2 files changed       +18    -6", 13.0, MINT, ui.FACE_MONO)
+            note(mut v, "Unit tests passed   /   No changes to the source checkout")
+        } else {
+            head(mut v, if s.project == 0 { "Connection indicator" } else { "Verification" })
+            body(mut v, if s.project != 0 { "Checks passed." } else if s.step == 2 { "Gemini is continuing in the same session." } else { "Gemini has reached its usage limit." })
+            button(mut v, "view", "View usage", .Usage, false)
+        }
+        v.spacer("push", .Fill, .Fill)
+        line(mut v, "bottom")
+        note(mut v, "Interactive preview   /   No live agents or repository writes")
+    }
+}
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let bg = v.style(surface(PAPER))
+    let rail = v.style(surface(RAIL))
+    v.col("app", ui.Box { h: .Fill, style: bg }) { mut v =>
+        v.row("header", ui.Box { h: fixed(50.0), style: rail, align: .Center, pad: ui.Insets.xy(20.0, 0.0), gap: 16.0 }) { mut v =>
+            txt(mut v, "Prism", 20.0, CORAL, ui.FACE_BOLD)
+            button(mut v, "home", "All projects", .Home, false)
+            gap(mut v)
+            note(mut v, "Blood preview    /    Sample data")
+            button(mut v, "usage", if s.usage { "Close usage" } else { "Usage" }, .Usage, false)
+        }
+        line(mut v, "r")
+        v.row("split", ui.Box { h: .Fill }) { mut v =>
+            if s.home { briefing(s, mut v) } else { workspace(s, mut v) }
+            v.col("rail", ui.Box { w: fixed(304.0), h: .Fill, style: rail, gap: 17.0, pad: ui.Insets.xy(26.0, 32.0) }) { mut v =>
+                if s.usage { usage(s, mut v) } else if s.home { focus(s, mut v) } else { threads(s, mut v) }
+            }
+        }
+    }
+}
+fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) { change(mut s, msg) }
+pub fn main() -> u8 { provide { ui.WindowHost } { ui.app.run("Prism  /  Blood preview", 1160.0, 720.0, State {}, draw, on) } }
+
+fn frame(s: State, path: str) -> bool needs { ui.WindowHost } {
+    let win = ui.Window.open(1160.0, 720.0, "Preview", .Dark, .Headless { scale: .Scale1x })
+    defer win.close()
+    if !win.is_open() { return false }
+    let scene = ui.Scene.open<Msg>(512, 1160.0, 720.0)
+    let kind = scene.step_host_with(s, mut win, draw)
+    let _ = win.present_offscreen(mut scene, kind, false)
+    win.screenshot(path)
+}
+pub fn capture() -> u8 needs { ui.WindowHost } {
+        if !frame(State {}, "briefing.png") { return 2 }
+        if !frame(State { home: false }, "workspace.png") { return 3 }
+        if !frame(State { home: false, usage: true, worker: 1 }, "usage.png") { return 4 }
+        0
+}
+test "resume needs an enabled wait, elapsed time and confirmed allowance" {
+    let s = State {}
+    change(mut s, .Open(0))
+    change(mut s, .Usage)
+    change(mut s, .Toggle)
+    change(mut s, .Tick)
+    assert s.step == 0
+    change(mut s, .Toggle)
+    change(mut s, .Tick)
+    assert s.step == 1
+    change(mut s, .Tick)
+    change(mut s, .Tick)
+    assert s.step == 2
+    change(mut s, .Home)
+    assert s.home && !s.usage
+}
+
+namespace prism.preview
+pub fn main() -> u8 { provide { ui.WindowHost } { prism.capture() } }

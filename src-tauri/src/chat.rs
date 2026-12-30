@@ -1,4 +1,4 @@
-//! A worker owns one Codex thread in one worktree. Each turn uses a fresh
+//! A worker owns one CLI session in one worktree. Each turn uses a fresh
 //! official stdio process, so completed chats don't occupy scheduler slots.
 use crate::{
     core::Core,
@@ -25,6 +25,7 @@ use std::{
 use tauri::Emitter;
 #[cfg(test)]
 mod tests;
+mod vendors;
 
 const MAX_LINE: u64 = 8 * 1024 * 1024;
 const MAX_CHAT: usize = 256 * 1024;
@@ -269,7 +270,7 @@ fn read_packets(input: impl Read, tx: SyncSender<Result<Value>>) {
         match reader.by_ref().take(MAX_LINE).read_until(b'\n', &mut buf) {
             Ok(0) | Err(_) => break,
             _ if buf.last() != Some(&b'\n') => {
-                let _ = tx.send(Err("Codex response too large or interrupted.".into()));
+                let _ = tx.send(Err("CLI response too large or interrupted.".into()));
                 break;
             }
             _ => {
@@ -561,6 +562,12 @@ fn exchange(core: &Core, job: &Job, dir: &Path, pipes: &Pipes) -> Result<()> {
                     continue;
                 }
                 "turn/completed" if p["turn"]["id"] == turn => {
+                    if p["turn"]["status"] == "failed"
+                        && p["turn"]["error"]["codexErrorInfo"] == "usageLimitExceeded"
+                        && log.requests.is_empty()
+                    {
+                        return Err(crate::quota::CAPPED.into());
+                    }
                     if p["turn"]["status"] != "completed" {
                         return Err(clipped(
                             p["turn"]["error"]["message"]
@@ -605,6 +612,21 @@ fn exchange(core: &Core, job: &Job, dir: &Path, pipes: &Pipes) -> Result<()> {
     outcome
 }
 
+pub fn plan(
+    job: &Job,
+    dir: &Path,
+    pipes: &Pipes,
+    context: &str,
+) -> Result<(state::Plan, Option<String>)> {
+    if job.route.cli() == "codex" {
+        return runner::plan(job, dir, &pipes.stop, context);
+    }
+    let (answer, id) = vendors::run(job, dir, &runner::prompt(job, context), pipes, |_| Ok(()))?;
+    let plan: state::Plan =
+        serde_json::from_str(&answer).map_err(|_| "Invalid coordinator plan.")?;
+    plan.check()?;
+    Ok((plan, id))
+}
 pub fn worker(core: &Core, job: &Job, dir: &Path, pipes: Pipes) -> Result<()> {
     let file = core.chat_path(&job.id)?;
     let mut chat = pipes.chat.lock().map_err(err)?;
@@ -615,7 +637,11 @@ pub fn worker(core: &Core, job: &Job, dir: &Path, pipes: Pipes) -> Result<()> {
     }
     drop(chat);
     let _ = core.app.emit("chat", &job.id);
-    let outcome = exchange(core, job, dir, &pipes);
+    let outcome = if job.route.cli() == "codex" {
+        exchange(core, job, dir, &pipes)
+    } else {
+        vendors::worker(core, job, dir, &pipes)
+    };
     let mut log = pipes.chat.lock().map_err(err)?;
     if let Err(ref message) = outcome {
         log.put(&state::id(), "notice", message, "", "failed")

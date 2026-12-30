@@ -1,0 +1,10 @@
+[package]
+name = "prism-kev"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ort = "=2.0.0-rc.15"
+tokenizers = { version = "0.22.2", default-features = false, features = ["fancy-regex"] }
+serde_json = "1"
+sha2 = "0.10"

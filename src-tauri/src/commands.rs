@@ -113,9 +113,46 @@ pub enum Action {
         id: String,
     },
     Usage,
+    ProviderUsage {
+        cli: String,
+    },
+    AutoKev {
+        enabled: bool,
+    },
+    AutoResume {
+        enabled: bool,
+    },
+    EnableClaude {
+        enabled: bool,
+    },
     Updates,
     Later {
         name: String,
+    },
+    AskKev {
+        project: String,
+        parent: Option<String>,
+        items: Vec<Item>,
+        draft: Option<Rules>,
+    },
+    InstallKev {
+        download: bool,
+    },
+    SaveProfile {
+        name: String,
+        approved: bool,
+    },
+    SelectProfile {
+        name: String,
+    },
+    DownloadEngine {
+        backend: String,
+    },
+    ProposeRules {
+        id: String,
+        revision: u64,
+        rules: Rules,
+        text: String,
     },
     Engine,
     Weights,
@@ -126,6 +163,17 @@ pub async fn act(host: State<'_, Host>, action: Action) -> Result<String> {
     tauri::async_runtime::spawn_blocking(move || apply(core, action))
         .await
         .map_err(err)?
+}
+fn coordinator(model: &str, ai: bool) -> Result<Route> {
+    let mut route = Route {
+        model: model.into(),
+        ..Default::default()
+    };
+    if ai && route.cli() != "codex" {
+        route.model = "gpt-6-luna".into()
+    }
+    route.validate(ai, true)?;
+    Ok(route)
 }
 fn apply(core: Host, action: Action) -> Result<String> {
     use Action::*;
@@ -204,12 +252,31 @@ fn apply(core: Host, action: Action) -> Result<String> {
             if prompt.trim().is_empty() || prompt.len() > 8000 || prompt.contains('\0') {
                 return Err("Enter a goal up to 8,000 bytes.".into());
             }
-            let route = Route {
-                model,
-                ..Default::default()
-            };
-            route.validate(true, true)?;
             let p = core.db.lock().map_err(err)?.project(&project)?.clone();
+            if crate::routing::rule_request(&prompt) {
+                return Err("Open Routing Rules to preview a persistent edit with Codex.".into());
+            }
+            let ai = p.routing.current.ai_project
+                || p.name.eq_ignore_ascii_case("Prism")
+                || is_ai(&prompt);
+            let direct = model == "local/gguf";
+            let route = if direct {
+                if ai {
+                    return Err("Select a GPT coordinator for AI development, then choose your approved local worker.".into());
+                }
+                let db = core.db.lock().map_err(err)?;
+                let route = db.selected();
+                route.validate(ai, false)?;
+                route
+            } else {
+                coordinator(&model, ai)?
+            };
+            if route.cli() == "claude" && !core.db.lock().map_err(err)?.claude_enabled {
+                return Err("Enable Claude Code in Usage first.".into());
+            }
+            if !direct && crate::routing::local_only(&prompt) {
+                return Err("Local-only requests cannot be sent to a hosted coordinator. Use the local task option.".into());
+            }
             if git::head(&p.root)? != base {
                 return Err("HEAD changed. Reopen the project to review the new base.".into());
             }
@@ -219,7 +286,7 @@ fn apply(core: Host, action: Action) -> Result<String> {
                     j.project == project
                         && j.planner
                         && (j.live()
-                            || j.state == "Queued"
+                            || matches!(j.state.as_str(), "Queued" | "Waiting")
                             || (j.state == "Held" && j.prompt == prompt))
                 }) {
                     return Err("A plan is pending. Check the existing thread.".into());
@@ -227,12 +294,20 @@ fn apply(core: Host, action: Action) -> Result<String> {
                 d.jobs.push(Job {
                     id: key.clone(),
                     project,
+                    plan: direct.then(|| crate::state::Plan {
+                        reply: "Local task · no hosted planning call".into(),
+                        tasks: vec![Item {
+                            title: "Local task".into(),
+                            prompt: prompt.clone(),
+                            after: vec![],
+                        }],
+                    }),
                     prompt,
                     route,
                     base,
                     planner: true,
                     title: "Coordinator".into(),
-                    state: "Queued".into(),
+                    state: if direct { "Proposed" } else { "Queued" }.into(),
                     at: now(),
                     event: d.revision,
                     ..Default::default()
@@ -257,6 +332,33 @@ fn apply(core: Host, action: Action) -> Result<String> {
             return Ok(id);
         }
         Reply { id, text } => {
+            let redirect = {
+                let d = core.db.lock().map_err(err)?;
+                let j = d.job(&id)?;
+                let p = d.project(&j.project)?;
+                if crate::routing::rule_request(&text) {
+                    return Err("Use Routing Rules to preview this edit with Codex.".into());
+                }
+                if !j.route.local && crate::routing::local_only(&text) {
+                    return Err("This conversation is hosted. Start a local task.".into());
+                }
+                (j.route.cli() == "claude"
+                    && (is_ai(&text)
+                        || p.routing.current.ai_project
+                        || p.name.eq_ignore_ascii_case("Prism")))
+                .then(|| (p.id.clone(), p.head.clone()))
+            };
+            if let Some((id, base)) = redirect {
+                return apply(
+                    core,
+                    Plan {
+                        id,
+                        prompt: text,
+                        base,
+                        model: "gpt-6-luna".into(),
+                    },
+                );
+            }
             let _guard = core.git.lock().map_err(err)?;
             if core.active.lock().map_err(err)?.contains_key(&id) {
                 return Err("Still finishing the previous turn. Try again.".into());
@@ -285,7 +387,8 @@ fn apply(core: Host, action: Action) -> Result<String> {
             }
             let j = d.jobs.iter_mut().find(|j| j.id == id).unwrap();
             j.archived = !j.archived;
-            if j.state == "Queued" {
+            if matches!(j.state.as_str(), "Queued" | "Waiting") {
+                j.reset = None;
                 j.state = "Held".into();
                 j.detail = "Paused".into()
             }
@@ -341,7 +444,33 @@ fn apply(core: Host, action: Action) -> Result<String> {
                 })?;
             }
         }
-        Usage => core.capacity(None)?,
+        Usage => {
+            core.capacity("codex", true)?;
+        }
+        ProviderUsage { cli } => {
+            core.capacity(&cli, true)?;
+        }
+        EnableClaude { enabled } => core.change(|db| {
+            db.claude_enabled = enabled;
+            Ok(())
+        })?,
+        AutoKev { enabled } => core.change(|db| {
+            db.auto_kev = enabled;
+            Ok(())
+        })?,
+        AutoResume { enabled } => core.change(|db| {
+            db.auto_resume = enabled;
+            if !enabled {
+                for j in &mut db.jobs {
+                    if j.state == "Waiting" {
+                        j.state = "Held".into();
+                        j.reset = None;
+                        j.detail = "Automatic resume off".into()
+                    }
+                }
+            }
+            Ok(())
+        })?,
         Updates => core.releases(),
         Later { name } => core.change(|d| {
             if let Some(r) = d.releases.iter().find(|x| x.name == name) {
@@ -349,6 +478,70 @@ fn apply(core: Host, action: Action) -> Result<String> {
             }
             Ok(())
         })?,
+        AskKev {
+            project,
+            parent,
+            items,
+            draft,
+        } => crate::kev::ask(&core, project, parent, items, draft)?,
+        InstallKev { download } => crate::kev::install(&core, download)?,
+        DownloadEngine { backend } => {
+            let path = crate::profiles::download(&core.dir, &backend)?;
+            core.change(|d| {
+                d.engine = Some(path);
+                d.selected_profile = None;
+                d.suggestions.clear();
+                Ok(())
+            })?
+        }
+        SaveProfile { name, approved } => {
+            let name = name.trim().to_owned();
+            if name.is_empty() || name.len() > 60 {
+                return Err("Enter a short profile name.".into());
+            }
+            let mut route = core.db.lock().map_err(err)?.selected();
+            route.validate(false, false)?;
+            route.fingerprint = Some(crate::profiles::inspect(&route)?);
+            route.approved_non_claude = approved;
+            core.change(|d| {
+                if d.engine != route.engine || d.weights != route.weights {
+                    return Err("Model selection changed.".into());
+                }
+                d.profiles.retain(|p| p.name != name);
+                d.profiles.push(crate::profiles::Profile {
+                    name: name.clone(),
+                    route,
+                });
+                d.select_profile(name)
+            })?
+        }
+        SelectProfile { name } => core.change(|db| db.select_profile(name))?,
+        ProposeRules {
+            id,
+            revision,
+            rules,
+            text,
+        } => {
+            static PROPOSAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _lock = PROPOSAL
+                .try_lock()
+                .map_err(|_| "Already drafting a proposal.")?;
+            rules.check()?;
+            let current = || -> Result<()> {
+                if core.db.lock().map_err(err)?.project(&id)?.routing.revision != revision {
+                    return Err("Rules changed. Reopen the drawer.".into());
+                }
+                Ok(())
+            };
+            current()?;
+            if text.trim().is_empty() || text.len() > 2000 {
+                return Err("Enter a request up to 2,000 bytes.".into());
+            }
+            core.capacity("codex", false)?.check(Some("gpt-6-luna"))?;
+            let proposal = crate::runner::propose(rules, &text)?;
+            current()?;
+            return serde_json::to_string(&proposal).map_err(err);
+        }
         Engine | Weights => {
             let engine = matches!(action, Engine);
             let Some(path) = rfd::FileDialog::new()
@@ -365,15 +558,29 @@ fn apply(core: Host, action: Action) -> Result<String> {
                 return Ok(String::new());
             };
             let path = dunce::canonicalize(path).map_err(err)?;
-            core.change(|d|{
-       if engine{
-         if !path.file_name().is_some_and(|n|n.eq_ignore_ascii_case("llama-server.exe"))||d.projects.iter().any(|p|path.starts_with(&p.root)){return Err("Choose a trusted llama-server.exe outside repositories.".into())}
-         d.engine=Some(path)
-       }else{d.weights=Some(path)}
-       Ok(())
-    })?;
+            core.change(|d| {
+                d.selected_profile = None;
+                d.suggestions.clear();
+                if engine {
+                    let server=path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("llama-server.exe"));
+                    if !server || d.projects.iter().any(|p| path.starts_with(&p.root)) {
+                        return Err("Choose a trusted llama-server.exe outside repositories.".into())
+                    }
+                    d.engine=Some(path)
+                } else {d.weights=Some(path)}
+                Ok(())
+            })?;
         }
     }
     core.pump()?;
     Ok(String::new())
+}
+#[test]
+fn ai_coordination_never_substitutes_claude_or_a_gemini_alias() {
+    for model in [crate::quota::CLAUDE, crate::quota::GEMINI] {
+        assert_eq!(coordinator(model, true).unwrap().model, "gpt-6-luna");
+        assert_eq!(coordinator(model, false).unwrap().model, model);
+    }
+    assert!(coordinator("gemini-claude", true).is_err());
+    assert!(coordinator("claude", false).is_err());
 }

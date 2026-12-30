@@ -150,6 +150,28 @@ async function fixture(page: Page, empty = false) {
     const decisions: any[] = [];
     Object.assign(window, {
       hints,
+      resetFixture: () => {
+        const cap = {
+          models: ["model"],
+          checked: 1733500000,
+          windows: [
+            [100, 300, 1733501000],
+            [64, 10080, 1733502000],
+          ],
+        };
+        Object.assign(db, {
+          capacity: cap,
+          allowances: { claude: cap, agy: cap },
+          auto_resume: true,
+        });
+        Object.assign(db.jobs[1], {
+          state: "Waiting",
+          reset: 1733501000,
+          session: "saved",
+        });
+        db.revision++;
+        events.changed({});
+      },
       holdFixture: () => {
         db.jobs[1].state = "Queued";
         db.revision++;
@@ -217,6 +239,17 @@ async function fixture(page: Page, empty = false) {
             });
           }
           if (cmd === "act") {
+            if (a.action.kind === "proposeRules")
+              return JSON.stringify({
+                ...a.action.rules,
+                rows: [
+                  {
+                    enabled: true,
+                    phrases: "orchard guide",
+                    mode: "codex-luna",
+                  },
+                ],
+              });
             if (a.action.kind === "saveRules") {
               const policy = projects[0].routing;
               policy.previous = policy.current;
@@ -244,6 +277,7 @@ async function fixture(page: Page, empty = false) {
               const target = db.jobs.find((j) => j.id === a.action.id)!;
               target.state = a.action.kind === "retry" ? "Queued" : "Held";
               Object.assign(target, {
+                reset: null,
                 detail: target.state === "Held" ? "Paused by you" : "Waiting",
               });
             }
@@ -491,4 +525,44 @@ test("queue controls hold and return a waiting task", async ({ page }) => {
   await expect(queue).toContainText("Paused by you");
   await queue.getByText("Return to queue").click();
   await expect(queue).toContainText("Waiting for a worker slot");
+});
+test("provider windows, reset ownership and pause", async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => (window as any).resetFixture());
+  await page.getByRole("button", { name: "Usage" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Resume at reset")).toBeChecked();
+  await expect(dialog.locator("progress")).toHaveCount(6);
+  await expect(dialog.locator(".queueEntry")).toContainText(
+    "Continue this session",
+  );
+  await page.screenshot({ path: "test-results/usage.png" });
+  await dialog.getByText("Pause", { exact: true }).click();
+  await expect(dialog.locator(".queueEntry")).toContainText("Paused by you");
+});
+test("proposed rules are drafts until saved", async ({ page }) => {
+  await fixture(page);
+  await page.locator(".story").first().click();
+  await page
+    .locator(".batch")
+    .getByRole("button", { name: "Routing Rules" })
+    .click();
+  const d = page.getByRole("dialog");
+  const row = d.getByLabel("Rule 1 phrases");
+  const original = await row.inputValue();
+  await d.getByText("Draft a rule with Codex").click();
+  await d.getByLabel("Rule request").fill("Route orchard guide to Luna");
+  await d.getByText("Preview with Luna").click();
+  await expect(row).toHaveValue(original);
+  await d.getByText("Discard", { exact: true }).click();
+  await expect(row).toHaveValue(original);
+  await d.getByText("Preview with Luna").click();
+  await d.getByText("Use draft").click();
+  await expect(row).toHaveValue("orchard guide");
+  await page.keyboard.press("Escape");
+  await page
+    .locator(".batch")
+    .getByRole("button", { name: "Routing Rules" })
+    .click();
+  await expect(row).toHaveValue(original);
 });

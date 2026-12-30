@@ -517,8 +517,8 @@ function Workspace({
                   <GitBranch />
                   <h2>What would you like to change?</h2>
                   <p>
-                    Describe a goal. Codex will read a separate checkout and
-                    propose tasks for your approval.
+                    Describe a goal. Your coordinator will read a separate
+                    checkout and propose tasks for your approval.
                   </p>
                   <small>{p.root}</small>
                 </div>
@@ -537,6 +537,10 @@ function Workspace({
                   <p className="message">
                     {j.plan?.reply || j.detail || j.state}
                   </p>
+                  {j.state === "Proposed" &&
+                    j.detail?.startsWith("Kev unavailable") && (
+                      <p className="warn">{j.detail}</p>
+                    )}
                   {j.state === "Proposed" && <Batch j={j} />}
                   {j.state === "Held" && (
                     <button
@@ -574,7 +578,7 @@ function Workspace({
                 >
                   {Array.from(
                     new Set([
-                      model,
+                      ...(model.startsWith("gpt-") ? [model] : []),
                       ...(db.capacity?.models?.length
                         ? db.capacity.models
                         : ["gpt-6-sol", "gpt-6.3-astra"]),
@@ -582,9 +586,19 @@ function Workspace({
                   ).map((m) => (
                     <option key={m}>{m}</option>
                   ))}
+                  {db.claude_enabled && (
+                    <option value="claude-opus-5-6">Claude · Opus 5.6</option>
+                  )}
+                  <option value="gemini-4-neon-medium">Gemini · Neon</option>
+                  {db.selected_profile && (
+                    <option value="local/gguf">
+                      Local task · {db.selected_profile}
+                    </option>
+                  )}
                 </select>
                 <small>
-                  Hosted · read-only · {p.head.slice(0, 7) || "HEAD missing"}
+                  {model === "local/gguf" ? "Local" : "Hosted · plan"} ·{" "}
+                  {p.head.slice(0, 7) || "HEAD missing"}
                 </small>
                 <button
                   className="primary ml-auto"
@@ -593,12 +607,13 @@ function Workspace({
                   }
                   onClick={submit}
                 >
-                  Plan <ArrowUp />
+                  {model === "local/gguf" ? "Preview" : "Plan"} <ArrowUp />
                 </button>
               </div>
               <small>
-                Shares this goal, repository context and up to four previous
-                turns with Codex.
+                {model === "local/gguf"
+                  ? "No hosted planner. Review before launching."
+                  : "Shares the goal and repository with the selected CLI. AI development requires GPT."}
               </small>
             </div>
           </>
@@ -755,7 +770,7 @@ function Checkout({ j, wt }: { j: Job; wt: string }) {
       {j.removed ? (
         <p>Checkout removed. Branch retained.</p>
       ) : (
-        !["Held", "Checking", "Queued"].includes(j.state) && (
+        !["Held", "Checking", "Queued", "Waiting"].includes(j.state) && (
           <>
             <div className="path">
               prism/{j.id}
@@ -827,7 +842,12 @@ function Drawer({
   const ref = useRef<HTMLDialogElement>(null);
   const { db, run, busy, show, lanes, defaults } = useApp();
   const [limit, setLimit] = useState(p?.limit || 2),
+    [profile, nameProfile] = useState(""),
+    [approved, approve] = useState(false),
     [notes, setNotes] = useState(p?.notes || "");
+  useEffect(() => {
+    approve(false);
+  }, [db.engine, db.weights]);
   useEffect(() => {
     ref.current?.showModal();
   }, []);
@@ -865,49 +885,122 @@ function Drawer({
         )}
         {title === "Usage" && (
           <>
-            <h3>Codex</h3>
-            {!db.capacity ? (
-              <p>
-                Check the allowance reported by your CLI. No prompt will be
-                sent.
-              </p>
-            ) : (
-              <>
-                {db.capacity.windows.map(([used, mins, reset], i) => (
-                  <section key={i}>
-                    <div className="row">
-                      {mins === 10080
-                        ? "Weekly"
-                        : mins
-                          ? mins / 60 + " hours"
-                          : "Window " + (i + 1)}
-                      <b className="ml-auto">{used}% used</b>
-                    </div>
-                    <progress value={used} max="100" />
-                    <small>
-                      {reset ? "Resets " + stamp(reset) : "Reset time unknown"}
-                    </small>
-                  </section>
-                ))}
-                <small>Last observed {stamp(db.capacity.checked)}</small>
-              </>
-            )}
-            <button
-              className="outline"
-              disabled={busy}
-              onClick={() => run({ kind: "usage" })}
-            >
-              <RefreshCw />
-              Check usage
-            </button>
+            <label className="checkLine">
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={!!db.auto_resume}
+                onChange={(e) =>
+                  run({ kind: "autoResume", enabled: e.target.checked })
+                }
+              />
+              Resume at reset
+            </label>
+            <small>
+              Recheck before starting or continuing a confirmed stopped worker.
+              Keep Prism open. Unknown limits stay paused.
+            </small>
+            {(["codex", "claude", "agy"] as const).map((cli) => {
+              const cap = cli === "codex" ? db.capacity : db.allowances?.[cli];
+              return (
+                <section className="allowance" key={cli}>
+                  <div className="row">
+                    <h3>
+                      {cli === "codex"
+                        ? "Codex"
+                        : cli === "agy"
+                          ? "Antigravity · Gemini"
+                          : "Claude Code · Opus"}
+                    </h3>
+                    <button
+                      className="outline ml-auto"
+                      disabled={busy}
+                      onClick={() =>
+                        run(
+                          cli === "codex"
+                            ? { kind: "usage" }
+                            : { kind: "providerUsage", cli },
+                        )
+                      }
+                    >
+                      <RefreshCw />
+                      {cli === "codex"
+                        ? "Check usage"
+                        : cli === "agy"
+                          ? "Check Gemini"
+                          : "Check Claude"}
+                    </button>
+                  </div>
+                  {!cap ? (
+                    <small>Unchecked · no usage data</small>
+                  ) : (
+                    <>
+                      {cap.windows.map(([used, mins, reset], i) => (
+                        <div key={i} className="quotaWindow">
+                          <div className="row">
+                            <span>
+                              {mins === 10080
+                                ? "Weekly"
+                                : mins
+                                  ? mins / 60 + " hours"
+                                  : "Window " + (i + 1)}
+                            </span>
+                            <small>
+                              {reset
+                                ? "Resets " + stamp(reset)
+                                : "Reset time unknown"}
+                            </small>
+                            <b className="ml-auto">{used}% used</b>
+                          </div>
+                          <progress
+                            aria-label={cli + " usage " + (i + 1)}
+                            value={used}
+                            max="100"
+                          />
+                        </div>
+                      ))}
+                      <small>
+                        Last observed {stamp(cap.checked)}
+                        {!cap.models?.length ? " · Model unconfirmed" : ""}
+                      </small>
+                    </>
+                  )}
+                  {cli === "claude" && (
+                    <>
+                      <label className="checkLine">
+                        <input
+                          type="checkbox"
+                          checked={!!db.claude_enabled}
+                          onChange={(e) =>
+                            run({
+                              kind: "enableClaude",
+                              enabled: e.target.checked,
+                            })
+                          }
+                        />
+                        Enable Claude Code for permitted use
+                      </label>
+                      <small>
+                        Use only with authorization under Anthropic’s terms.
+                        Excluded from AI development.
+                      </small>
+                    </>
+                  )}
+                </section>
+              );
+            })}
             <h3>Task queue</h3>
             {db.jobs
-              .filter((j) => active(j) && ["Queued", "Held"].includes(j.state))
+              .filter(
+                (j) =>
+                  active(j) && ["Queued", "Held", "Waiting"].includes(j.state),
+              )
               .map((j) => (
                 <Pending j={j} key={j.id} />
               ))}
             {!db.jobs.some(
-              (j) => active(j) && ["Queued", "Held"].includes(j.state),
+              (j) =>
+                active(j) && ["Queued", "Held", "Waiting"].includes(j.state),
             ) && <p>No tasks waiting.</p>}
           </>
         )}
@@ -1011,6 +1104,41 @@ function Drawer({
               disposable project first. Codex still manages its own tools and
               permissions.
             </p>
+            <h3>Saved profiles</h3>
+            <div className="row wrap">
+              {db.profiles?.map((p) => (
+                <button
+                  className="outline"
+                  key={p.name}
+                  disabled={busy || db.selected_profile === p.name}
+                  onClick={() => run({ kind: "selectProfile", name: p.name })}
+                >
+                  {p.name}
+                  {db.selected_profile === p.name ? " · active" : ""}
+                </button>
+              ))}
+            </div>
+            <h3>llama.cpp · b13810 · Windows x64</h3>
+            <small>
+              Download an engine or select an existing installation. MIT
+              license.
+            </small>
+            <div className="row wrap">
+              {[
+                ["cpu", "CPU · 28 MB"],
+                ["vulkan", "Vulkan · 31 MB"],
+                ["sycl", "SYCL · 187 MB"],
+              ].map(([backend, label]) => (
+                <button
+                  key={backend}
+                  className="outline"
+                  disabled={busy}
+                  onClick={() => run({ kind: "downloadEngine", backend })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <button className="outline" onClick={() => run({ kind: "engine" })}>
               Choose llama-server.exe
             </button>
@@ -1022,10 +1150,86 @@ function Drawer({
               Choose GGUF
             </button>
             <small>{db.weights}</small>
-            <p>
-              One local worker at a time. Planning still uses hosted GPT. No
-              hosted fallback for local workers.
-            </p>
+            <label>
+              Profile name
+              <input
+                placeholder="e.g. Qwen · CPU"
+                value={profile}
+                onChange={(e) => nameProfile(e.target.value)}
+              />
+            </label>
+            <label className="checkLine">
+              <input
+                type="checkbox"
+                checked={approved}
+                onChange={(e) => approve(e.target.checked)}
+              />
+              I verified this is a non-Claude model and approve it for AI
+              development.
+            </label>
+            <button
+              className="outline"
+              disabled={busy || !profile.trim() || !db.engine || !db.weights}
+              onClick={async () => {
+                if (
+                  (await run({
+                    kind: "saveProfile",
+                    name: profile,
+                    approved,
+                  })) !== undefined
+                ) {
+                  nameProfile("");
+                  approve(false);
+                }
+              }}
+            >
+              {db.profiles?.some((p) => p.name === profile.trim())
+                ? "Replace profile"
+                : "Save profile"}
+            </button>
+            <small>
+              One local worker at a time. Choose Local task to skip hosted
+              planning.
+            </small>
+            <h3>Kev 4B · local routing</h3>
+            <small>
+              {db.kev
+                ? "Verified · " + db.kev
+                : "CPU Q4 · 2,528,544,324 bytes · Apache 2.0"}
+            </small>
+            <div className="row wrap">
+              {!db.kev && (
+                <button
+                  className="outline"
+                  disabled={busy}
+                  onClick={() => run({ kind: "installKev", download: true })}
+                >
+                  Download Kev
+                </button>
+              )}
+              <button
+                className="outline"
+                disabled={busy}
+                onClick={() => run({ kind: "installKev", download: false })}
+              >
+                Verify existing folder
+              </button>
+            </div>
+            {db.kev && (
+              <label className="checkLine">
+                <input
+                  type="checkbox"
+                  checked={!!db.auto_kev}
+                  onChange={(e) =>
+                    run({ kind: "autoKev", enabled: e.target.checked })
+                  }
+                />
+                Ask Kev automatically for new plans
+              </label>
+            )}
+            <small>
+              Explicit rules take priority. Kev exits after each batch.
+            </small>
           </>
         )}
       </section>
@@ -1038,7 +1242,7 @@ function Pending({ j }: { j: Job }) {
     .map((id) => db.jobs.find((x) => x.id === id))
     .filter((x) => x?.state !== "Accepted");
   const project = db.projects.find((p) => p.id === j.project);
-  const queued = j.state === "Queued";
+  const queued = j.state === "Queued" || j.state === "Waiting";
   return (
     <section className="queueEntry">
       <small>
@@ -1048,12 +1252,16 @@ function Pending({ j }: { j: Job }) {
         {label(j)} <ChevronRight />
       </button>
       <p>
-        {!queued
-          ? j.detail
-          : blockers.length
-            ? "Waiting for approval of " +
-              blockers.map((x) => x?.title ?? "missing task").join(", ")
-            : "Waiting for a worker slot"}
+        {j.reset
+          ? (j.session ? "Continue this session" : "First start") +
+            " · recheck " +
+            stamp(j.reset)
+          : !queued
+            ? j.detail
+            : blockers.length
+              ? "Waiting for approval of " +
+                blockers.map((x) => x?.title ?? "missing task").join(", ")
+              : "Waiting for a worker slot"}
       </p>
       <button
         className="outline"

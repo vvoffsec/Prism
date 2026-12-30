@@ -20,7 +20,7 @@ impl Drop for Kill {
         let _ = self.0.wait();
     }
 }
-fn bounded<T: Send + 'static>(
+pub fn bounded<T: Send + 'static>(
     child: Child,
     timeout: u64,
     f: impl FnOnce(std::process::ChildStdin, std::process::ChildStdout) -> Result<T> + Send + 'static,

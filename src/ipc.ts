@@ -27,7 +27,7 @@ export type Decision = {
   target_cli: string;
   mode: string;
   route: Route;
-  source: "manual" | "rule" | "default";
+  source: "manual" | "kev" | "rule" | "default";
   revision: number;
   reason: string;
   blocked: string | null;
@@ -50,6 +50,7 @@ export type Route = {
   weights?: string | null;
 };
 export type Job = {
+  reset?: number | null;
   id: string;
   project: string;
   parent: string;
@@ -81,6 +82,14 @@ export type Release = {
   status: string;
 };
 export type DB = {
+  profiles?: { name: string; route: Route }[];
+  selected_profile?: string | null;
+  kev?: string | null;
+  kev_generation?: number;
+  auto_kev?: boolean;
+  auto_resume?: boolean;
+  claude_enabled?: boolean;
+  allowances?: Record<string, NonNullable<DB["capacity"]>>;
   projects: Project[];
   jobs: Job[];
   theme: string;
@@ -102,6 +111,26 @@ export type Snapshot = {
   worktrees: string;
 };
 export type Action =
+  | { kind: "providerUsage"; cli: string }
+  | { kind: "autoResume" | "autoKev" | "enableClaude"; enabled: boolean }
+  | { kind: "installKev"; download: boolean }
+  | {
+      kind: "askKev";
+      project: string;
+      parent: string | null;
+      items: Item[];
+      draft: Rules | null;
+    }
+  | { kind: "saveProfile"; name: string; approved: boolean }
+  | { kind: "selectProfile"; name: string }
+  | { kind: "downloadEngine"; backend: string }
+  | {
+      kind: "proposeRules";
+      id: string;
+      revision: number;
+      rules: Rules;
+      text: string;
+    }
   | { kind: "add" | "usage" | "updates" | "engine" | "weights" }
   | {
       kind:
@@ -172,6 +201,7 @@ export const waiting = (j: Job) =>
   [
     "Approval",
     "Held",
+    "Waiting",
     "Failed",
     "Interrupted",
     "Proposed",

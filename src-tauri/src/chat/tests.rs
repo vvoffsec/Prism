@@ -115,6 +115,7 @@ fn resume_checks_every_binding_before_sending_input() {
 #[test]
 fn replies_keep_the_job_and_refuse_double_send_or_archived_work() {
     let mut db = Db::default();
+    db.projects.push(state::Project::default());
     let mut j = Job {
         id: "abc".into(),
         base: "abc123".into(),

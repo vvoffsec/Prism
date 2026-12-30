@@ -940,3 +940,40 @@ details[open] > summary > svg:last-child {
 .queueEntry .outline {
   margin-top: 8px;
 }
+.allowance,
+.ruleDraft[open] {
+  display: grid;
+  gap: 8px;
+}
+.allowance,
+.ruleDraft {
+  padding-block: 10px;
+  border-block-start: 1px solid var(--line);
+}
+.quotaWindow progress {
+  display: block;
+  width: 100%;
+  height: 5px;
+  margin-top: 5px;
+}
+.ruleDraft summary {
+  cursor: pointer;
+}
+.drawer small {
+  overflow-wrap: anywhere;
+}
+.quotaWindow progress {
+  appearance: none;
+}
+.quotaWindow progress::-webkit-progress-bar {
+  background: var(--line);
+}
+.quotaWindow progress::-webkit-progress-value {
+  background: var(--ready);
+}
+.quotaWindow progress[value="100"]::-webkit-progress-value {
+  background: var(--accent);
+}
+.ruleDraft[open] summary {
+  color: var(--accent);
+}

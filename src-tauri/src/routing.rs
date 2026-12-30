@@ -75,7 +75,7 @@ pub struct Lane {
     pub model: &'static str,
     pub unavailable: Option<&'static str>,
 }
-pub const LANES: [Lane; 7] = [
+pub const LANES: [Lane; 8] = [
     Lane {
         id: "coordinator",
         cli: "codex",
@@ -109,14 +109,21 @@ pub const LANES: [Lane; 7] = [
         cli: "claude",
         label: "Opus · CVP",
         model: "claude-opus-5-6",
-        unavailable: Some("Claude Code execution is not enabled."),
+        unavailable: Some("CVP access cannot be verified. Select standard Opus separately."),
     },
     Lane {
         id: "antigravity",
         cli: "agy",
         label: "Gemini · Neon",
         model: "gemini-4-neon-medium",
-        unavailable: Some("Antigravity execution is not enabled."),
+        unavailable: None,
+    },
+    Lane {
+        id: "claude-opus",
+        cli: "claude",
+        label: "Opus 5.6 · standard",
+        model: crate::quota::CLAUDE,
+        unavailable: None,
     },
     LOCAL,
 ];
@@ -135,6 +142,32 @@ fn lane(id: &str) -> Result<&'static Lane> {
         .iter()
         .find(|l| l.id == id)
         .ok_or_else(|| "Unknown worker destination.".into())
+}
+pub fn local_only(text: &str) -> bool {
+    let text = words(text);
+    [
+        "local only",
+        "only locally",
+        "offline only",
+        "never send to cloud",
+        "use my local model",
+        "use the local model",
+    ]
+    .iter()
+    .any(|p| text.contains(p))
+}
+pub fn rule_request(text: &str) -> bool {
+    let text = words(text);
+    [
+        "from now on",
+        "always route",
+        "always use",
+        "update routing rules",
+        "change routing rules",
+        "save as a rule",
+    ]
+    .iter()
+    .any(|p| text.contains(p))
 }
 fn words(s: &str) -> String {
     s.to_lowercase()
@@ -212,6 +245,7 @@ impl Db {
         item: &Item,
         choice: Option<&str>,
         restricted: bool,
+        suggestion: Option<&crate::kev::Suggestion>,
     ) -> Result<Decision> {
         let text = format!(" {} ", words(&format!("{} {}", item.title, item.prompt)));
         let matched = rules
@@ -225,89 +259,111 @@ impl Db {
                     .find(|s| contains(&text, s))
                     .map(|s| (i, row, s.trim()))
             });
+        let prediction = suggestion.filter(|_| choice.is_none() && matched.is_none());
         let (mode, source, reason) = match (choice, matched) {
             (Some(id), _) => (id, "manual", "Selected for this task".into()),
+            (None, _) if parent.is_some_and(|p| p.route.local) => {
+                ("local/gguf", "manual", "Direct local task".into())
+            }
             (None, Some((n, r, s))) => {
                 (r.mode.as_str(), "rule", format!("Rule {} · “{}”", n + 1, s))
+            }
+            _ if prediction.is_some() => {
+                let k = prediction.unwrap();
+                (
+                    k.mode.as_str(),
+                    "kev",
+                    format!("Kev · {:.0}%", k.confidence * 100.),
+                )
             }
             _ => ("coordinator", "default", "No match · plan model".into()),
         };
         let dest = lane(mode)?;
-        let local = dest.id == LOCAL.id;
+        let local =
+            dest.id == LOCAL.id || (mode == "coordinator" && parent.is_some_and(|p| p.route.local));
         let model = if mode == "coordinator" {
             parent.map(|p| p.route.model.clone()).unwrap_or_default()
         } else {
             dest.model.into()
         };
         let route = if local {
-            Route {
-                local,
-                model,
-                engine: self.engine.clone(),
-                weights: self.weights.clone(),
-            }
+            self.selected()
         } else {
             Route {
                 model,
                 ..Default::default()
             }
         };
-        let sensitive = [
-            "authentication",
-            "authorization",
-            "credentials",
-            "payments",
-            "security",
-            "permissions",
-            "threat model",
-            "threat modeling",
-        ]
-        .iter()
-        .any(|s| contains(&text, s));
-        let high = sensitive
+        let cli = route.cli();
+        let cap = self.allowance(cli);
+        let sensitive = prediction.is_some_and(|k| k.audit)
+            || [
+                "authentication",
+                "authorization",
+                "credentials",
+                "payments",
+                "security",
+                "permissions",
+                "threat model",
+                "threat modeling",
+            ]
+            .iter()
+            .any(|s| contains(&text, s));
+        let high = prediction.is_some_and(|k| k.risk == "high")
+            || sensitive
             || ["production migration", "delete data", "drop table"]
                 .iter()
                 .any(|s| contains(&text, s));
         let ai = restricted || rules.ai_project;
-        let blocked = if ai && (dest.cli == "claude" || local) {
+        let blocked = if rule_request(&item.prompt) {
+            Some("Propose this change in Routing Rules.")
+        } else if !local
+            && (parent.is_some_and(|p| p.route.local)
+                || local_only(&item.prompt)
+                || local_only(&item.title))
+        {
+            Some("This task requires a local profile.")
+        } else if ai && (cli == "claude" || (local && !route.approved_non_claude)) {
             Some("AI development requires a verified non-Claude worker. This destination is excluded.")
         } else if let Some(reason) = dest.unavailable {
             Some(reason)
+        } else if cli == "claude" && !self.claude_enabled {
+            Some("Enable Claude Code in Usage first.")
         } else if local && rules.local_workers == LocalWorkers::Off {
             Some("Local workers are off for this project.")
-        } else if local && choice.is_none() && rules.local_workers != LocalWorkers::Rules {
+        } else if local
+            && choice.is_none()
+            && !parent.is_some_and(|p| p.route.local)
+            && rules.local_workers != LocalWorkers::Rules
+        {
             Some("Enable rule-based local assignments or choose Local GGUF manually.")
         } else if local && (route.engine.is_none() || route.weights.is_none()) {
             Some("Choose a trusted local engine and model first.")
+        } else if local && route.fingerprint.is_none() {
+            Some("Save the local profile first.")
         } else if !local
             && !route.model.is_empty()
             && cfg!(feature = "live-fixtures")
             && route.model != "gpt-6-luna"
         {
             Some("Test builds only run GPT-6 Luna.")
+        } else if !local && !route.model.is_empty() && cap.is_some_and(|c| !c.available()) {
+            Some("Capacity is unconfirmed or exhausted. Refresh Usage.")
         } else if !local
             && !route.model.is_empty()
-            && self.capacity.as_ref().is_some_and(|c| !c.available())
+            && cap.is_some_and(|c| !c.models.is_empty() && !c.models.contains(&route.model))
         {
-            Some("Codex capacity is unconfirmed. Refresh Usage.")
+            Some("The CLI did not confirm this model. Refresh Usage or choose another destination.")
         } else if !local
-            && !route.model.is_empty()
-            && self
-                .capacity
-                .as_ref()
-                .is_some_and(|c| !c.models.is_empty() && !c.models.contains(&route.model))
+            && (mode != "coordinator" || cli != "codex")
+            && cap.is_none_or(|c| c.models.is_empty())
         {
-            Some("Codex did not list this model. Refresh Usage or choose another destination.")
-        } else if !local
-            && mode != "coordinator"
-            && self.capacity.as_ref().is_none_or(|c| c.models.is_empty())
-        {
-            Some("Check Usage to verify this Codex model.")
+            Some("Check Usage to verify this model.")
         } else {
             None
         };
         Ok(Decision {
-            target_cli: dest.cli.into(),
+            target_cli: cli.into(),
             mode: mode.into(),
             source: source.into(),
             reason,
@@ -315,13 +371,13 @@ impl Db {
             needs_security_audit: sensitive,
             risk_level: if high {
                 "high"
-            } else if ai {
+            } else if ai || prediction.is_some_and(|k| k.risk == "medium") {
                 "medium"
             } else {
                 "low"
             }
             .into(),
-            confidence: None,
+            confidence: prediction.map(|k| k.confidence),
             route,
             blocked: blocked.map(str::to_owned),
         })
@@ -351,13 +407,29 @@ impl Db {
         }
         let rules = draft.unwrap_or(&policy.current);
         rules.check()?;
-        let restricted = job.is_some_and(|j| is_ai(&j.prompt))
+        let restricted = self.project(project)?.name.eq_ignore_ascii_case("Prism")
+            || job.is_some_and(|j| is_ai(&j.prompt))
             || items.iter().any(|i| is_ai(&i.title) || is_ai(&i.prompt));
         items
             .iter()
             .zip(choices)
             .map(|(item, c)| {
-                self.decide(rules, policy.revision, job, item, c.as_deref(), restricted)
+                self.decide(
+                    rules,
+                    policy.revision,
+                    job,
+                    item,
+                    c.as_deref(),
+                    restricted,
+                    self.suggestions.get(&crate::kev::key(
+                        project,
+                        parent,
+                        item,
+                        rules,
+                        policy.revision,
+                        restricted,
+                    )),
+                )
             })
             .collect()
     }

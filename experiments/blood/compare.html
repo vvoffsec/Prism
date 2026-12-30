@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prism · Native UI comparison</title>
+<style>
+*{box-sizing:border-box}
+html{background-color:#191816;color-scheme:dark}
+body{background-color:#191816;color:#f3ebdc;margin:0 auto;padding:3vw;max-width:2100px;font:14px/1.5 "Segoe UI",sans-serif}
+h1,h2{color:#f3ebdc;background-color:#191816;font:normal 32px Georgia,serif;margin:0} h2{font-size:21px}
+header,nav,main{display:flex;gap:18px}header{align-items:center;justify-content:space-between;flex-wrap:wrap;border-bottom:1px solid #49413a;padding-bottom:18px}nav{gap:4px;flex-wrap:wrap}
+button{color:#f3ebdc;background-color:#191816;border:0;border-radius:5px;font:inherit;padding:6px 12px;cursor:pointer}
+button:hover{background:#302c27}button[aria-pressed=true]{background:#ffa188;color:#191816}
+p{margin:6px 0 16px;color:#c3b4a3;background-color:#191816}
+main{margin-top:25px;align-items:start}article{flex:1;min-width:0}
+img{width:100%;border:1px solid #49413a;display:block}
+main.single{max-width:1200px;margin-inline:auto}
+a{color:#ffa188;background-color:#191816}
+footer{background-color:#191816;border-top:1px solid #49413a;margin-top:22px;padding:12px 0;color:#c3b4a3}
+@media(max-width:1100px){main{display:block}article{margin-bottom:24px}}
+</style>
+<header><h1>Prism <span style="color:#ffa188">/</span> Vellum Dark</h1>
+<nav aria-label="Screens"><button aria-pressed="true">Compare</button><button>All projects</button><button>Workspace</button><button>Usage</button></nav></header>
+<main>
+<article><h2>Rust · Tauri &amp; WebView2</h2><p>Current application with a disposable six-repository fixture</p>
+<a href="rust.png"><img src="rust.png" alt="Rust desktop, six projects"></a></article>
+<article id="native"><h2>Blood · Native Windows UI</h2><p>Interactive prototype with sample data and a simulated usage reset</p>
+<a href="briefing.png"><img src="briefing.png" alt="Blood preview, six projects"></a></article>
+</main>
+<footer>Choose an image to inspect the original frame. Each application uses its own window size and text rendering. <a href="README.md">Measurements and scope</a></footer>
+<script>
+const main=document.querySelector('main'), link=document.querySelector('#native a'), buttons=[...document.querySelectorAll('button')];
+buttons.forEach((b,i)=>b.onclick=()=>{
+ buttons.forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+ main.classList.toggle('single',i!==0);
+ main.firstElementChild.hidden=i!==0;
+ link.href=link.firstElementChild.src=['briefing.png','briefing.png','workspace.png','usage.png'][i];
+ link.firstElementChild.alt='Blood preview, '+(i?b.textContent:'six projects');
+});
+</script>
+</html>

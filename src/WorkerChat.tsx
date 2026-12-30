@@ -48,7 +48,7 @@ function activityName(e: Entry) {
   return e.text;
 }
 const Message = memo(
-  function Message({ e }: { e: Entry }) {
+  function Message({ e, author = "Codex" }: { e: Entry; author?: string }) {
     const [copied, setCopied] = useState(false);
     if (e.kind === "notice") return <p className="warn">{e.text}</p>;
     if (e.kind === "user" || e.kind === "assistant") {
@@ -56,7 +56,7 @@ const Message = memo(
       return (
         <div className="utterance">
           <div className="row speaker">
-            <b>{mine ? "You" : "Codex"}</b>
+            <b>{mine ? "You" : author}</b>
             <small title={stamp(e.at)}>{time(e.at)}</small>
             {e.status === "incomplete" && <small>Interrupted</small>}
             <button
@@ -129,6 +129,7 @@ const Message = memo(
     );
   },
   (a, b) =>
+    a.author === b.author &&
     a.e.id === b.e.id &&
     a.e.status === b.e.status &&
     a.e.text === b.e.text &&
@@ -211,7 +212,7 @@ export default function WorkerChat({
     if (pinned.current) bottom();
   }, [log, j.state]);
   const active = live(j),
-    held = j.state === "Held",
+    held = j.state === "Held" || j.state === "Waiting",
     pending = active || held || j.state === "Queued";
   const ask = j.state === "Approval" ? log?.requests[0] : undefined;
   const usable = !j.archived && !j.removed && j.state !== "Accepted";
@@ -249,7 +250,21 @@ export default function WorkerChat({
           </small>
         )}
         {log?.entries.length ? (
-          log.entries.map((e) => <Message key={e.id} e={e} />)
+          log.entries.map((e) => (
+            <Message
+              author={
+                j.route.local
+                  ? "Local"
+                  : j.route.model.startsWith("claude")
+                    ? "Claude"
+                    : j.route.model.startsWith("gemini")
+                      ? "Gemini"
+                      : "Codex"
+              }
+              key={e.id}
+              e={e}
+            />
+          ))
         ) : (
           <Message
             e={{
@@ -346,7 +361,7 @@ export default function WorkerChat({
               aria-label="Message worker"
               placeholder={
                 active
-                  ? "Draft a follow-up while Codex works…"
+                  ? "Draft a follow-up while the worker runs…"
                   : "Message this worker…"
               }
               rows={2}

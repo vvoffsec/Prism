@@ -33,14 +33,17 @@ if (mode === "start") {
   if (existsSync(dir)) throw Error("Use an empty measurement profile");
   mkdirSync(dir, { recursive: true });
   const projects = [];
-  for (const name of [
-    "Édition test",
-    "Other project",
-    "Basil",
-    "Grove",
-    "North",
-    "Tools",
-  ]) {
+  const briefing = process.argv.includes("--briefing");
+  for (const name of briefing
+    ? [
+        "Atlas",
+        "Field notes",
+        "Desktop search",
+        "Build tools",
+        "Documentation",
+        "Design system",
+      ]
+    : ["Édition test", "Other project", "Basil", "Grove", "North", "Tools"]) {
     const root = join(base, "repos", name);
     mkdirSync(root, { recursive: true });
     assert(!existsSync(join(root, ".git")));
@@ -85,39 +88,86 @@ if (mode === "start") {
       version: 1,
       revision: 0,
       theme: "dark",
-      jobs: process.argv.includes("--seed")
-        ? [
-            {
-              id: nonce(),
-              project: projects[0].id,
-              parent: "",
-              title: "Coordinator",
-              prompt: "Test one isolated worker.",
-              route: { model: testModel, local: false },
-              base: projects[0].head,
-              after: [],
-              planner: true,
-              state: "Proposed",
-              detail: "Fixture plan",
-              changes: "",
-              at: Math.floor(Date.now() / 1000),
-              event: 1,
-              plan: {
-                reply: "Run an isolated check.",
-                tasks: [
-                  {
-                    title: "Check ocean",
-                    prompt: "Verify the test file.",
-                    after: [],
-                  },
-                ],
-              },
-              approved: false,
-              archived: false,
-              removed: false,
+      jobs: briefing
+        ? projects.map((p, i) => ({
+            id: nonce(),
+            project: p.id,
+            parent: "",
+            title: "Coordinator",
+            prompt: [
+              "Make search work offline",
+              "Fix the export dialog",
+              "Add keyboard shortcuts",
+              "Update build scripts",
+              "Add an example",
+              "Review color contrast",
+            ][i],
+            route: { model: testModel, local: false },
+            base: p.head,
+            after: [],
+            planner: true,
+            state: [
+              "Held",
+              "Review",
+              "Review",
+              "Answered",
+              "Answered",
+              "Answered",
+            ][i],
+            detail: "Sample only",
+            changes: "",
+            at:
+              Math.floor(Date.now() / 1000) -
+              [0, 480, 1320, 3600, 7200, 10800][i],
+            event: 1,
+            plan: {
+              reply: [
+                "The local index is ready. The connection indicator is waiting for usage to reset.",
+                "Exports now keep their original filenames. Two checks passed.",
+                "The shortcut map is ready for review. Three files changed.",
+                "The Windows build passed. No changes to the release configuration.",
+                "The quick start now includes a working example.",
+                "Two muted labels need more contrast in light mode.",
+              ][i],
+              tasks: [],
             },
-          ]
-        : [],
+            approved: false,
+            archived: false,
+            removed: false,
+          }))
+        : process.argv.includes("--seed")
+          ? [
+              {
+                id: nonce(),
+                project: projects[0].id,
+                parent: "",
+                title: "Coordinator",
+                prompt: "Test one isolated worker.",
+                route: { model: testModel, local: false },
+                base: projects[0].head,
+                after: [],
+                planner: true,
+                state: "Proposed",
+                detail: "Fixture plan",
+                changes: "",
+                at: Math.floor(Date.now() / 1000),
+                event: 1,
+                plan: {
+                  reply: "Run an isolated check.",
+                  tasks: [
+                    {
+                      title: "Check ocean",
+                      prompt: "Verify the test file.",
+                      after: [],
+                    },
+                  ],
+                },
+                approved: false,
+                archived: false,
+                removed: false,
+              },
+            ]
+          : [],
       releases: [],
       later: {},
     }),
@@ -203,6 +253,10 @@ try {
         window.__TAURI_INTERNALS__.invoke("memory_hint", { idle: false }),
       );
       log("WebView2 acknowledged normal memory target");
+      if (process.argv.includes("--briefing")) {
+        await wait(700);
+        await page.screenshot({ path: join(dir, "briefing.png") });
+      }
     }
   } else if (mode === "rules") {
     // Exercise packaged IPC with a seed only. Never press Plan or Approve.
@@ -227,7 +281,7 @@ try {
     await batch.getByText(/Rule 1 ·/).waitFor();
     const field = batch.getByLabel("Instructions 1");
     await field.fill("Run browser automation");
-    await batch.getByText(/Antigravity execution is not enabled/).waitFor();
+    await batch.getByText(/Test builds only run GPT-6 Luna/).waitFor();
     assert(await batch.getByRole("button", { name: /Approve/ }).isDisabled());
     await batch.getByLabel("Destination 1").selectOption("coordinator");
     await batch.getByText("Manual", { exact: true }).waitFor();

@@ -19,7 +19,7 @@ pub fn hidden(exe: impl AsRef<Path>) -> Command {
     cmd.creation_flags(0x08000000);
     cmd
 }
-fn run(repo: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn run(repo: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = hidden(binary("git")?);
     for key in [
         "GIT_DIR",

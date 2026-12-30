@@ -46,6 +46,10 @@ pub struct Project {
 }
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 pub struct Route {
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub approved_non_claude: bool,
     pub model: String,
     pub local: bool,
     #[serde(default)]
@@ -54,9 +58,16 @@ pub struct Route {
     pub weights: Option<PathBuf>,
 }
 impl Route {
+    pub fn cli(&self) -> &'static str {
+        match self.model.as_str() {
+            crate::quota::CLAUDE => "claude",
+            crate::quota::GEMINI => "agy",
+            _ => "codex",
+        }
+    }
     pub fn validate(&self, ai: bool, planner: bool) -> Result<()> {
         if self.local {
-            if ai || planner {
+            if (ai && (!self.approved_non_claude || self.fingerprint.is_none())) || planner {
                 return Err(
                     "Use hosted GPT for coordination and AI development until local model identity is verified.".into(),
                 );
@@ -72,7 +83,10 @@ impl Route {
             }) {
                 return Err("Select a trusted llama-server.exe and a GGUF model.".into());
             }
-        } else if !self.model.starts_with("gpt-") || self.engine.is_some() || self.weights.is_some()
+        } else if (!self.model.starts_with("gpt-")
+            && (self.cli() == "codex" || (ai && (planner || self.cli() == "claude"))))
+            || self.engine.is_some()
+            || self.weights.is_some()
         {
             return Err("Choose a hosted GPT model.".into());
         }
@@ -123,6 +137,8 @@ impl Plan {
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Job {
+    #[serde(default)]
+    pub reset: Option<u64>,
     pub id: String,
     pub project: String,
     pub parent: String,
@@ -171,6 +187,24 @@ pub struct Release {
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Db {
+    #[serde(default)]
+    pub profiles: Vec<crate::profiles::Profile>,
+    #[serde(default)]
+    pub selected_profile: Option<String>,
+    #[serde(default)]
+    pub kev: Option<PathBuf>,
+    #[serde(default)]
+    pub kev_generation: u64,
+    #[serde(default)]
+    pub auto_kev: bool,
+    #[serde(skip)]
+    pub suggestions: HashMap<String, crate::kev::Suggestion>,
+    #[serde(default)]
+    pub allowances: HashMap<String, Capacity>,
+    #[serde(default)]
+    pub auto_resume: bool,
+    #[serde(default)]
+    pub claude_enabled: bool,
     pub version: u32,
     pub revision: u64,
     pub projects: Vec<Project>,
@@ -192,11 +226,12 @@ pub struct Capacity {
 impl Capacity {
     pub fn check(&self, model: Option<&str>) -> Result<()> {
         if !self.available() {
-            return Err("No confirmed Codex capacity. Check /status before retrying.".into());
+            return Err("Usage unavailable or exhausted. Check Usage before retrying.".into());
         }
         if model.is_some_and(|m| !self.models.iter().any(|s| s == m)) {
             return Err(
-                "Codex did not list this model. Choose an available model in a new plan.".into(),
+                "The CLI did not confirm this model. Choose an available model in a new plan."
+                    .into(),
             );
         }
         Ok(())
@@ -308,7 +343,7 @@ impl Db {
         if text.trim().is_empty() || text.len() > 8000 || text.contains('\0') {
             return Err("Enter a message up to 8,000 bytes.".into());
         }
-        let restricted = j.route.local && self.project(&j.project)?.routing.current.ai_project;
+        let restricted = self.project(&j.project)?.routing.current.ai_project;
         j.route.validate(is_ai(&text) || restricted, false)?;
         let j = self.update(id, "Queued", "Follow-up queued")?;
         j.followup = Some(text);
@@ -317,14 +352,22 @@ impl Db {
     pub fn queue_hold(&mut self, id: &str, pause: bool) -> Result<()> {
         let j = self.job(id)?;
         let (from, to, reason) = if pause {
-            ("Queued", "Held", "Paused by you")
+            (
+                if j.state == "Waiting" {
+                    "Waiting"
+                } else {
+                    "Queued"
+                },
+                "Held",
+                "Paused by you",
+            )
         } else {
             ("Held", "Queued", "Waiting for a worker slot")
         };
         if j.archived || j.removed || j.state != from {
             return Err("This task has left the queue or changed state.".into());
         }
-        self.update(id, to, reason)?;
+        self.update(id, to, reason)?.reset = None;
         Ok(())
     }
     pub fn next(&self) -> Option<String> {
@@ -340,7 +383,7 @@ impl Db {
             .collect();
         self.jobs
             .iter()
-            .find(|j| {
+            .filter(|j| {
                 j.state == "Queued"
                     && !j.archived
                     && j.after.iter().all(|d| done.contains(d))
@@ -349,6 +392,7 @@ impl Db {
                         live.iter().filter(|x| x.project == j.project).count() < p.limit
                     })
             })
+            .min_by_key(|j| j.session.is_none())
             .map(|j| j.id.clone())
     }
 }
@@ -367,6 +411,12 @@ pub fn is_ai(s: &str) -> bool {
                 | "codex"
                 | "gguf"
                 | "inference"
+                | "prism"
+                | "rag"
+                | "llamaindex"
+                | "lora"
+                | "embeddings"
+                | "transformer"
                 | "transformers"
                 | "finetune"
         )
@@ -376,6 +426,13 @@ pub fn is_ai(s: &str) -> bool {
         "neural network",
         "machine learning",
         "model training",
+        "model evaluation",
+        "fine tun",
+        "prompt engineering",
+        "agent orchestration",
+        "vector search",
+        "train a model",
+        "model weights",
     ]
     .iter()
     .any(|v| s.contains(v))

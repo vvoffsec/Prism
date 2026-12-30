@@ -2,11 +2,30 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
-## Phase 2 routing and queue
+## Phase 2 integration
+
+The Windows release fixture ran two plans, six workers in batches of two and four, and one worker follow-up through Codex 0.180.0. Hosted Codex testing used GPT-6 Luna at low effort throughout. All six workers passed their output checks. The follow-up touched only the original checkout. The sampler counted 15 readings with four concurrent workers. Active private working set including the CLIs peaked at 922.5 MiB.
+
+| Post-worker measurement | Result |
+| --- | ---: |
+| Samples 15–75 seconds after the last worker | 97 |
+| Mean private working set | 59.7 MiB |
+| Peak private working set | 123.8 MiB |
+| Mean private commit | 242.4 MiB |
+
+This load test used the Luna-only build with Kev disabled. There was no restart or minimization. Memory use is machine-dependent. Private commit, GPU allocations and working set measure different things.
+
+- Claude Code 2.1.358 and Antigravity 1.6.5 returned structured plans and resumed short conversations by ID on disposable projects. Each wrote a single fixture file in its own worktree. The first Claude edit was denied in dontAsk mode. Workers now use restricted acceptEdits mode with read and edit tools. The repeated edit passed. Planners keep read-only tools. No project source was supplied to Claude.
+- Live, zero-turn metadata checks parsed Codex limits, Claude Code's usage report and Gemini-specific buckets. Controlled tests simulate reset timestamps, weekly overlap, unavailable quota after wake, permission holds, clock changes, cancellation, duplicate wakeups, crash recovery, session mismatches and transient failures. No paid account was deliberately exhausted. Provider changes to error shapes can require manual continuation.
+- GPT-6 Luna generated a validated proposal for a sample rule on an empty repository. Edge tests cover reviewing and discarding unsaved proposals, displayed windows, queue pauses, rule ordering, risk confirmation, chat and drafts.
+- The pinned Kev CPU export passed its reference case. The isolated Rust worker matched five labeled prompts covering documentation, mathematical reasoning, browser workflows, refactoring and local-only processing in 22 seconds with file verification. This small diagnostic does not establish general classifier accuracy. SHA-256 checks and executable version checks passed for all three pinned llama.cpp builds. End-to-end model compatibility remains specific to the chosen GGUF, hardware and tool format.
+- Reproduce individual opt-in tests with `cargo test --manifest-path src-tauri/Cargo.toml TEST_NAME -- --ignored --nocapture`. Use `installed_allowances` for metadata, `fruit_planners`, `fruit_sessions` and `fruit_edits` for live Claude and Gemini turns, `live_proposal` for a Luna turn, `install_engines` for downloads and `labeled_batch` for local inference after `npm run kev` and setting `PRISM_KEV_DIR` to the verified directory.
+
+## Earlier routing and queue baseline
 
 A seeded release build exercised the real Windows WebView2 and Tauri commands. The test saved a project rule, checked the AI project exclusion, disabled local workers, previewed a blocked browser assignment and selected the existing plan model manually. The plan stayed unapproved, no worker was created and the test made no model calls. Offline tests also cover revision conflicts, manual overrides, high-risk confirmation, profile changes, unknown destinations, preview-only lanes, per-project persistence, blocked mixed batches and pausing a dependent queue.
 
-The UI-only idle check began immediately after the routing test. In the standard 15–75 second window, 97 samples averaged 72.1 MiB of private working set and peaked at 143.6 MiB. Mean private commit was 227.0 MiB. The same build has not yet been measured under hosted load.
+The UI-only idle check began immediately after the routing test. In the standard 15–75 second window, 97 samples averaged 72.1 MiB of private working set and peaked at 143.6 MiB. Mean private commit was 227.0 MiB. This earlier build was measured without hosted load.
 
 The regression threshold is **100 MiB mean private working set** across Prism and its children in that window. A sample reaching 200 MiB also fails. CI exercises the reporting logic with synthetic readings. Actual memory sampling is a separate Windows test. Keep UI-only and post-worker results separate.
 

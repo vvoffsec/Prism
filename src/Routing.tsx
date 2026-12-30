@@ -42,6 +42,10 @@ function usePreview(
     input,
     p.routing.revision,
     db.capacity,
+    db.allowances,
+    db.claude_enabled,
+    db.selected_profile,
+    db.kev_generation,
     db.weights,
     db.engine,
   ]);
@@ -99,6 +103,23 @@ export function RoutedBatch({
     <section className="batch">
       <div className="row batchTitle">
         <h2>Proposed tasks</h2>
+        {db.kev && !j.route.local && (
+          <button
+            className="outline"
+            disabled={busy}
+            onClick={() =>
+              run({
+                kind: "askKev",
+                project: p.id,
+                parent: j.id,
+                items,
+                draft: null,
+              })
+            }
+          >
+            Ask Kev
+          </button>
+        )}
         <button className="ml-auto" onClick={() => show("Routing Rules")}>
           <ListOrdered /> Routing Rules
         </button>
@@ -157,7 +178,7 @@ export function RoutedBatch({
                 ))}
               </select>
               <small>
-                {d?.source === "rule"
+                {d?.source === "rule" || d?.source === "kev"
                   ? d.reason
                   : d?.source === "manual"
                     ? "Manual"
@@ -246,6 +267,8 @@ export function RuleEditor({
   run,
   close,
 }: { p: Project; db: DB; defaults: Rules; close: () => void } & Controls) {
+  const [request, setRequest] = useState("");
+  const [proposal, setProposal] = useState<Rules>();
   const [original] = useState(p.routing);
   const [rules, edit] = useState(original.current);
   const [sample, test] = useState("Prove correctness of the sorting algorithm");
@@ -271,7 +294,8 @@ export function RuleEditor({
       <div>
         <h3>{p.name}</h3>
         <small>
-          Revision {original.revision} · Local phrase rules · Kev not installed
+          Revision {original.revision} · Local phrase rules ·{" "}
+          {db.kev ? "Kev 4B ready" : "Kev not installed"}
         </small>
       </div>
       <div className="ruleOptions">
@@ -301,6 +325,61 @@ export function RuleEditor({
           </select>
         </label>
       </div>
+      <details className="ruleDraft">
+        <summary>Draft a rule with Codex</summary>
+        <p>
+          GPT-6 Luna receives the request and current phrase rows only. Review
+          edits before saving.
+        </p>
+        <textarea
+          value={request}
+          onChange={(e) => {
+            setRequest(e.target.value);
+            setProposal(undefined);
+          }}
+          placeholder="Use my local model for form tests"
+          aria-label="Rule request"
+        />
+        <button
+          className="outline"
+          disabled={!request.trim() || busy || stale}
+          onClick={async () => {
+            const reply = await run({
+              kind: "proposeRules",
+              id: p.id,
+              revision: original.revision,
+              rules,
+              text: request,
+            });
+            if (reply) setProposal(JSON.parse(reply));
+          }}
+        >
+          Preview with Luna
+        </button>
+        {proposal && (
+          <>
+            <h3>Proposed order</h3>
+            {proposal.rows.map((r, i) => (
+              <p key={i}>
+                {i + 1}. {r.phrases} → {r.mode}
+                {!r.enabled ? " · disabled" : ""}
+              </p>
+            ))}
+            <div className="row">
+              <button
+                className="outline"
+                onClick={() => {
+                  edit(proposal);
+                  setProposal(undefined);
+                }}
+              >
+                Use draft
+              </button>
+              <button onClick={() => setProposal(undefined)}>Discard</button>
+            </div>
+          </>
+        )}
+      </details>
       <section className="ruleTest">
         <h3>Test a task</h3>
         <textarea
@@ -330,7 +409,31 @@ export function RuleEditor({
             <small>Checking…</small>
           )}
         </div>
-        <small>Only local rules run here. No model calls or checkouts.</small>
+        {db.kev ? (
+          <>
+            <button
+              className="outline"
+              disabled={busy || !sample.trim()}
+              onClick={() =>
+                run({
+                  kind: "askKev",
+                  project: p.id,
+                  parent: null,
+                  items: [{ title: "", prompt: sample, after: [] }],
+                  draft: rules,
+                })
+              }
+            >
+              Ask Kev
+            </button>
+            <small>
+              Local inference for unmatched tasks. Refresh Usage for hosted
+              options.
+            </small>
+          </>
+        ) : (
+          <small>Only local rules run here. No model calls or checkouts.</small>
+        )}
       </section>
       <div>
         <h3>First match wins</h3>
