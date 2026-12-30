@@ -76,6 +76,7 @@ fn plain_folder_is_direct_and_never_exposes_checkout_removal() {
     assert!(
         f.buttons.contains("accept")
             && !f.buttons.contains("review-open")
+            && !f.buttons.contains("review-multi")
             && !f.buttons.contains("remove")
     );
     commands::apply(c.clone(), Action::Accept { id: worker.clone() }).unwrap();
@@ -161,6 +162,175 @@ fn event(f: &Frame, op: &str, edit: &str, value: &str) -> String {
         s.push_str(&format!("{k}\0{}\0", if k == edit { value } else { v }))
     }
     s
+}
+fn click(c: &Host, d: &mut Desk, op: &str) {
+    let f = render(c, d);
+    handle(d, &f, c, &event(&f, op, "", "")).unwrap_or_else(|e| panic!("{op} · {e}"));
+}
+
+#[test]
+fn review_settings_apply_per_git_project_without_an_open_task() {
+    let (dir, c, mut d) = fixture();
+    d.thread.clear();
+    d.panel = "settings".into();
+    c.db.lock().unwrap().projects.push(Project {
+        id: id(),
+        direct: true,
+        ..Default::default()
+    });
+    assert!(!render(&c, &d).buttons.contains("multi-auto"));
+    click(&c, &mut d, "multi-on");
+    click(&c, &mut d, "multi-model:1");
+    let f = render(&c, &d);
+    assert!(f.data.contains("GPT-6 Sol"));
+    assert!(handle(&mut d, &f, &c, &event(&f, "multi-auto", "", "")).is_err());
+    click(&c, &mut d, "multi-ask");
+    assert!(render(&c, &d).data.contains("no automatic merge"));
+    assert!(!c.db.lock().unwrap().projects[0].reviews.auto_fixes);
+    click(&c, &mut d, "multi-auto");
+    let db = Db::open(dir.path()).unwrap();
+    let prefs = &db.projects[0].reviews;
+    assert!(prefs.enabled && prefs.auto_fixes);
+    assert!(prefs.models.contains(&"gpt-6-sol".into()));
+    assert!(!prefs.models.contains(&"gpt-6-luna".into()));
+    assert_eq!(prefs.generation, 3);
+    click(&c, &mut d, "multi-off");
+    let prefs = &Db::open(dir.path()).unwrap().projects[0].reviews;
+    assert!(!prefs.enabled && !prefs.auto_fixes);
+    d.project.clone_from(&db.projects[1].id);
+    assert!(!render(&c, &d).buttons.contains("multi-on"));
+}
+
+#[test]
+fn review_round_requires_confirmation_and_links_individual_opinions() {
+    let (dir, mut c, mut d) = fixture();
+    Arc::get_mut(&mut c).unwrap().dir = dunce::canonicalize(dir.path()).unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    git::run(repo.path(), &["init", "-q"]).unwrap();
+    fs::write(repo.path().join("list.txt"), "pear\n").unwrap();
+    git::run(repo.path(), &["add", "list.txt"]).unwrap();
+    git::run(
+        repo.path(),
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    )
+    .unwrap();
+    let author = id();
+    let wt = c.wt(&author).unwrap();
+    let engine = dir.path().join("llama-server.exe");
+    let weights = dir.path().join("model.gguf");
+    fs::write(&engine, "engine").unwrap();
+    fs::write(&weights, "GGUF model").unwrap();
+    c.change(|db| {
+        let p = &mut db.projects[0];
+        (p.root, p.common) = git::identity(repo.path())?;
+        p.head = git::head(&p.root)?;
+        p.limit = 0; // Exercise the actual queue with provider launches disabled.
+        p.reviews.enabled = true;
+        p.routing.current.local_workers = LocalWorkers::Manual;
+        let j = Job {
+            id: author.clone(),
+            parent: d.thread.clone(),
+            project: d.project.clone(),
+            title: "Fruit".into(),
+            state: "Review".into(),
+            base: p.head.clone(),
+            route: db.jobs[0].route.clone(),
+            ..Default::default()
+        };
+        git::add(&p.root, &wt, &j.branch(), &j.base)?;
+        db.jobs.push(j);
+        db.claude_enabled = false;
+        let mut route = Route {
+            local: true,
+            model: "prism-gguf".into(),
+            engine: Some(engine),
+            weights: Some(weights),
+            ..Default::default()
+        };
+        let key = crate::profiles::inspect(&route)?;
+        route.fingerprint = Some(key.clone());
+        db.profiles.push(crate::profiles::Profile {
+            name: "Finch".into(),
+            route,
+        });
+        db.record_test(key, None);
+        Ok(())
+    })
+    .unwrap();
+    fs::write(wt.join("list.txt"), "plum\n").unwrap();
+    fs::write(wt.join("draft.txt"), "private draft").unwrap();
+    d.thread.clone_from(&author);
+    click(&c, &mut d, "review-multi");
+    let f = render(&c, &d);
+    assert!(!f.buttons.contains("review-model:3"));
+    assert!(f.data.contains("Skipped · Enable Claude Code"));
+    assert!(f.buttons.iter().all(|key| !key.contains("gguf")));
+    click(&c, &mut d, "review-model:5");
+    let f = render(&c, &d);
+    handle(
+        &mut d,
+        &f,
+        &c,
+        &event(&f, "review-combine", "rv-criteria", "Check the list."),
+    )
+    .unwrap();
+    let f = render(&c, &d);
+    for expected in [
+        "Advisory · Same publisher",
+        "Advisory · Publisher unknown",
+        "Local · Finch",
+        "hosted planner",
+        "Planner    /    Hosted · GPT-6 Luna",
+        "Check the list.",
+        "+plum",
+    ] {
+        assert!(f.data.contains(expected), "{expected}");
+    }
+    assert!(!f.data.contains("private draft"));
+    assert_eq!(c.db.lock().unwrap().jobs.len(), 2);
+    click(&c, &mut d, "review-back");
+    assert_eq!(render(&c, &d).inputs["rv-criteria"], "Check the list.");
+    click(&c, &mut d, "review-combine");
+    click(&c, &mut d, "review-start-round");
+    let lead = d.thread.clone();
+    let f = render(&c, &d);
+    assert!(f.buttons.contains("review-cancel"));
+    assert!(f.buttons.contains(&format!("thread:{author}")));
+    let db = c.db.lock().unwrap().clone();
+    let members = &db.job(&lead).unwrap().round.as_ref().unwrap().members;
+    assert_eq!(members.len(), 3);
+    for member in members {
+        assert!(f.buttons.contains(&format!("thread:{member}")));
+        assert_eq!(db.job(member).unwrap().state, "Queued");
+    }
+    assert!(c.active.lock().unwrap().is_empty());
+    click(&c, &mut d, &format!("thread:{author}"));
+    let f = render(&c, &d);
+    assert!(!f.buttons.contains("review-multi"));
+    assert!(f.data.contains("Combined review"));
+    click(&c, &mut d, &format!("thread:{lead}"));
+    c.change(|db| {
+        db.update(&lead, "Awaiting commit", "")?.plan = Some(Plan {
+            reply: "Fix the fruit.".into(),
+            tasks: vec![],
+        });
+        Ok(())
+    })
+    .unwrap();
+    let f = render(&c, &d);
+    assert!(f.buttons.contains("review-check-commit") && f.data.contains("Fix the fruit."));
+    click(&c, &mut d, "review-cancel");
+    assert_eq!(c.db.lock().unwrap().job(&lead).unwrap().state, "Stopped");
 }
 #[test]
 fn model_names_are_for_display_only() {

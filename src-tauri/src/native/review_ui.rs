@@ -3,9 +3,10 @@ use super::*;
 use crate::review::{
     self,
     diff::{self, Snapshot},
-    Comment, Record,
+    panel, Comment, Record,
 };
 use std::collections::BTreeSet;
+mod multi;
 
 pub(super) fn can_open(j: &Job) -> bool {
     !j.planner
@@ -22,7 +23,12 @@ pub(super) struct Changes {
     anchor: Option<usize>,
     packet: Option<Job>,
     feedback: Option<String>,
-    setup: bool,
+    setup: Option<Setup>,
+    batch: Option<Box<panel::Batch>>,
+}
+enum Setup {
+    Solo,
+    Multi(panel::Settings),
 }
 fn targets(db: &Db) -> Vec<(String, Route)> {
     let mut rows = vec![(
@@ -67,6 +73,12 @@ fn publisher_label(name: &str) -> &str {
 fn category(r: &Record) -> &'static str {
     if r.independent() {
         "Blind cross-vendor review"
+    } else if !r.round.is_empty() {
+        if !r.author_publisher.is_empty() && r.author_publisher == r.reviewer_publisher {
+            "Advisory · Same publisher"
+        } else {
+            "Advisory · Publisher unknown"
+        }
     } else {
         "Separate review · Publisher unknown"
     }
@@ -101,8 +113,12 @@ impl Changes {
             self.file,
             self.offset,
             self.anchor,
-            self.setup,
-            self.packet.is_some(),
+            match self.setup {
+                None => "changes",
+                Some(Setup::Solo) => "solo",
+                Some(Setup::Multi(_)) => "multi",
+            },
+            self.packet.is_some() || self.batch.is_some(),
             self.feedback.is_some()
         )
     }
@@ -122,7 +138,8 @@ impl Changes {
             anchor: None,
             packet: None,
             feedback: None,
-            setup: false,
+            setup: None,
+            batch: None,
         }
     }
     fn notes(&self, f: &mut Frame, j: &Job) {
@@ -215,9 +232,18 @@ impl Changes {
             ]);
             return Ok(());
         }
-        if self.setup {
+        if let Some(batch) = &self.batch {
+            return multi::confirmation(f, db, batch);
+        }
+        if let Some(setup) = &self.setup {
             f.button("review-back", "Back to changes");
-            f.text("head", "Independent review");
+            f.text(
+                "head",
+                match setup {
+                    Setup::Solo => "Independent review",
+                    Setup::Multi(_) => "Multi-model review",
+                },
+            );
             f.text("note","Include only files you want to share. New files start unchecked. Binary and oversized files are excluded.");
             for (i, file) in snap
                 .files
@@ -234,6 +260,10 @@ impl Changes {
                 )
             }
             f.input(d, "rv-criteria", "Acceptance criteria", "", true);
+            if let Setup::Multi(settings) = setup {
+                multi::picker(f, db, j, settings);
+                return Ok(());
+            }
             if j.route.local {
                 f.input(
                     d,
@@ -286,6 +316,7 @@ impl Changes {
             ("review-open", "Refresh"),
             ("review-setup", "New review"),
         ]);
+        f.review_rounds(db, j, db.project(&j.project)?);
         for other in db.jobs.iter().filter(|x| x.parent == j.id) {
             if let Some(r) = &other.review {
                 let status = if r.snapshot != snap.id {
@@ -427,6 +458,9 @@ impl Desk {
             ),
         );
         f.button(&format!("thread:{}", j.parent), "Original task");
+        if !r.round.is_empty() {
+            f.button(&format!("thread:{}", r.round), "Combined review");
+        }
         if j.state == "Answered" {
             if let Some(at) = r.decided {
                 f.text("good", format!("{} · {}", r.disposition, stamp(at)));
@@ -464,7 +498,7 @@ impl Desk {
             self.clear_changes();
             return Ok(());
         }
-        if op == "review-open" {
+        if op == "review-open" || (op == "review-multi" && self.changes.is_none()) {
             let snapshot = diff::snapshot(core, &j.id)?;
             self.panel.clear();
             self.clear_changes();
@@ -479,7 +513,16 @@ impl Desk {
             }
             self.patch = Default::default();
             self.changes = Some(changes);
-            return Ok(());
+            if op == "review-open" {
+                return Ok(());
+            }
+        }
+        if op == "review-check-commit" {
+            panel::check_commit(core, &j.id)?;
+            return core.pump();
+        }
+        if op == "review-cancel" {
+            return panel::cancel(core, &j.id);
         }
         if op == "review-verdict" {
             let text = self.value(&format!("findings-{}", j.id), "");
@@ -511,8 +554,8 @@ impl Desk {
         let sid = &c.snapshot.id;
         match op {
             "review-back" => {
-                if c.packet.take().is_none() {
-                    c.setup = false
+                if c.packet.take().is_none() && c.batch.take().is_none() {
+                    c.setup = None
                 }
                 c.anchor = None;
                 c.feedback = None;
@@ -525,7 +568,32 @@ impl Desk {
             "review-line" => c.anchor = Some(index()?),
             "review-next" => c.offset += PAGE,
             "review-prev" => c.offset = c.offset.saturating_sub(PAGE),
-            "review-setup" => c.setup = true,
+            "review-setup" => c.setup = Some(Setup::Solo),
+            "review-multi" => c.setup = Some(Setup::Multi(multi::defaults(db, j)?)),
+            "review-model" => {
+                let Some(Setup::Multi(settings)) = &mut c.setup else {
+                    return Err("Choose multi-model review first.".into());
+                };
+                multi::toggle(db, settings, index()?, Some(j))?;
+            }
+            "review-combine" => {
+                let Some(Setup::Multi(settings)) = &c.setup else {
+                    return Err("Choose multi-model review first.".into());
+                };
+                c.batch = Some(Box::new(panel::preview(
+                    db,
+                    j,
+                    &c.snapshot,
+                    &c.selected,
+                    self.fields.get("rv-criteria").map_or("", String::as_str),
+                    &settings.models,
+                )?));
+            }
+            "review-start-round" => {
+                let lead = panel::start(core, c.batch.as_deref().ok_or("Preview first.")?)?;
+                self.open(&j.project, &lead);
+                core.pump()?;
+            }
             "review-toggle" => {
                 let i = index()?;
                 if !c.selected.remove(&i) {

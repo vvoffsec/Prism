@@ -1,0 +1,272 @@
+use super::*;
+
+const AUTOMATIC: &str = "Apply current model rules to start up to four independent low- or medium-risk fixes on reviewed files. One round in separate checkouts, with no automatic merge. Risky or overlapping work needs approval.";
+
+fn destination(db: &Db, route: &Route) -> String {
+    if route.local {
+        db.profiles.iter().find(|p| p.route == *route).map_or_else(
+            || "Local · Profile unavailable".into(),
+            |p| format!("Local · {}", p.name),
+        )
+    } else {
+        format!("Hosted · {}", model_name(&route.model))
+    }
+}
+
+fn models(f: &mut Frame, db: &Db, settings: &panel::Settings, author: Option<&Job>) {
+    f.text(
+        "note",
+        "Choose up to eight reviewers. Use one model per hosted provider and distinct local profiles.",
+    );
+    for (i, (key, route)) in panel::choices(db).into_iter().enumerate() {
+        let name = destination(db, &route);
+        if let Some(j) = author {
+            if let Err(reason) = panel::eligible(db, j, &route) {
+                f.text("note", format!("{name} · Skipped · {reason}"));
+                continue;
+            }
+        }
+        let action = if author.is_some() {
+            "review-model"
+        } else {
+            "multi-model"
+        };
+        let selected = settings.models.contains(&key);
+        f.link(
+            &format!("{action}:{i}"),
+            &name,
+            if selected { "Included" } else { "Excluded" },
+            selected,
+        );
+    }
+}
+
+impl Desk {
+    pub(in crate::native) fn review_settings(&self, f: &mut Frame, db: &Db, p: &Project) {
+        f.text("label", "Multi-model review");
+        f.text("note", "Offer a review when a task finishes. You confirm the models and patch before anything is sent. Settings apply immediately.");
+        if !p.reviews.enabled {
+            f.button("multi-on", "Enable multi-model review");
+            return;
+        }
+        f.button("multi-off", "Turn off multi-model review");
+        if db
+            .jobs
+            .iter()
+            .any(|j| j.project == p.id && panel::pending(j))
+        {
+            f.text(
+                "warn",
+                "Changing review settings invalidates pending reviews and fix plans.",
+            );
+        }
+        models(f, db, &p.reviews, None);
+        if p.reviews.auto_fixes {
+            f.text("note", AUTOMATIC);
+            f.button("multi-manual", "Turn off automatic fixes");
+        } else if self.confirm == format!("fixes:{}", p.id) {
+            f.text("warn", AUTOMATIC);
+            f.text("note", "Review can begin before commit. Fixes wait for a commit matching the reviewed changes.");
+            f.row(&[
+                ("*multi-auto", "Enable automatic fixes"),
+                ("dismiss", "Cancel"),
+            ]);
+        } else {
+            f.button("multi-ask", "Set up automatic fixes…");
+        }
+        f.line();
+    }
+
+    pub(in crate::native) fn review_preferences(
+        &mut self,
+        core: &Host,
+        db: &Db,
+        op: &str,
+        arg: &str,
+        confirm: &str,
+    ) -> Result<()> {
+        let p = db.project(&self.project)?;
+        if p.direct {
+            return Err("Multi-model review requires a Git project.".into());
+        }
+        let mut settings = p.reviews.clone();
+        match op {
+            "multi-on" => settings.enabled = true,
+            "multi-off" => {
+                settings.enabled = false;
+                settings.auto_fixes = false;
+            }
+            "multi-model" if settings.enabled => {
+                toggle(db, &mut settings, arg.parse().map_err(err)?, None)?
+            }
+            "multi-ask" if settings.enabled => {
+                self.confirm = format!("fixes:{}", p.id);
+                return Ok(());
+            }
+            "multi-auto" if settings.enabled && confirm == format!("fixes:{}", p.id) => {
+                settings.auto_fixes = true
+            }
+            "multi-manual" => settings.auto_fixes = false,
+            _ => return Err("Check your review settings again.".into()),
+        }
+        settings.generation += 1;
+        core.change(|d| {
+            let project = d
+                .projects
+                .iter_mut()
+                .find(|x| x.id == p.id && x.reviews == p.reviews)
+                .ok_or("Review settings changed. Check again.")?;
+            project.reviews = settings;
+            Ok(())
+        })?;
+        if let Some(c) = &mut self.changes {
+            if matches!(c.setup, Some(Setup::Multi(_))) {
+                c.setup = None;
+                c.batch = None;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn toggle(
+    db: &Db,
+    settings: &mut panel::Settings,
+    index: usize,
+    author: Option<&Job>,
+) -> Result<()> {
+    let choices = panel::choices(db);
+    let (key, route) = choices.get(index).ok_or("Choose a reviewer.")?;
+    if let Some(j) = author {
+        panel::eligible(db, j, route)?;
+    }
+    settings.toggle(db, key)
+}
+
+pub(super) fn defaults(db: &Db, j: &Job) -> Result<panel::Settings> {
+    let mut settings = db.project(&j.project)?.reviews.clone();
+    if !settings.enabled {
+        return Err("Enable multi-model review in Project settings.".into());
+    }
+    let choices = panel::choices(db);
+    settings.models.retain(|key| {
+        choices
+            .iter()
+            .any(|(k, route)| k == key && panel::eligible(db, j, route).is_ok())
+    });
+    Ok(settings)
+}
+
+pub(super) fn picker(f: &mut Frame, db: &Db, j: &Job, settings: &panel::Settings) {
+    f.text("label", "Reviewers for this task");
+    models(f, db, settings, Some(j));
+    f.text(
+        "note",
+        "Reviews from the same publisher or an unknown publisher are advisory only.",
+    );
+    if settings.models.is_empty() {
+        f.text("warn", "Choose a reviewer to continue.");
+    } else {
+        f.button("*review-combine", "Preview patch and recipients");
+    }
+}
+
+pub(super) fn confirmation(f: &mut Frame, db: &Db, batch: &panel::Batch) -> Result<()> {
+    f.text("head", "Confirm multi-model review");
+    f.text("label", "Read-only reviewers");
+    for job in &batch.readers {
+        let r = job.review.as_ref().ok_or("Missing review packet.")?;
+        f.text(
+            "body",
+            format!("{}    /    {}", destination(db, &job.route), category(r)),
+        );
+    }
+    f.text(
+        "label",
+        format!("Planner    /    {}", destination(db, &batch.lead.route)),
+    );
+    f.text("note", "The planner receives this patch and the reviewers’ replies to combine duplicate findings and rank fixes by severity.");
+    if !batch.lead.route.local && batch.readers.iter().any(|j| j.route.local) {
+        f.text(
+            "warn",
+            "Local reviewers’ replies will be sent to the hosted planner.",
+        );
+    }
+    if batch.lead.round.as_ref().is_some_and(|r| r.automatic) {
+        f.text(
+            "warn",
+            "Automatic fixes are on. Fixes wait for a matching commit.",
+        );
+        f.text("note", AUTOMATIC);
+    } else {
+        f.text("note", "You approve fixes before they start.");
+    }
+    let first = batch.readers.first().ok_or("Choose a reviewer.")?;
+    f.text("label", "Prompt sent to each reviewer");
+    for path in &first.review.as_ref().ok_or("Missing review packet.")?.files {
+        f.text("label", path);
+    }
+    f.text("mono", &first.prompt);
+    f.row(&[
+        ("review-back", "Edit selection"),
+        ("*review-start-round", "Send for review"),
+    ]);
+    Ok(())
+}
+
+impl Frame {
+    pub(in crate::native) fn review_rounds(&mut self, db: &Db, j: &Job, p: &Project) {
+        if let Some(round) = &j.round {
+            self.button(&format!("thread:{}", j.parent), "Original task");
+            self.text("label", "Reviewers");
+            for member in &round.members {
+                if let Ok(reader) = db.job(member) {
+                    self.link(
+                        &format!("thread:{member}"),
+                        &destination(db, &reader.route),
+                        &reader.state,
+                        false,
+                    );
+                }
+            }
+            match j.state.as_str() {
+                "Collecting" => self.button("review-cancel", "Cancel combined review"),
+                "Awaiting commit" => {
+                    self.text("note", if round.automatic {
+                        "Prism will check for a matching commit in the original checkout and start eligible fixes automatically."
+                    } else {
+                        "Commit the reviewed changes in the original checkout, then check the commit to review proposed fixes."
+                    });
+                    self.row(&[
+                        ("review-check-commit", "Check commit"),
+                        ("review-cancel", "Cancel pending fixes"),
+                    ]);
+                }
+                _ => {}
+            }
+        } else if !j.planner && j.review.is_none() {
+            let mut pending = false;
+            for lead in db
+                .jobs
+                .iter()
+                .filter(|lead| lead.parent == j.id && lead.round.is_some())
+            {
+                pending |= panel::pending(lead);
+                self.link(
+                    &format!("thread:{}", lead.id),
+                    "Combined review",
+                    &format!("{} · {}", destination(db, &lead.route), lead.state),
+                    false,
+                );
+            }
+            if j.state == "Review" && !j.removed && !j.archived && j.followup.is_none() && !pending
+            {
+                if p.reviews.enabled {
+                    self.button("review-multi", "Multi-model review…");
+                } else {
+                    self.button("panel:settings", "Set up multi-model review…");
+                }
+            }
+        }
+    }
+}

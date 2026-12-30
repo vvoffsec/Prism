@@ -869,14 +869,16 @@ impl Desk {
                 if j.archived == self.archive {
                     thread(j)
                 }
-                for child in jobs.iter().filter(|c| c.parent == j.id) {
+                for child in jobs
+                    .iter()
+                    .filter(|c| c.parent == j.id && c.round.is_none())
+                {
                     if child.archived == self.archive {
                         thread(child)
                     }
-                    for review in jobs
-                        .iter()
-                        .filter(|r| r.parent == child.id && r.archived == self.archive)
-                    {
+                    for review in jobs.iter().filter(|r| {
+                        r.parent == child.id && r.round.is_none() && r.archived == self.archive
+                    }) {
                         thread(review)
                     }
                 }
@@ -1018,7 +1020,7 @@ impl Desk {
                 .jobs
                 .iter()
                 .rev()
-                .filter(|j| j.project == p.id && j.planner && !j.archived)
+                .filter(|j| j.project == p.id && j.planner && j.round.is_none() && !j.archived)
             {
                 count += 1;
                 if count > 1 {
@@ -1140,11 +1142,22 @@ impl Desk {
         if !j.archived {
             f.queue(j)
         }
+        let project = db.project(&j.project)?;
+        if !project.direct {
+            f.review_rounds(db, j, project);
+        }
         if j.planner {
             f.line();
             f.emit("prompt", &j.prompt, &stamp(j.at));
             if let Some(plan) = &j.plan {
-                f.text("label", "Project brief");
+                f.text(
+                    "label",
+                    if j.round.is_some() {
+                        "Combined review"
+                    } else {
+                        "Project brief"
+                    },
+                );
                 f.prose(&plan.reply);
                 if j.state == "Proposed" && !j.archived && !plan.tasks.is_empty() {
                     self.batch(f, j, db)?;
@@ -1172,7 +1185,6 @@ impl Desk {
             self.chat(f, j, core)?;
         }
         f.zone = "feed";
-        let project = db.project(&j.project)?;
         if !project.direct {
             f.completion(self, j, project, db, core)?;
         }
@@ -1562,6 +1574,9 @@ impl Desk {
                 f.text("title", "Project settings");
                 f.text("head", &p.name);
                 f.text("copy", p.root.to_string_lossy());
+                if !p.direct {
+                    self.review_settings(f, db, p);
+                }
                 f.text("label", "Project file recovery");
                 if let Some(policy) = &p.auto_files {
                     f.text("note", format!("Automatic moves · {}", policy.label()));
