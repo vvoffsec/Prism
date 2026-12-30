@@ -308,7 +308,7 @@ impl Changes {
                     "No eligible reviewer. Enable a different read-only provider or local model.",
                 )
             }
-            f.text("note","Antigravity is unavailable for read-only review. All Codex hosted lanes count as OpenAI. Unknown publishers get a separate review without a cross-vendor claim.");
+            f.text("note","For Antigravity, use Multi-model review. All hosted Codex models count as OpenAI. Reviews from unknown publishers are advisory only.");
             return Ok(());
         }
         f.row(&[

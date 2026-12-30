@@ -233,7 +233,7 @@ impl Frame {
                 "Collecting" => self.button("review-cancel", "Cancel combined review"),
                 "Awaiting commit" => {
                     self.text("note", if round.automatic {
-                        "Prism will check for a matching commit in the original checkout and start eligible fixes automatically."
+                        "Commit the reviewed changes in the original checkout. Eligible fixes start when Prism finds a match. After a restart, choose Check commit."
                     } else {
                         "Commit the reviewed changes in the original checkout, then check the commit to review proposed fixes."
                     });

@@ -2,6 +2,14 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Phase 4K multi-model review
+
+The offline Windows desktop test confirmed three reviewers, including an advisory reader from the author's provider, on a two-file Git change. The fixture supplied three replies in reverse order. Only the last reply unlocked the planner. The synthesis input retained both reports of the same issue and omitted a private decision. A simulated planner proposed two independent fixes. Neither queued before the commit. Both queued from the matching commit. A later edit failed the launch check.
+
+With automatic commit detection enabled, the open desktop averaged **64.4 MiB** of idle private working set across 60 samples, peaking at **67.1 MiB**. This passed the 100 MiB mean target without a restart. The test set project capacity to zero. It measured the desktop with two queued jobs, without provider processes or active fixes.
+
+The separate manual case exercised **Check commit**. Unit tests cover qualified local choices, provider exclusivity, expired or unavailable capacity, policy restrictions, same-publisher independence, settings changes, overlapping files, risk, dependencies and acceptance scope. These tests do not establish live provider behavior, the quality of model-generated findings or performance under live load. See the [offline commands](tests/live/README.md).
+
 ## Phase 4J recovery retention and task reviews
 
 Four GPT-6 Luna workers ran concurrently. Prism restored all eight files byte-for-byte, then reclaimed **5,808 bytes** from four expired build copies. The automatic cases covered esbuild and .NET. The confirmed cases covered TypeScript and CMake. All four temporary tests stayed restored.

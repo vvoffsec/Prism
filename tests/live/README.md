@@ -1,5 +1,17 @@
 # Opt-in desktop validation
 
+## Phase 4K multi-model review
+
+Run the Windows fixtures without `-Live`.
+
+```powershell
+./desktop/build.ps1 -Fixture -UIOnly
+./tests/live/acceptance.ps1 -Case panel_ui
+./tests/live/acceptance.ps1 -Case panel_idle
+```
+
+Both exercise the real desktop, a temporary worktree and a real commit. They inject three review replies and a planner response with worker capacity set to zero. The first clicks **Check commit**. The second exercises automatic detection and samples idle private working set against 100 MiB. No CLI review calls or actual repair workers run.
+
 ## Phase 4J recovered file retention
 
 Use the same setup as Phase 4I. Run `./tests/live/acceptance.ps1 -Case file_expiry_ui` offline or `./tests/live/acceptance.ps1 -Case file_expiry -Live` for four GPT-6 Luna workers. Both cases first exercise Phase 4I, including restoration of all eight files. They move the four build outputs into recovery again, verify early protection, and backdate only disposable test records. Each workspace type covers an automatic deletion and a cancelled then confirmed manual deletion. The memory gate waits for four deleted copies and four restored temporary tests. The driver verifies unrelated content, staged and unstaged edits, restored tests and scratch files.
