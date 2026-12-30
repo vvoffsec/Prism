@@ -118,6 +118,8 @@ pub struct Job {
     pub state: String,
     pub detail: String,
     pub changes: String,
+    #[serde(default)]
+    pub accepted_revision: Option<String>,
     pub at: u64,
     pub event: u64,
     pub session: Option<String>,
@@ -242,7 +244,11 @@ impl Db {
         };
         plan.check()?;
         route.validate(
-            is_ai(&p.prompt) || plan.tasks.iter().any(|t| is_ai(&t.prompt)),
+            is_ai(&p.prompt)
+                || plan
+                    .tasks
+                    .iter()
+                    .any(|t| is_ai(&t.title) || is_ai(&t.prompt)),
             false,
         )?;
         if route.local && (route.engine != self.engine || route.weights != self.weights) {

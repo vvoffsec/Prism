@@ -341,6 +341,41 @@ fn run_pty(
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "opens the installed Codex terminal without a prompt"]
+    fn interactive_codex() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cmd = CommandBuilder::new(git::binary("codex").unwrap());
+        cmd.cwd(tmp.path());
+        cmd.args(["--sandbox", "read-only", "--ask-for-approval", "on-request"]);
+        let (c, p) = controls();
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let received = count.clone();
+        let ack = c.ack.clone();
+        thread::spawn(move || {
+            let _ = c.input.send(Key::Input {
+                text: "\x1b[1;1R".into(),
+            });
+            thread::sleep(Duration::from_secs(3));
+            let _ = c.input.send(Key::Size { cols: 99, rows: 32 });
+            thread::sleep(Duration::from_secs(2));
+            c.stop.store(true, Ordering::Relaxed);
+        });
+        let result = run_pty(cmd, p, move |bytes| {
+            received.fetch_add(bytes.len(), Ordering::Relaxed);
+            let _ = ack.try_send(());
+            true
+        });
+        assert_eq!(result, Err("Stopped.".into()));
+        assert!(count.load(Ordering::Relaxed) > 100);
+    }
+    #[test]
+    fn four_concurrent_terminals() {
+        let jobs: Vec<_> = (0..4).map(|_| thread::spawn(real_conpty)).collect();
+        for job in jobs {
+            job.join().unwrap();
+        }
+    }
+    #[test]
     fn real_conpty() {
         let mut cmd = CommandBuilder::new(git::binary("git").unwrap());
         cmd.arg("--version");

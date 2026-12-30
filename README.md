@@ -28,7 +28,7 @@ To build an unsigned local executable, run `npm run tauri -- build --no-bundle`.
 - Project state, including prompts, replies, paths and private notes, is stored in plaintext under `%LOCALAPPDATA%\dev.prism.workspace`. No automatic terminal transcript logging. Keep secrets out of prompts and notes.
 - Worktrees share Git configuration, refs and system resources. Use trusted repositories, models, executable paths and CLI settings. Avoid switching providers or models in the interactive CLI. Prism cannot control activity inside the official client.
 - The local worker path is experimental. It uses an existing llama-server.exe and GGUF via a loopback Responses endpoint. Validate tool calls, permissions and networking on a disposable checkout before relying on this path. Planning remains hosted. No local inference engine or model is bundled.
-- Startup checks are advisory. Prism compares public release metadata for Prism, Codex and Claude Code. For Antigravity it reports the installed version and links to the changelog. No automatic installations. No signed Prism release feed yet.
+- Startup checks are advisory. Prism compares public GitHub release metadata for Prism, Codex and Claude Code. It reads the Windows manifest used by [Google’s Antigravity installer](https://antigravity.google/cli/install.ps1). No automatic installations. No signed Prism release feed yet.
 - Unexpected interruption requires manual inspection. Automatic resume, installer distribution, full local-agent compatibility and full end-to-end model testing remain in progress.
 
 ## Verification
@@ -39,4 +39,4 @@ npm test
 npx playwright test
 ```
 
-Rust tests use temporary Git repositories and Windows ConPTY. Playwright runs Edge against synthetic workspace data. The default test suite and Windows CI do not need model accounts or prompts. An explicit installed-CLI metadata smoke test is available via `cargo test --manifest-path src-tauri/Cargo.toml real_usage -- --ignored`.
+Rust tests use temporary Git repositories and Windows ConPTY. Playwright runs Edge against synthetic workspace data. The default test suite and Windows CI do not need model accounts or prompts. To check the installed Codex CLI separately, run `cargo test --manifest-path src-tauri/Cargo.toml -- --ignored --test-threads=1`. This queries account allowance metadata through the CLI and opens, resizes and stops a temporary interactive terminal without submitting a prompt.

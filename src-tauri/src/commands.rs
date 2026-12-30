@@ -268,7 +268,8 @@ fn apply(core: Host, action: Action) -> Result<String> {
                     return Err("Commit the reviewed changes in this worktree before releasing dependencies.".into());
                 }
                 core.change(|d| {
-                    d.update(id, "Accepted", &format!("Accepted {head}"))?;
+                    let accepted = d.update(id, "Accepted", &format!("Accepted {head}"))?;
+                    accepted.accepted_revision = Some(head);
                     Ok(())
                 })?;
             } else {

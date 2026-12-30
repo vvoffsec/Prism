@@ -168,8 +168,8 @@ impl Core {
                         return Err("Review the prerequisite first.".into());
                     }
                     let base = prev
-                        .detail
-                        .strip_prefix("Accepted ")
+                        .accepted_revision
+                        .as_deref()
                         .ok_or("Missing approved revision.")?;
                     if !bases.contains(&base) {
                         bases.push(base)

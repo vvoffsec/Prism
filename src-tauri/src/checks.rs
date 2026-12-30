@@ -144,13 +144,22 @@ pub fn check(name: &str) -> Release {
         "Prism" => "vvoffsec/Prism",
         "codex" => "openai/codex",
         "claude" => "anthropics/claude-code",
-        _ => {
-            info.status = "Check availability in Antigravity".into();
-            info.url = "https://antigravity.google/docs/changelog/?tab=cli".into();
-            return info;
-        }
+        "agy" => "",
+        _ => return info,
     };
-    info.url = format!("https://github.com/{repo}/releases");
+    // Google's Windows installer reads this public manifest. Use only the version field.
+    let endpoint = if name == "agy" {
+        info.url = "https://antigravity.google/docs/changelog/?tab=cli".into();
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "amd64"
+        };
+        format!("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/windows_{arch}.json")
+    } else {
+        info.url = format!("https://github.com/{repo}/releases");
+        format!("https://api.github.com/repos/{repo}/releases/latest")
+    };
     if !ver.pre.is_empty() {
         info.status = "Preview channel".into();
         return info;
@@ -160,15 +169,14 @@ pub fn check(name: &str) -> Release {
         .build();
     let agent: ureq::Agent = config.into();
     let response = agent
-        .get(format!(
-            "https://api.github.com/repos/{repo}/releases/latest"
-        ))
+        .get(endpoint)
         .header("User-Agent", "Prism-desktop")
         .call();
     let mut response = match response {
         Ok(response) => response,
         Err(ureq::Error::StatusCode(404)) if name == "Prism" => {
             info.status = "No public release found".into();
+            info.checked = now();
             return info;
         }
         _ => return info,
@@ -181,7 +189,7 @@ pub fn check(name: &str) -> Release {
     else {
         return info;
     };
-    let Some(tag) = rel["tag_name"].as_str() else {
+    let Some(tag) = rel[if name == "agy" { "version" } else { "tag_name" }].as_str() else {
         return info;
     };
     if name == "codex" && !tag.starts_with("rust-v") {
