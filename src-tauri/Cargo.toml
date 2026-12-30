@@ -1,0 +1,26 @@
+[package]
+name = "prism"
+version = "0.1.0"
+edition = "2021"
+default-run = "prism"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+portable-pty = "0.9"
+uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+dunce = "1"
+semver = "1"
+ureq = { version = "3", features = ["json"] }
+rfd = "0.15"
+
+[profile.dev]
+debug = 0
+[profile.release]
+strip = true

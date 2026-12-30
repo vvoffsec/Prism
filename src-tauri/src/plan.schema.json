@@ -1,0 +1,10 @@
+{
+ "type":"object","additionalProperties":false,"required":["reply","tasks"],
+ "properties":{
+   "reply":{"type":"string"},
+   "tasks":{"type":"array","items":{
+     "type":"object","additionalProperties":false,"required":["title","prompt","after"],
+     "properties":{"title":{"type":"string"},"prompt":{"type":"string"},"after":{"type":"array","items":{"type":"integer"}}}
+   }}
+ }
+}

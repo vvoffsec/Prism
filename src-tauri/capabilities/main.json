@@ -1,0 +1,13 @@
+{
+  "identifier": "workspace",
+  "description": "Local workspace only",
+  "windows": ["main"],
+  "permissions": [
+    "allow-snapshot",
+    "allow-act",
+    "allow-connect",
+    "allow-terminal",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

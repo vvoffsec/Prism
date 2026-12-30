@@ -1,0 +1,420 @@
+use crate::{err, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+pub fn id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub root: PathBuf,
+    pub common: PathBuf,
+    pub head: String,
+    pub seen: u64,
+    pub notes: String,
+    pub limit: usize,
+}
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
+pub struct Route {
+    pub model: String,
+    pub local: bool,
+    #[serde(default)]
+    pub engine: Option<PathBuf>,
+    #[serde(default)]
+    pub weights: Option<PathBuf>,
+}
+impl Route {
+    pub fn validate(&self, ai: bool, planner: bool) -> Result<()> {
+        if self.local {
+            if ai || planner {
+                return Err(
+                    "Use hosted GPT for coordination and AI development in Phase 1.".into(),
+                );
+            }
+            if !self.engine.as_ref().is_some_and(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .is_some_and(|f| f.eq_ignore_ascii_case("llama-server.exe"))
+            }) || !self.weights.as_ref().is_some_and(|p| {
+                p.is_file()
+                    && p.extension()
+                        .is_some_and(|x| x.eq_ignore_ascii_case("gguf"))
+            }) {
+                return Err("Select a trusted llama-server.exe and a GGUF model.".into());
+            }
+        } else if !self.model.starts_with("gpt-") || self.engine.is_some() || self.weights.is_some()
+        {
+            return Err("Choose a hosted GPT model.".into());
+        }
+        if self.model.len() > 80
+            || self.model.is_empty()
+            || !self
+                .model
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c))
+        {
+            return Err("Invalid model identifier.".into());
+        }
+        Ok(())
+    }
+}
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+pub struct Item {
+    pub title: String,
+    pub prompt: String,
+    pub after: Vec<usize>,
+}
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Plan {
+    pub reply: String,
+    pub tasks: Vec<Item>,
+}
+impl Plan {
+    pub fn check(&self) -> Result<()> {
+        if self.tasks.len() > 8 || self.reply.len() > 16000 {
+            return Err("Plan is too large. Split the goal into smaller steps.".into());
+        }
+        for (i, t) in self.tasks.iter().enumerate() {
+            if t.title.trim().is_empty()
+                || t.title.len() > 180
+                || t.prompt.trim().is_empty()
+                || t.prompt.len() > 8000
+                || t.prompt.contains('\0')
+                || t.after.iter().any(|p| *p >= i)
+            {
+                return Err(
+                    "Check task text and dependencies. Tasks may depend only on earlier rows."
+                        .into(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Job {
+    pub id: String,
+    pub project: String,
+    pub parent: String,
+    pub title: String,
+    pub prompt: String,
+    pub route: Route,
+    pub base: String,
+    pub after: Vec<String>,
+    pub planner: bool,
+    pub state: String,
+    pub detail: String,
+    pub changes: String,
+    pub at: u64,
+    pub event: u64,
+    pub session: Option<String>,
+    pub plan: Option<Plan>,
+    pub approved: bool,
+    pub archived: bool,
+    pub removed: bool,
+}
+impl Job {
+    pub fn live(&self) -> bool {
+        matches!(self.state.as_str(), "Starting" | "Running" | "Checking")
+    }
+    pub fn branch(&self) -> String {
+        format!("prism/{}", self.id)
+    }
+}
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Release {
+    pub name: String,
+    pub installed: String,
+    pub offered: String,
+    pub status: String,
+    pub checked: u64,
+    pub url: String,
+}
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Db {
+    pub version: u32,
+    pub revision: u64,
+    pub projects: Vec<Project>,
+    pub jobs: Vec<Job>,
+    pub releases: Vec<Release>,
+    pub later: HashMap<String, String>,
+    pub capacity: Option<Capacity>,
+    pub theme: String,
+    pub engine: Option<PathBuf>,
+    pub weights: Option<PathBuf>,
+}
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Capacity {
+    pub windows: Vec<(u64, Option<u64>, Option<u64>)>,
+    pub checked: u64,
+}
+impl Capacity {
+    pub fn available(&self) -> bool {
+        !self.windows.is_empty()
+            && self
+                .windows
+                .iter()
+                .all(|(used, _, reset)| *used < 100 && reset.is_none_or(|r| r > now()))
+    }
+}
+impl Db {
+    pub fn open(dir: &Path) -> Result<Self> {
+        fs::create_dir_all(dir).map_err(err)?;
+        let path = dir.join("state.json");
+        if !path.exists() {
+            return Ok(Self {
+                version: 1,
+                theme: "dark".into(),
+                ..Self::default()
+            });
+        }
+        let mut db: Self = serde_json::from_slice(&fs::read(path).map_err(err)?).map_err(err)?;
+        if db.version != 1 {
+            return Err("Unsupported state version. Data left intact.".into());
+        }
+        for j in &mut db.jobs {
+            if j.live() || j.state == "Queued" {
+                db.revision += 1;
+                j.event = db.revision;
+                j.state = "Interrupted".into();
+                j.detail =
+                    "Prism restarted. Verify the session and checkout before continuing.".into();
+            }
+        }
+        Ok(db)
+    }
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        let path = dir.join("state.json");
+        let tmp = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
+        serde_json::to_writer(tmp.as_file(), self).map_err(err)?;
+        tmp.as_file().sync_all().map_err(err)?;
+        if path.exists() {
+            fs::copy(&path, dir.join("state.previous.json")).map_err(err)?;
+        }
+        tmp.persist(path).map_err(err)?;
+        Ok(())
+    }
+    pub fn project(&self, id: &str) -> Result<&Project> {
+        self.projects
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or("Project not found.".into())
+    }
+    pub fn job(&self, id: &str) -> Result<&Job> {
+        self.jobs
+            .iter()
+            .find(|j| j.id == id)
+            .ok_or("Thread not found.".into())
+    }
+    pub fn update(&mut self, id: &str, state: &str, detail: &str) -> Result<&mut Job> {
+        let j = self
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == id)
+            .ok_or("Thread not found.")?;
+        j.event = self.revision;
+        j.at = now();
+        j.state = state.into();
+        j.detail = detail.into();
+        Ok(j)
+    }
+    pub fn approve(&mut self, parent: &str, items: Vec<Item>, route: Route) -> Result<()> {
+        let p = self.job(parent)?.clone();
+        if !p.planner || p.approved || p.archived || p.plan.is_none() || items.is_empty() {
+            return Err("This plan cannot be launched twice or without tasks.".into());
+        }
+        let plan = Plan {
+            reply: String::new(),
+            tasks: items,
+        };
+        plan.check()?;
+        route.validate(
+            is_ai(&p.prompt) || plan.tasks.iter().any(|t| is_ai(&t.prompt)),
+            false,
+        )?;
+        if route.local && (route.engine != self.engine || route.weights != self.weights) {
+            return Err("Recheck your local model selection.".into());
+        }
+        let original = self.update(parent, "Dispatched", "Batch approved")?;
+        original.approved = true;
+        original.plan.as_mut().unwrap().tasks = plan.tasks.clone();
+        let ids: Vec<_> = plan.tasks.iter().map(|_| id()).collect();
+        for (i, t) in plan.tasks.into_iter().enumerate() {
+            self.jobs.push(Job {
+                id: ids[i].clone(),
+                parent: parent.into(),
+                project: p.project.clone(),
+                route: route.clone(),
+                title: t.title,
+                prompt: t.prompt,
+                base: p.base.clone(),
+                after: t.after.iter().map(|n| ids[*n].clone()).collect(),
+                state: "Queued".into(),
+                at: now(),
+                event: self.revision,
+                ..Job::default()
+            });
+        }
+        Ok(())
+    }
+    pub fn next(&self) -> Option<String> {
+        let live: Vec<_> = self.jobs.iter().filter(|j| j.live()).collect();
+        if live.len() >= 4 {
+            return None;
+        }
+        let done: HashSet<_> = self
+            .jobs
+            .iter()
+            .filter(|j| j.state == "Accepted")
+            .map(|j| &j.id)
+            .collect();
+        self.jobs
+            .iter()
+            .find(|j| {
+                j.state == "Queued"
+                    && !j.archived
+                    && j.after.iter().all(|d| done.contains(d))
+                    && (!j.route.local || !live.iter().any(|x| x.route.local))
+                    && self.project(&j.project).is_ok_and(|p| {
+                        live.iter().filter(|x| x.project == j.project).count() < p.limit
+                    })
+            })
+            .map(|j| j.id.clone())
+    }
+}
+pub fn is_ai(s: &str) -> bool {
+    let s = s.to_lowercase();
+    s.split(|c: char| !c.is_alphanumeric()).any(|t| {
+        matches!(
+            t,
+            "ai" | "llm"
+                | "llms"
+                | "llama"
+                | "gpt"
+                | "claude"
+                | "gemini"
+                | "kev"
+                | "codex"
+                | "gguf"
+                | "inference"
+                | "transformers"
+                | "finetune"
+        )
+    }) || [
+        "language model",
+        "fine-tun",
+        "neural network",
+        "machine learning",
+        "model training",
+    ]
+    .iter()
+    .any(|v| s.contains(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> (Db, Route, Vec<Item>) {
+        let mut db = Db {
+            version: 1,
+            ..Default::default()
+        };
+        db.projects.push(Project {
+            id: "a".into(),
+            limit: 2,
+            ..Default::default()
+        });
+        db.jobs.push(Job {
+            id: "plan".into(),
+            project: "a".into(),
+            planner: true,
+            plan: Some(Plan::default()),
+            ..Default::default()
+        });
+        let items = (0..3)
+            .map(|i| Item {
+                title: format!("Part {i}"),
+                prompt: "Document a feature".into(),
+                after: if i == 2 { vec![0] } else { vec![] },
+            })
+            .collect();
+        (
+            db,
+            Route {
+                model: "gpt-test".into(),
+                ..Default::default()
+            },
+            items,
+        )
+    }
+    #[test]
+    fn approve_once_and_wait_for_commit() {
+        let (mut db, r, items) = fixture();
+        db.approve("plan", items.clone(), r.clone()).unwrap();
+        assert!(db.approve("plan", items, r).is_err());
+        assert_eq!(db.jobs.len(), 4);
+        for n in [1, 2] {
+            assert_eq!(db.next(), Some(db.jobs[n].id.clone()));
+            db.jobs[n].state = "Running".into();
+        }
+        assert_eq!(db.next(), None);
+        db.jobs[1].state = "Review".into();
+        assert_eq!(db.next(), None);
+        db.jobs[1].state = "Accepted".into();
+        assert_eq!(db.next(), Some(db.jobs[3].id.clone()));
+    }
+    #[test]
+    fn reject_cycle_and_wrong_destination() {
+        let (mut db, r, mut items) = fixture();
+        items[0].after = vec![2];
+        assert!(db.approve("plan", items, r).is_err());
+        assert_eq!(db.jobs.len(), 1);
+        assert!(is_ai("Build an LLM router"));
+        assert!(Route {
+            model: "claude".into(),
+            ..Default::default()
+        }
+        .validate(true, true)
+        .is_err());
+        assert!(Route {
+            model: "local".into(),
+            local: true,
+            ..Default::default()
+        }
+        .validate(true, false)
+        .is_err());
+    }
+    #[test]
+    fn restart_preserves_project_boundaries_without_replay() {
+        let (mut db, r, items) = fixture();
+        db.projects[0].notes = "private".into();
+        db.projects.push(Project {
+            id: "b".into(),
+            ..Default::default()
+        });
+        db.approve("plan", items, r).unwrap();
+        db.jobs[1].state = "Running".into();
+        let dir = tempfile::tempdir().unwrap();
+        db.save(dir.path()).unwrap();
+        db.save(dir.path()).unwrap();
+        let db = Db::open(dir.path()).unwrap();
+        assert_eq!(db.next(), None);
+        assert!(db.project("b").unwrap().notes.is_empty());
+        assert_eq!(db.project("a").unwrap().notes, "private");
+        assert!(db.jobs.iter().skip(1).all(|j| j.state == "Interrupted"));
+        assert!(dir.path().join("state.previous.json").exists());
+    }
+}
