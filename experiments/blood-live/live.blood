@@ -1,0 +1,218 @@
+namespace prism
+
+extern service Wire {
+    fn poll(mut dst: [u8]) -> i32 = "prism_poll"
+    fn action(code: u8) -> bool = "prism_action"
+}
+
+struct Desktop {
+    rows: Vec<str>
+    starts: Vec<u64>
+    selected: u64 = 0
+    details: bool = false
+    manual: bool = false
+    command: u8 = 0
+    sent: u8 = 0
+    step: u8 = 0
+    auto: bool = false
+    frames: u64 = 0
+}
+
+// Each frame is self-contained. Validate the complete table before swapping
+// the view, so arbitrary CLI text cannot become a button or control message.
+fn receive(mut s: Desktop, data: [u8]) -> bool {
+    let lines = Vec.with_capacity<str>(96)
+    let pos = 0u64
+    while pos < data.len() {
+        let start = pos
+        let end = std.bytes.next_line(data, mut pos)
+        lines.push(std.text.from_utf8_lossy(data[start..end]))
+        if lines.len() > 750 { return false }
+    }
+    if lines.len() < 3 || data.len() < 4 || data[1] != 10 || data[0] < 48 || data[0] > 55 { return false }
+    let starts = Vec.with_capacity<u64>(6)
+    let k = 3u64
+    while k < lines.len() {
+        if starts.len() == 6 || k + 3 >= lines.len() { return false }
+        starts.push(k)
+        k += 3
+        while k < lines.len() && lines[k] != "" { k += 4 }
+        if k >= lines.len() { return false }
+        k += 1
+    }
+    if starts.len() > s.starts.len() { s.selected = s.starts.len(); s.manual = false }
+    if s.selected >= starts.len() { s.selected = 0 }
+    s.step = data[0] - 48
+    s.auto = lines[1] == "1"
+    s.rows = move lines
+    s.starts = move starts
+    s.frames += 1
+    true
+}
+fn action_label(step: u8) -> str {
+    match step {
+        1 => "Plan two checks"
+        2 => "Run ocean and forest"
+        3 => "Follow up with ocean"
+        4 => "Plan four checks"
+        5 => "Run four checks"
+        _ => "Stop run"
+    }
+}
+fn desk_on(mut s: Desktop, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match m {
+        .Select(i) => { if i < s.starts.len() { s.selected = i; s.manual = true } }
+        .Toggle => s.details = !s.details
+        .Tick => { if s.step == 0 || s.step == 7 { s.command = 9 } else if s.step < 6 && s.step > s.sent { s.command = s.step } }
+        _ => {}
+    }
+    move cmds
+}
+fn compact_tool(kind: str, raw: [u8]) -> str {
+    let pos = 0u64
+    if kind == "command" {
+        let marker = std.bytes.find(raw, 0, raw.len(), " -Command ")
+        if marker < raw.len() { pos = marker + 10 }
+    }
+    if kind == "edit" {
+        for i in 0u64..raw.len() {
+            if raw[i] == 92 || raw[i] == 47 { pos = i + 1 }
+        }
+    }
+    std.text.from_utf8_lossy(raw[pos..])
+}
+fn transcript(s: Desktop, mut v: ui.View<Msg>) {
+    let start = s.starts[s.selected]
+    let end = if s.selected + 1 < s.starts.len() { s.starts[s.selected + 1] - 1 } else { s.rows.len() - 1 }
+    v.row("thread", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        txt(mut v, s.rows[start], 24.0, TEXT, ui.FACE_SEMIBOLD)
+        tag(mut v, s.rows[start+1], MINT)
+        gap(mut v)
+        button(mut v, "expand", if s.details { "Hide output" } else { "Show output" }, .Toggle, false)
+    }
+    txt(mut v, s.rows[start+2], 12.0, MUTED, ui.FACE_MONO)
+    line(mut v, "top")
+    let n = (end - start - 3) / 4
+    if n == 0 { note(mut v, "Waiting for the first message…") }
+    v.scroll("conversation${s.selected}", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        for i in 0u64..n {
+            let j = end - 4 * (i + 1)
+            let kind = s.rows[j]
+            v.col_ix(i, ui.Box { gap: 6.0 }) { mut v =>
+                if kind == "assistant" {
+                    tag(mut v, "GPT-6 Luna", CORAL)
+                    body(mut v, s.rows[j+1])
+                } else if kind == "user" {
+                    tag(mut v, "You", MUTED)
+                    body(mut v, s.rows[j+1])
+                } else {
+                    tag(mut v, "${kind}    /    ${s.rows[j+3]}", GOLD)
+                    txt(mut v, if s.details { s.rows[j+1].clone() } else { compact_tool(kind, s.rows[j+1]) }, 12.5, TEXT, ui.FACE_MONO)
+                    if s.details && s.rows[j+2] != "" { note(mut v, s.rows[j+2]) }
+                }
+            }
+        }
+    }
+}
+fn desk_draw(s: Desktop, mut v: ui.View<Msg>) {
+    if s.frames == 0 { note(mut v, "Connecting to Prism…"); return }
+    let bg = v.style(surface(PAPER))
+    let rail = v.style(surface(RAIL))
+    v.col("desk", ui.Box { h: .Fill, style: bg }) { mut v =>
+        v.row("bar", ui.Box { style: rail, h: fixed(52.0), align: .Center, gap: 18.0, pad: ui.Insets.xy(24.0,0.0) }) { mut v =>
+            txt(mut v, "Prism", 20.0, CORAL, ui.FACE_BOLD)
+            body(mut v, "Édition test")
+            gap(mut v)
+            note(mut v, "Blood    /    Codex    /    GPT-6 Luna · low")
+        }
+        line(mut v, "rule")
+        v.row("panes", ui.Box { h: .Fill }) { mut v =>
+            v.col("feed", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.xy(36.0,28.0) }) { mut v =>
+                if s.starts.len() > 0 {
+                    transcript(s, mut v)
+                } else {
+                    txt(mut v, "Worktree checks", 25.0, TEXT, ui.FACE_SEMIBOLD)
+                    body(mut v, "Each worker edits value.txt on its own branch and runs a Node check.")
+                    note(mut v, "Two workers, a follow-up in the first thread, then four parallel workers.")
+                    v.spacer("push", .Fill, .Fill)
+                }
+                line(mut v, "bottom")
+                tag(mut v, if s.step == 7 { "Run paused" } else if s.step == 6 { "Ready for review" } else { "Coordinator" }, if s.step == 7 { GOLD } else { MINT })
+                body(mut v, s.rows[2])
+            }
+            v.col("rail", ui.Box { w: fixed(300.0), h: .Fill, style: rail, gap: 16.0, pad: ui.Insets.xy(22.0,30.0) }) { mut v =>
+                head(mut v, "Threads")
+                for i in 0u64..s.starts.len() {
+                    let j = s.starts[i]
+                    v.row("worker${i}", ui.Box { h: fixed(34.0), align: .Center, gap: 8.0 }) { mut v =>
+                        button(mut v, "choose", s.rows[j], .Select(i), s.selected == i)
+                        gap(mut v)
+                        tag(mut v, s.rows[j+1], if s.rows[j+1] == "Review" { MINT } else { GOLD })
+                    }
+                }
+                v.spacer("spacer", .Fill, .Fill)
+                line(mut v, "control")
+                if s.step < 6 || (s.step == 7 && s.sent != 9) {
+                    note(mut v, "Live test uses Codex allowance")
+                    if s.step == 5 { note(mut v, "ember, birch, ridge, delta") }
+                    button(mut v, "go", action_label(s.step), .Tick, s.step > 0 && s.step < 6)
+                }
+                note(mut v, "Latest messages first    /    ${s.frames} updates")
+            }
+        }
+    }
+}
+pub fn live_window() -> u8 needs { ui.WindowHost, Wire } {
+    let data = std.bytes.Bytes.zeroed(1_048_576)
+    let state = Desktop { rows: Vec.with_capacity<str>(0), starts: Vec.with_capacity<u64>(0) }
+    let win = ui.Window.open(1160.0, 720.0, "Prism  /  Blood live", .Dark, .Standard { min_w_pt: 910.0, min_h_pt: 610.0 })
+    defer win.close()
+    if !win.is_open() { return 2 }
+    let scene = ui.Scene.open<Msg>(512,1160.0,720.0)
+    let events = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let tick = 0u64
+    let shown = 0u64
+    let prior = 10u64
+    loop {
+        let count = Wire.poll(mut data.slice_mut(0,1_048_576))
+        if count < 0 { return 3 }
+        if count > 0 {
+            if !receive(mut state, data.view_range(0,count.to_u64())) { return 4 }
+            scene.invalidate()
+            if state.auto && state.step > state.sent && state.step < 6 { state.command = state.step }
+        }
+        if state.command > 0 {
+            if !Wire.action(state.command) { return 5 }
+            state.sent = state.command
+            state.command = 0
+        }
+        let now = std.perf.now_ns()
+        if state.auto && !state.manual && state.step == 0 && state.starts.len() > 1 && now >= tick {
+            let first = if state.starts.len() == 6 { 2u64 } else { 0u64 }
+            state.selected = first + (state.selected + 1 - first) % (state.starts.len() - first)
+            tick = now + 450_000_000
+            scene.invalidate()
+        }
+        if state.frames > 0 {
+            let kind = scene.step_host_with(state, mut win, desk_draw)
+            if !(kind is ui.engine.FrameKind.Idle) || win.has_pending_submit() {
+                let _ = win.present(mut scene, kind, scene.wants_frame())
+                if shown != state.frames || prior != state.selected {
+                    if state.rows[1] == "capture" {
+                        if !win.screenshot("live.png") { return 6 }
+                        return 0
+                    }
+                    if !Wire.action(16u8 + state.selected.to_u8()) { return 7 }
+                    prior = state.selected
+                    shown = state.frames
+                }
+            }
+        }
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+        if !win.poll_inputs_with(if state.step == 6 { 500u64 } else { 65u64 }, mut into, mut scene, mut state, ui.OutlineText {}, desk_draw, desk_on) { break }
+    }
+    0
+}
+
+namespace prism.live
+pub fn main() -> u8 { provide { ui.WindowHost, prism.Wire } { prism.live_window() } }

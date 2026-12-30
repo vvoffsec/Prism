@@ -38,9 +38,12 @@ pub fn preview(
 }
 #[tauri::command]
 pub fn conversation(host: State<Host>, id: String) -> Result<Chat> {
-    let path = host.chat_path(&id)?;
+    read_chat(host.inner(), &id)
+}
+pub(crate) fn read_chat(host: &Host, id: &str) -> Result<Chat> {
+    let path = host.chat_path(id)?;
     let active = host.active.lock().map_err(err)?;
-    if let Some(worker) = active.get(&id) {
+    if let Some(worker) = active.get(id) {
         let chat = worker.chat.lock().map_err(err)?;
         if !chat.entries.is_empty() {
             return Ok(chat.clone());
@@ -175,7 +178,7 @@ fn coordinator(model: &str, ai: bool) -> Result<Route> {
     route.validate(ai, true)?;
     Ok(route)
 }
-fn apply(core: Host, action: Action) -> Result<String> {
+pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
     use Action::*;
     match action {
         Add => {

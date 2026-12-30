@@ -1,5 +1,7 @@
 # Opt-in desktop validation
 
+For the native Windows comparison, see [the Blood load fixture](../../experiments/blood-live/README.md). Both shells use this sampler and the same memory gates.
+
 Run only on a trusted Windows development machine. This suite interacts with a **dedicated test build**, creates six throwaway Git repositories and uses the official installed Codex. Planning and running workers consume real account allowance. Public CI never runs this suite. The test window temporarily exposes its own WebView2 debugging interface on loopback. Keep personal repositories and sign-in flows out of this window. Close it after the test.
 
 ## Build

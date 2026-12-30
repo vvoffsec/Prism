@@ -21,7 +21,7 @@ use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
-use tauri::Manager;
+use tauri::{AppHandle, Manager};
 
 fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let dir = app.path().app_local_data_dir()?;

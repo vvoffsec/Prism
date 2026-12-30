@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$Output,
     [ValidateSet(1024,2048)][int]$Atlas = 1024,
-    [switch]$Verify
+    [switch]$Verify,
+    [switch]$Live
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or !$env:BLOOD_CACHE_DIR) {
@@ -38,6 +39,21 @@ try {
         Set-Content "$work/prism/package.blood"
     Copy-Item main.blood,verify.blood "$work/prism/"
     'Workspace { members: ["prism", "pkg/*"] }' | Set-Content "$work/workspace.blood"
+    if ($Live) {
+        Copy-Item ../blood-live/live.blood,../blood-live/pipe.c "$work/prism/"
+        $manifest = "$work/prism/package.blood"
+        (Get-Content $manifest -Raw).Replace('entry: "prism.main"', @'
+entry: "prism.live.main"
+    ffi: .Some { value: Ffi {
+        symbols: ["prism_poll", "prism_action"]
+        windows: Link { c_sources: ["pipe.c"], c_flags: ["-std=c23"] }
+    } }
+'@) | Set-Content $manifest
+        Set-Location $work
+        blood build prism.live.main --release --offline -o "$out/Prism-Live.exe"
+        if ($LASTEXITCODE) { throw 'Live UI build failed.' }
+        return
+    }
     Set-Location $work
     blood build prism.main --release --offline -o "$out/Prism-Blood.exe"
     if ($LASTEXITCODE) { throw 'Window build failed.' }

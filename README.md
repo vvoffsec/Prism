@@ -4,7 +4,7 @@ A Windows desktop workspace for coordinating coding tasks in separate Git worktr
 
 **Phase 2 · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
 
-The [native Blood experiment](experiments/blood/README.md) is a separate interactive UI preview. It uses no model accounts or production data.
+The [offline Blood preview](experiments/blood/README.md) uses simulated data. The separate [live Blood prototype and benchmarks](experiments/blood-live/README.md) pair a native Blood workspace with the shared Rust worker core. Live fixtures use real Codex allowance. Saved runs reopen offline.
 
 ## Run locally
 

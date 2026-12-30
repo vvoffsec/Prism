@@ -1,3 +1,4 @@
+use crate::AppHandle;
 use crate::{
     chat::{self, Control},
     checks, err, git,
@@ -10,7 +11,7 @@ use std::{
     sync::{atomic::Ordering, Arc, Mutex},
     thread,
 };
-use tauri::{AppHandle, Emitter};
+use tauri::Emitter;
 
 pub struct Core {
     pub db: Mutex<Db>,

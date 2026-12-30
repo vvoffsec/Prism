@@ -1,8 +1,10 @@
-param([int] $Seconds = 600)
+param([int] $Seconds = 600, [switch]$Blood)
 $ErrorActionPreference='Stop'
-$dir = Join-Path $env:LOCALAPPDATA 'dev.prism.phaseonetest'
+$profileName = if($Blood){'dev.prism.bloodtest'}else{'dev.prism.phaseonetest'}
+$expected = if($Blood){'prism-fixture'}else{'phaseone'}
+$dir = Join-Path $env:LOCALAPPDATA $profileName
 $rootId = [int](Get-Content -Raw -LiteralPath (Join-Path $dir 'driver.json') | ConvertFrom-Json).pid
-if ((Get-Process -Id $rootId).ProcessName -ne 'phaseone') {throw 'Test build required'}
+if ((Get-Process -Id $rootId).ProcessName -ne $expected) {throw 'Test build required'}
 $path = Join-Path $dir "load-$rootId.csv"
 $previous=@{}
 $clock=[Diagnostics.Stopwatch]::StartNew()

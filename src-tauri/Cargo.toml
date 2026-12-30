@@ -6,6 +6,12 @@ default-run = "prism"
 
 [features]
 live-fixtures = []
+blood-host = ["live-fixtures"]
+
+[[bin]]
+name = "prism-fixture"
+path = "src/blood_host.rs"
+required-features = ["blood-host"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

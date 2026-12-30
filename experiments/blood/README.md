@@ -1,5 +1,7 @@
 # Prism in Blood
 
+This page describes the original UI-only comparison. The [live workspace and load test](../blood-live/README.md) use real Codex sessions, isolated Git worktrees and a shared Rust worker host.
+
 Open [the comparison](compare.html) locally to see both applications and switch views. The [Blood briefing](briefing.png), [workspace](workspace.png) and [usage panel](usage.png) are PNGs exported by Blood's own renderer. The [Rust briefing](rust.png) is a screenshot of the dedicated release fixture. The two renderers use different window sizes and scaling.
 
 ## What you can try

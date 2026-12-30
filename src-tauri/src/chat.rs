@@ -40,10 +40,10 @@ fn clipped(s: &str, max: usize) -> String {
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
 pub struct Entry {
     id: String,
-    kind: String,
-    text: String,
-    detail: String,
-    status: String,
+    pub(crate) kind: String,
+    pub(crate) text: String,
+    pub(crate) detail: String,
+    pub(crate) status: String,
     at: u64,
 }
 #[derive(Serialize, Deserialize, Clone, Debug)]

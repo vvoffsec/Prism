@@ -8,9 +8,16 @@ import { createServer } from "node:net";
 import { setTimeout as wait } from "node:timers/promises";
 import assert from "node:assert/strict";
 
-const dir = join(process.env.LOCALAPPDATA, "dev.prism.phaseonetest");
+const blood = process.argv.includes("--blood");
+const dir = join(
+  process.env.LOCALAPPDATA,
+  blood ? "dev.prism.bloodtest" : "dev.prism.phaseonetest",
+);
 const state = join(dir, "state.json");
-const base = join(process.env.LOCALAPPDATA, "PrismPhase1Test");
+const base = join(
+  process.env.LOCALAPPDATA,
+  blood ? "PrismBloodTest" : "PrismPhase1Test",
+);
 const nonce = () => randomUUID().replaceAll("-", "");
 const app = resolve("src-tauri/target/release/phaseone.exe");
 const testModel = "gpt-6-luna";
@@ -29,6 +36,12 @@ assert(
   process.argv.includes("--live"),
   "Use --live only for manual, quota-consuming fixture runs.",
 );
+if (blood) {
+  assert(["start", "verify"].includes(mode));
+  assert(
+    !process.argv.includes("--seed") && !process.argv.includes("--briefing"),
+  );
+}
 if (mode === "start") {
   if (existsSync(dir)) throw Error("Use an empty measurement profile");
   mkdirSync(dir, { recursive: true });
@@ -178,8 +191,118 @@ assert.equal(
   readFileSync(join(dir, "fixture.marker"), "utf8"),
   "Prism live test",
 );
+function verify() {
+  for (const p of db().projects) {
+    assert.equal(git(p.root, "rev-parse", "HEAD"), p.head);
+    assert.equal(git(p.root, "show", ":value.txt"), "staged");
+    assert.equal(
+      readFileSync(join(p.root, "value.txt"), "utf8"),
+      "private source\n",
+    );
+    assert.equal(
+      git(p.root, "status", "--porcelain"),
+      "MM value.txt\n?? only-source.txt",
+    );
+    assert.equal(p.notes, "private " + p.name);
+  }
+  const checked = db().jobs.filter(
+    (j) => !j.planner && !j.removed && !j.archived,
+  );
+  assert(checked.length);
+  for (const j of checked) {
+    const path = join(dir, "wt", j.id);
+    assert.equal(git(path, "symbolic-ref", "--short", "HEAD"), "prism/" + j.id);
+    assert.equal(git(path, "rev-parse", "HEAD"), j.base);
+    assert(!existsSync(join(path, "only-source.txt")));
+    const value = j.title.split(" ")[1];
+    for (const f of ["value.txt", "verified.txt"])
+      assert.equal(readFileSync(join(path, f), "utf8").trim(), value);
+    assert.equal(existsSync(join(path, "steering.txt")), value === "ocean");
+    if (value === "ocean")
+      assert.equal(
+        readFileSync(join(path, "steering.txt"), "utf8").trim(),
+        "received",
+      );
+  }
+  log("verified worker count", checked.length);
+}
 const start = Date.now();
 const endpoint = join(dir, "driver.json");
+if (mode === "verify" && (blood || process.argv.includes("--complete"))) {
+  const jobs = db().jobs;
+  const workers = jobs.filter((j) => !j.planner);
+  assert.equal(jobs.length, 8);
+  assert.equal(new Set(jobs.map((j) => j.id)).size, 8);
+  assert.equal(new Set(jobs.map((j) => j.session)).size, 8);
+  assert.deepEqual(
+    workers.map((j) => j.title),
+    ["ocean", "forest", "ember", "birch", "ridge", "delta"].map(
+      (v) => "Check " + v,
+    ),
+  );
+  for (const j of jobs) {
+    assert(!j.route.local && j.route.model === testModel);
+    assert.equal(j.state, j.planner ? "Dispatched" : "Review");
+    assert(j.session && !j.archived && !j.removed);
+    assert.match(j.id, /^[a-f0-9]{32}$/);
+    const path = join(dir, "wt", j.id);
+    assert.equal(git(path, "symbolic-ref", "--short", "HEAD"), "prism/" + j.id);
+    assert.equal(git(path, "rev-parse", "HEAD"), j.base);
+    const status = git(path, "status", "--porcelain");
+    if (j.planner) {
+      assert.equal(status, "");
+      continue;
+    }
+    const ocean = j.title === "Check ocean";
+    assert.equal(
+      status,
+      ocean
+        ? "M value.txt\n?? steering.txt\n?? verified.txt"
+        : "M value.txt\n?? verified.txt",
+    );
+    const chat = JSON.parse(
+      readFileSync(join(dir, "chats", j.id + ".json"), "utf8"),
+    );
+    assert.equal(
+      chat.entries.filter((e) => e.kind === "user").length,
+      ocean ? 2 : 1,
+    );
+    assert(
+      chat.entries.some(
+        (e) => e.kind === "assistant" && e.text && e.status === "completed",
+      ),
+    );
+    assert(
+      chat.entries.some(
+        (e) =>
+          e.kind === "command" &&
+          e.text.includes("check.cjs") &&
+          e.status === "completed",
+      ),
+    );
+  }
+  verify();
+  log("Eight distinct sessions and worktrees, six saved worker conversations");
+  process.exit(0);
+}
+if (blood) {
+  const args = process.argv.includes("--batch")
+    ? ["--live", "--batch"]
+    : ["--live"];
+  const { openSync, closeSync } = await import("node:fs");
+  const fd = openSync(join(dir, "fixture.log"), "wx");
+  const child = spawn(resolve("blood.local/live/prism-fixture.exe"), args, {
+    windowsHide: true,
+    stdio: ["ignore", fd, fd],
+    detached: true,
+  });
+  await new Promise((ok, fail) => child.once("spawn", ok).once("error", fail));
+  closeSync(fd);
+  child.unref();
+  writeFileSync(endpoint, JSON.stringify({ pid: child.pid }));
+  log("Blood worker host", child.pid);
+  process.exit(0);
+}
 if (mode === "start" || mode === "restart") {
   const s = createServer();
   await new Promise((r) => s.listen(0, "127.0.0.1", r));
@@ -381,42 +504,7 @@ try {
       await wait(800);
     }
   } else if (mode === "verify") {
-    for (const p of db().projects) {
-      assert.equal(git(p.root, "rev-parse", "HEAD"), p.head);
-      assert.equal(git(p.root, "show", ":value.txt"), "staged");
-      assert.equal(
-        readFileSync(join(p.root, "value.txt"), "utf8"),
-        "private source\n",
-      );
-      assert.equal(
-        git(p.root, "status", "--porcelain"),
-        "MM value.txt\n?? only-source.txt",
-      );
-      assert.equal(p.notes, "private " + p.name);
-    }
-    const checked = db().jobs.filter(
-      (j) => !j.planner && !j.removed && !j.archived,
-    );
-    assert(checked.length);
-    for (const j of checked) {
-      const path = join(dir, "wt", j.id);
-      assert.equal(
-        git(path, "symbolic-ref", "--short", "HEAD"),
-        "prism/" + j.id,
-      );
-      assert.equal(git(path, "rev-parse", "HEAD"), j.base);
-      assert(!existsSync(join(path, "only-source.txt")));
-      const value = j.title.split(" ")[1];
-      for (const f of ["value.txt", "verified.txt"])
-        assert.equal(readFileSync(join(path, f), "utf8").trim(), value);
-      assert.equal(existsSync(join(path, "steering.txt")), value === "ocean");
-      if (value === "ocean")
-        assert.equal(
-          readFileSync(join(path, "steering.txt"), "utf8").trim(),
-          "received",
-        );
-    }
-    log("verified worker count", checked.length);
+    verify();
   } else throw Error("Unrecognized validation step");
 } finally {
   await browser.close();
