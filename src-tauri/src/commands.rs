@@ -1,3 +1,4 @@
+use crate::routing::{Decision, Lane, Rules, Selection};
 use crate::{chat::Chat, core::Host, err, git, state::*, Result};
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -5,14 +6,35 @@ use tauri::State;
 #[derive(Serialize)]
 pub struct Snapshot {
     db: Db,
+    lanes: Vec<Lane>,
+    defaults: Rules,
     worktrees: std::path::PathBuf,
 }
 #[tauri::command]
 pub fn snapshot(host: State<Host>) -> Result<Snapshot> {
     Ok(Snapshot {
+        lanes: crate::routing::lanes(),
+        defaults: Rules::default(),
         db: host.db.lock().map_err(err)?.clone(),
         worktrees: host.dir.join("wt"),
     })
+}
+#[tauri::command]
+pub fn preview(
+    host: State<Host>,
+    project: String,
+    parent: Option<String>,
+    items: Vec<Item>,
+    choices: Vec<Option<String>>,
+    draft: Option<Rules>,
+) -> Result<Vec<Decision>> {
+    host.db.lock().map_err(err)?.preview(
+        &project,
+        parent.as_deref(),
+        &items,
+        &choices,
+        draft.as_ref(),
+    )
 }
 #[tauri::command]
 pub fn conversation(host: State<Host>, id: String) -> Result<Chat> {
@@ -52,7 +74,13 @@ pub enum Action {
     Approve {
         id: String,
         items: Vec<Item>,
-        route: Route,
+        selections: Vec<Selection>,
+        confirm_risk: bool,
+    },
+    SaveRules {
+        id: String,
+        revision: u64,
+        rules: Rules,
     },
     Reply {
         id: String,
@@ -64,6 +92,9 @@ pub enum Action {
         allow: bool,
     },
     Stop {
+        id: String,
+    },
+    Pause {
         id: String,
     },
     Retry {
@@ -211,7 +242,20 @@ fn apply(core: Host, action: Action) -> Result<String> {
             core.pump()?;
             return Ok(key);
         }
-        Approve { id, items, route } => core.change(|d| d.approve(&id, items, route))?,
+        Approve {
+            id,
+            items,
+            selections,
+            confirm_risk,
+        } => core.change(|d| d.approve_routes(&id, items, selections, confirm_risk))?,
+        SaveRules {
+            id,
+            revision,
+            rules,
+        } => {
+            core.change(|d| d.save_rules(&id, revision, rules))?;
+            return Ok(id);
+        }
         Reply { id, text } => {
             let _guard = core.git.lock().map_err(err)?;
             if core.active.lock().map_err(err)?.contains_key(&id) {
@@ -229,13 +273,12 @@ fn apply(core: Host, action: Action) -> Result<String> {
             core.stop(&id)?;
             return Ok(id);
         }
-        Retry { id } => core.change(|d| {
-            if d.job(&id)?.state != "Held" || d.job(&id)?.archived {
-                return Err("Only held tasks may be retried.".into());
-            }
-            d.update(&id, "Queued", "")?;
-            Ok(())
-        })?,
+        Pause { id } => {
+            let _queue = core.queue.lock().map_err(err)?;
+            core.change(|d| d.queue_hold(&id, true))?;
+            return Ok(id);
+        }
+        Retry { id } => core.change(|d| d.queue_hold(&id, false))?,
         Archive { id } => core.change(|d| {
             if d.job(&id)?.live() {
                 return Err("Stop this thread first.".into());

@@ -52,15 +52,40 @@ function describe(label, set) {
     gpuPeak: peak("gpu").toFixed(1),
   };
 }
-const workloads = [1, 2, 4].map((count) =>
-  describe(
-    count,
-    samples.filter((x) => x.workers === count),
-  ),
+const uiOnly = process.argv[3] === "--ui-only";
+if (uiOnly) {
+  assert(
+    !samples.some((x) => x.workers || x.running || x.cli || x.engine),
+    "UI-only session included worker activity",
+  );
+  console.log("UI-only idle measurement. No hosted load.");
+}
+const workloads = uiOnly
+  ? []
+  : [1, 2, 4].map((count) =>
+      describe(
+        count,
+        samples.filter((x) => x.workers === count),
+      ),
+    );
+for (const [i, sample] of samples.entries()) {
+  assert(
+    Object.values(sample).every((v) => Number.isFinite(v) && v >= 0) &&
+      sample.app > 0 &&
+      sample.processes > 0,
+    "Invalid process sample",
+  );
+  if (i) assert(sample.time > samples[i - 1].time, "Out-of-order samples");
+}
+const end = samples.findLastIndex(
+  (x) => x.running || x.workers || x.cli || x.engine,
 );
-const tail = samples.slice(
-  1 + samples.findLastIndex((x) => x.running || x.cli || x.engine),
-);
+const tail = samples.slice(end + 1);
+if (end >= 0 && tail.length)
+  assert(
+    tail[0].time - samples[end].time <= 3000,
+    "Missing worker exit samples",
+  );
 assert(
   tail.length && tail.at(-1).time - tail[0].time >= 75000,
   "Leave the window open for at least 75 seconds after the last worker.",
@@ -70,7 +95,20 @@ const idle = tail.filter((x) => {
   return elapsed >= 15000 && elapsed < 75000;
 });
 assert(idle.length >= 30, "Insufficient idle sampling");
+for (
+  let i = 1;
+  i < tail.length && tail[i - 1].time - tail[0].time < 75000;
+  i++
+) {
+  assert(tail[i].time - tail[i - 1].time <= 3000, "Gap in idle sampling");
+}
+const mean = idle.reduce((sum, x) => sum + x.total, 0) / idle.length;
+
 console.table([...workloads, describe("idle", idle)]);
+if (mean > 100) {
+  console.error("Idle private working set averaged over 100 MiB.");
+  process.exitCode = 1;
+}
 if (idle.some((x) => x.total >= 200)) {
   console.error("Idle working set reached 200 MiB.");
   process.exitCode = 1;

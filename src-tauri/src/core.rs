@@ -153,10 +153,21 @@ impl Core {
             prior.reverse();
             (p, prior.join("\n"))
         };
+        if job.route.local && p.routing.current.local_workers == crate::routing::LocalWorkers::Off {
+            return Err("Local workers are off for this project.".into());
+        }
         job.route.validate(
-            is_ai(job.followup.as_ref().unwrap_or(&job.prompt)),
+            p.routing.current.ai_project || is_ai(job.followup.as_ref().unwrap_or(&job.prompt)),
             job.planner,
         )?;
+        if !job.route.local && cfg!(feature = "live-fixtures") && job.route.model != "gpt-6-luna" {
+            return Err("Only GPT-6 Luna is enabled for live tests.".into());
+        }
+        if let Some(d) = &job.decision {
+            if d.target_cli != "codex" || d.blocked.is_some() || d.route != job.route {
+                return Err("The approved destination does not match this worker.".into());
+            }
+        }
         let codex = git::binary("codex")?;
         if codex.starts_with(&p.root) {
             return Err("Install Codex outside the project.".into());

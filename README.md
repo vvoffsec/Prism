@@ -2,7 +2,7 @@
 
 A Windows desktop workspace for coordinating coding tasks in separate Git worktrees. The Rust and Tauri 2 host manages Git, native processes, scheduling and local state. React renders the Vellum interface in WebView2.
 
-**Phase 1 for Windows.** Codex is the first supported CLI. See [live validation and load measurements](VALIDATION.md). Claude Code and Antigravity task adapters, automated reset handling, Kev routing and inline reviews are future work. This is an independent project.
+**Phase 2 in progress on Windows.** Codex is the execution backend. Project rules and per-task routing are available. Claude Code, Antigravity and special Daybreak access are preview-only. Kev inference, automatic continuation after a reset, natural-language rule changes and inline review are still pending. This is an independent project. See [validation and memory measurements](VALIDATION.md).
 
 ## Run locally
 
@@ -23,6 +23,15 @@ To build an unsigned local executable, run `npm run tauri -- build --no-bundle`.
 4. Each turn releases its worker slot. Reply with Enter, insert a newline with Shift+Enter, or stop a running turn. Replies resume the same session and model in the original checkout. Expand **Worktree and changes** to review the result. Inspect tracked and untracked files, review the work in your editor and commit wanted changes in the worker checkout. Accept a clean revision to release dependent tasks. Distinct dependency revisions require manual integration and replanning.
 5. Archive keeps files. Removing a verified clean checkout requires a separate confirmation and retains its branch. Prism never merges or pushes your tasks.
 
+## Project routing
+
+Open **Routing Rules** in a project or a proposed batch. Test an instruction against unsaved rules without launching a provider or touching Git. Rules match whole words or phrases in the task title and instructions, ignoring case and punctuation. The first enabled match wins. Unmatched tasks show the coordinator's plan model. Use a task's destination selector to override the suggestion before approval. A blocked match requires attention and never silently falls through to a different model.
+
+- The local worker control defaults to manual selection. Turn it off or allow rules to suggest the configured GGUF. Hosted GPT still coordinates planning. Mark AI development repositories explicitly. The current build excludes local models from AI development pending identity checks.
+- The rule editor stores a project revision and the previous settings. Restore previous returns the phrase list without changing project restrictions. Save changes to apply them to future decisions. Approved workers retain their destination and checkout.
+- The host rechecks the displayed decision, profile and rule version before accepting the batch. Sensitive keywords can require extra confirmation. These heuristics can miss cases. Review every destination and prompt. No additional review job starts automatically.
+- **Usage** shows dependencies, model and task state. Pause a queued task, return it to the queue, or retry a held preflight. Codex must confirm model availability and allowance before a hosted checkout starts.
+
 ## Operational limits
 
 - Project state, including prompts, replies, paths and private notes, is stored in plaintext under `%LOCALAPPDATA%\dev.prism.workspace`. Recent worker messages, commands, output and file edits are stored locally in plaintext under `chats`, capped at 160 entries and about 256 KiB of content per thread. Archived threads retain this history. Outputs can contain sensitive data. Protect the profile and avoid secrets in prompts and logs.
@@ -38,6 +47,7 @@ To build an unsigned local executable, run `npm run tauri -- build --no-bundle`.
 ```powershell
 npm run build
 npm test
+node --test tests/live/report.test.mjs
 npx playwright test
 ```
 

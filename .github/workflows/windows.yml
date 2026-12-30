@@ -22,6 +22,7 @@ jobs:
           node-version: 22
       - run: rustup show
       - run: npm ci
+      - run: node --test tests/live/report.test.mjs
       - run: npm run build
       - run: npx playwright test
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check

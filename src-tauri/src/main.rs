@@ -3,6 +3,7 @@
 mod chat;
 mod checks;
 mod git;
+mod routing;
 mod runner;
 mod state;
 type Result<T> = std::result::Result<T, String>;
@@ -108,6 +109,7 @@ fn main() {
             act,
             snapshot,
             conversation,
+            commands::preview,
             memory_hint
         ])
         .run(tauri::generate_context!())

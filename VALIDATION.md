@@ -1,8 +1,16 @@
-# Phase 1 validation
+# Prism validation
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
-## Worker chat
+## Phase 2 routing and queue
+
+A seeded release build exercised the real Windows WebView2 and Tauri commands. The test saved a project rule, checked the AI project exclusion, disabled local workers, previewed a blocked browser assignment and selected the existing plan model manually. The plan stayed unapproved, no worker was created and the test made no model calls. Offline tests also cover revision conflicts, manual overrides, high-risk confirmation, profile changes, unknown destinations, preview-only lanes, per-project persistence, blocked mixed batches and pausing a dependent queue.
+
+The UI-only idle check began immediately after the routing test. In the standard 15–75 second window, 97 samples averaged 72.1 MiB of private working set and peaked at 143.6 MiB. Mean private commit was 227.0 MiB. The same build has not yet been measured under hosted load.
+
+The regression threshold is **100 MiB mean private working set** across Prism and its children in that window. A sample reaching 200 MiB also fails. CI exercises the reporting logic with synthetic readings. Actual memory sampling is a separate Windows test. Keep UI-only and post-worker results separate.
+
+## Phase 1 worker chat
 
 The chat release was tested on Windows with a seeded plan and one hosted GPT-6 Luna worker at low effort. The worker changed a fixture file and ran a Node assertion. The resulting marker, original base and worker branch were independently checked. After a desktop restart, a follow-up resumed the same Codex thread and checkout. A more precise follow-up produced the expected eight-letter marker. All six source repositories retained their staged, unstaged and untracked files and private notes.
 
@@ -10,7 +18,18 @@ The run exposed two issues. Windows could temporarily block an atomic log replac
 
 Offline checks cover four concurrent bounded chat logs, single-use and thread-scoped decisions, rejected incomplete actions, session and route validation, interrupted output, Windows file contention and duplicate sends. Edge tests simulate approvals, command output, edits, follow-ups, preserved drafts, both themes and compact layouts from 830 × 560 through 1440 × 900. At 1240 × 780 the top bar is 44 CSS pixels, the workspace heading 54, activity rows 30 and the empty reply composer 86.
 
-The full hosted parallel load test and local inference were not repeated for this chat release. All terminal measurements below describe earlier builds.
+### Hosted load on chat build c2adf20
+
+A separate GPT-6 Luna run at low effort completed two workers, one directed follow-up and four concurrent workers in one visible window. All six workers passed their checkout and content assertions, all six original repositories kept their private changes, and the same window reopened a conversation and accepted an unsent draft after sampling.
+
+| Interval | Samples | Mean resident MiB | Peak resident MiB | Mean private commit MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Four workers including CLI processes | 29 | 655.6 | 957.1 | 847.0 |
+| 0–60 seconds after exit | 99 | 106.9 | 190.1 | 260.3 |
+| 15–75 seconds after exit | 99 | 69.2 | 139.4 | 258.7 |
+| 75–135 seconds after exit | 98 | 25.1 | 29.4 | 259.6 |
+
+The private working set first dropped below 100 MiB at 40.7 seconds. Commit remained higher. The recording passed the Phase 2 regression check. No local inference was measured. All terminal measurements below describe earlier builds.
 
 ## Historical terminal execution
 

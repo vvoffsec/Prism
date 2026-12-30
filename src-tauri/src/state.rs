@@ -41,6 +41,8 @@ pub struct Project {
     pub seen: u64,
     pub notes: String,
     pub limit: usize,
+    #[serde(default)]
+    pub routing: crate::routing::Policy,
 }
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 pub struct Route {
@@ -56,7 +58,7 @@ impl Route {
         if self.local {
             if ai || planner {
                 return Err(
-                    "Use hosted GPT for coordination and AI development in Phase 1.".into(),
+                    "Use hosted GPT for coordination and AI development until local model identity is verified.".into(),
                 );
             }
             if !self.engine.as_ref().is_some_and(|p| {
@@ -127,6 +129,8 @@ pub struct Job {
     pub title: String,
     pub prompt: String,
     pub route: Route,
+    #[serde(default)]
+    pub decision: Option<crate::routing::Decision>,
     pub base: String,
     pub after: Vec<String>,
     pub planner: bool,
@@ -288,52 +292,6 @@ impl Db {
         j.detail = detail.into();
         Ok(j)
     }
-    pub fn approve(&mut self, parent: &str, items: Vec<Item>, route: Route) -> Result<()> {
-        let p = self.job(parent)?.clone();
-        if !p.planner || p.approved || p.archived || p.plan.is_none() || items.is_empty() {
-            return Err("This plan cannot be launched twice or without tasks.".into());
-        }
-        let plan = Plan {
-            reply: String::new(),
-            tasks: items,
-        };
-        plan.check()?;
-        if !route.local && route != p.route {
-            return Err("Hosted workers must use the displayed plan model.".into());
-        }
-        route.validate(
-            is_ai(&p.prompt)
-                || plan
-                    .tasks
-                    .iter()
-                    .any(|t| is_ai(&t.title) || is_ai(&t.prompt)),
-            false,
-        )?;
-        if route.local && (route.engine != self.engine || route.weights != self.weights) {
-            return Err("Recheck your local model selection.".into());
-        }
-        let original = self.update(parent, "Dispatched", "Batch approved")?;
-        original.approved = true;
-        original.plan.as_mut().unwrap().tasks = plan.tasks.clone();
-        let ids: Vec<_> = plan.tasks.iter().map(|_| id()).collect();
-        for (i, t) in plan.tasks.into_iter().enumerate() {
-            self.jobs.push(Job {
-                id: ids[i].clone(),
-                parent: parent.into(),
-                project: p.project.clone(),
-                route: route.clone(),
-                title: t.title,
-                prompt: t.prompt,
-                base: p.base.clone(),
-                after: t.after.iter().map(|n| ids[*n].clone()).collect(),
-                state: "Queued".into(),
-                at: now(),
-                event: self.revision,
-                ..Job::default()
-            });
-        }
-        Ok(())
-    }
     pub fn reply(&mut self, id: &str, text: String) -> Result<()> {
         let j = self.job(id)?;
         if j.planner
@@ -350,9 +308,23 @@ impl Db {
         if text.trim().is_empty() || text.len() > 8000 || text.contains('\0') {
             return Err("Enter a message up to 8,000 bytes.".into());
         }
-        j.route.validate(is_ai(&text), false)?;
+        let restricted = j.route.local && self.project(&j.project)?.routing.current.ai_project;
+        j.route.validate(is_ai(&text) || restricted, false)?;
         let j = self.update(id, "Queued", "Follow-up queued")?;
         j.followup = Some(text);
+        Ok(())
+    }
+    pub fn queue_hold(&mut self, id: &str, pause: bool) -> Result<()> {
+        let j = self.job(id)?;
+        let (from, to, reason) = if pause {
+            ("Queued", "Held", "Paused by you")
+        } else {
+            ("Held", "Queued", "Waiting for a worker slot")
+        };
+        if j.archived || j.removed || j.state != from {
+            return Err("This task has left the queue or changed state.".into());
+        }
+        self.update(id, to, reason)?;
         Ok(())
     }
     pub fn next(&self) -> Option<String> {
@@ -412,6 +384,21 @@ pub fn is_ai(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn approve(db: &mut Db, items: Vec<Item>, route: Route) -> Result<()> {
+        let choices = vec![None; items.len()];
+        let selections = db
+            .preview("a", Some("plan"), &items, &choices, None)?
+            .into_iter()
+            .map(|mut expected| {
+                expected.route = route.clone();
+                crate::routing::Selection {
+                    choice: None,
+                    expected,
+                }
+            })
+            .collect();
+        db.approve_routes("plan", items, selections, false)
+    }
     fn fixture() -> (Db, Route, Vec<Item>) {
         let mut db = Db {
             version: 1,
@@ -426,10 +413,11 @@ mod tests {
             id: "plan".into(),
             project: "a".into(),
             route: Route {
-                model: "gpt-test".into(),
+                model: "gpt-6-luna".into(),
                 ..Default::default()
             },
             planner: true,
+            state: "Proposed".into(),
             plan: Some(Plan::default()),
             ..Default::default()
         });
@@ -443,7 +431,7 @@ mod tests {
         (
             db,
             Route {
-                model: "gpt-test".into(),
+                model: "gpt-6-luna".into(),
                 ..Default::default()
             },
             items,
@@ -452,7 +440,7 @@ mod tests {
     #[test]
     fn deferred_updates_and_offline_checks_do_not_change_work() {
         let (mut db, route, items) = fixture();
-        db.approve("plan", items, route).unwrap();
+        approve(&mut db, items, route).unwrap();
         db.jobs[1].state = "Running".into();
         db.jobs[3].state = "Held".into();
         let jobs = serde_json::to_vec(&db.jobs).unwrap();
@@ -494,20 +482,20 @@ mod tests {
             model: "prism-gguf".into(),
             ..Default::default()
         };
-        assert!(db.approve("plan", items.clone(), local).is_err());
+        assert!(approve(&mut db, items.clone(), local).is_err());
         let changed = Route {
             model: "gpt-other".into(),
             ..r
         };
-        assert!(db.approve("plan", items, changed).is_err());
+        assert!(approve(&mut db, items, changed).is_err());
         assert_eq!(db.jobs.len(), 1);
         assert!(!db.jobs[0].approved);
     }
     #[test]
     fn approve_once_and_wait_for_commit() {
         let (mut db, r, items) = fixture();
-        db.approve("plan", items.clone(), r.clone()).unwrap();
-        assert!(db.approve("plan", items, r).is_err());
+        approve(&mut db, items.clone(), r.clone()).unwrap();
+        assert!(approve(&mut db, items, r).is_err());
         assert_eq!(db.jobs.len(), 4);
         for n in [1, 2] {
             assert_eq!(db.next(), Some(db.jobs[n].id.clone()));
@@ -523,7 +511,7 @@ mod tests {
     fn reject_cycle_and_wrong_destination() {
         let (mut db, r, mut items) = fixture();
         items[0].after = vec![2];
-        assert!(db.approve("plan", items, r).is_err());
+        assert!(approve(&mut db, items, r).is_err());
         assert_eq!(db.jobs.len(), 1);
         assert!(is_ai("Build an LLM router"));
         assert!(Route {
@@ -548,7 +536,7 @@ mod tests {
             id: "b".into(),
             ..Default::default()
         });
-        db.approve("plan", items, r).unwrap();
+        approve(&mut db, items, r).unwrap();
         db.jobs[1].state = "Running".into();
         let dir = tempfile::tempdir().unwrap();
         db.save(dir.path()).unwrap();

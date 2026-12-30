@@ -204,6 +204,45 @@ try {
       );
       log("WebView2 acknowledged normal memory target");
     }
+  } else if (mode === "rules") {
+    // Exercise packaged IPC with a seed only. Never press Plan or Approve.
+    const initial = db();
+    assert.equal(initial.jobs.length, 1);
+    const seed = initial.jobs[0];
+    assert.equal(seed.detail, "Fixture plan");
+    assert.equal(seed.state, "Proposed");
+    assert.equal(seed.route.model, testModel);
+    await all();
+    await repo();
+    const batch = page.locator(".batch");
+    const drawer = page.getByRole("dialog");
+    await batch.getByRole("button", { name: "Routing Rules" }).click();
+    await drawer.getByLabel("AI development project").check();
+    await drawer.getByLabel("Test a task").fill("Review architecture");
+    await drawer.getByText(/This destination is excluded/).waitFor();
+    await drawer.getByLabel("Local workers").selectOption("off");
+    await drawer.getByLabel("Rule 1 destination").selectOption("coordinator");
+    await drawer.getByLabel("Rule 1 phrases").fill("verify the test file");
+    await drawer.getByRole("button", { name: "Save rules" }).click();
+    await batch.getByText(/Rule 1 ·/).waitFor();
+    const field = batch.getByLabel("Instructions 1");
+    await field.fill("Run browser automation");
+    await batch.getByText(/Antigravity execution is not enabled/).waitFor();
+    assert(await batch.getByRole("button", { name: /Approve/ }).isDisabled());
+    await batch.getByLabel("Destination 1").selectOption("coordinator");
+    await batch.getByText("Manual", { exact: true }).waitFor();
+    assert(await batch.getByRole("button", { name: /Approve/ }).isEnabled());
+    const saved = db();
+    const project = saved.projects.find((p) => p.id === seed.project);
+    assert.equal(project.routing.current.local_workers, "off");
+    assert.equal(project.routing.current.ai_project, true);
+    assert.equal(project.routing.revision, 1);
+    assert.equal(saved.jobs.length, 1);
+    assert.equal(saved.jobs[0].state, "Proposed");
+    assert.equal(existsSync(join(dir, "wt", seed.id)), false);
+    log(
+      "Project rules saved, policy blocks enforced, manual choice ready. No tasks launched.",
+    );
   } else if (mode === "plan") {
     const n = Number(process.argv[3]);
     assert([1, 2, 4].includes(n));

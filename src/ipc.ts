@@ -8,7 +8,40 @@ export type Project = {
   notes: string;
   seen: number;
   limit: number;
+  routing: { revision: number; current: Rules; previous: Rules | null };
 };
+export type Lane = {
+  id: string;
+  cli: string;
+  label: string;
+  model: string;
+  unavailable: string | null;
+};
+export type Rule = { phrases: string; mode: string; enabled: boolean };
+export type Rules = {
+  rows: Rule[];
+  ai_project: boolean;
+  local_workers: "off" | "manual" | "rules";
+};
+export type Decision = {
+  target_cli: string;
+  mode: string;
+  route: Route;
+  source: "manual" | "rule" | "default";
+  revision: number;
+  reason: string;
+  blocked: string | null;
+  risk_level: "low" | "medium" | "high";
+  needs_security_audit: boolean;
+  confidence: number | null;
+};
+export const preview = (
+  project: string,
+  parent: string | null,
+  items: Item[],
+  choices: (string | null)[],
+  draft: Rules | null,
+) => invoke<Decision[]>("preview", { project, parent, items, choices, draft });
 export type Item = { title: string; prompt: string; after: number[] };
 export type Route = {
   model: string;
@@ -28,6 +61,7 @@ export type Job = {
   session?: string | null;
   followup?: string | null;
   route: Route;
+  decision?: Decision | null;
   base: string;
   at: number;
   event: number;
@@ -61,18 +95,37 @@ export type DB = {
     windows: [number, number | null, number | null][];
   };
 };
-export type Snapshot = { db: DB; worktrees: string };
+export type Snapshot = {
+  defaults: Rules;
+  lanes: Lane[];
+  db: DB;
+  worktrees: string;
+};
 export type Action =
   | { kind: "add" | "usage" | "updates" | "engine" | "weights" }
   | {
       kind:
-        "open" | "stop" | "inspect" | "archive" | "retry" | "remove" | "accept";
+        | "open"
+        | "pause"
+        | "stop"
+        | "inspect"
+        | "archive"
+        | "retry"
+        | "remove"
+        | "accept";
       id: string;
     }
   | { kind: "theme"; dark: boolean }
   | { kind: "settings"; id: string; notes: string; limit: number }
   | { kind: "plan"; id: string; prompt: string; model: string; base: string }
-  | { kind: "approve"; id: string; items: Item[]; route: Route }
+  | {
+      kind: "approve";
+      id: string;
+      items: Item[];
+      selections: { choice: string | null; expected: Decision }[];
+      confirm_risk: boolean;
+    }
+  | { kind: "saveRules"; id: string; revision: number; rules: Rules }
   | { kind: "reply"; id: string; text: string }
   | { kind: "decide"; id: string; token: string; allow: boolean }
   | { kind: "later"; name: string };

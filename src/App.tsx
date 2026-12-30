@@ -12,7 +12,7 @@ import {
   ArrowLeft,
   ArrowUpRight,
   ArrowUp,
-  ArrowRight,
+  ListOrdered,
   Plus,
   FolderOpen,
   GitBranch,
@@ -48,10 +48,14 @@ import {
   type Project,
   type Snapshot,
 } from "./ipc";
+import { RuleEditor, RoutedBatch } from "./Routing";
 import "./styles.css";
 const WorkerChat = lazy(() => import("./WorkerChat"));
-type Panel = "Usage" | "Updates" | "Project settings" | "Local model";
+type Panel =
+  "Routing Rules" | "Usage" | "Updates" | "Project settings" | "Local model";
 type Ctx = {
+  lanes: Snapshot["lanes"];
+  defaults: Snapshot["defaults"];
   db: DB;
   busy: boolean;
   run: (a: Action) => Promise<string | undefined>;
@@ -178,7 +182,18 @@ function App() {
   ).length;
   const dark = db.theme === "dark";
   return (
-    <AppContext.Provider value={{ db, busy, run, open, add, show }}>
+    <AppContext.Provider
+      value={{
+        db,
+        busy,
+        run,
+        open,
+        add,
+        show,
+        lanes: data.lanes,
+        defaults: data.defaults,
+      }}
+    >
       <div className="app">
         <header className="flex items-center gap-2">
           <button className="brand" onClick={() => open("")}>
@@ -453,7 +468,11 @@ function Workspace({
             <span className="truncate">{x.name}</span>
           </button>
         ))}
-        <button className="mt-auto" onClick={() => show("Project settings")}>
+        <button className="mt-auto" onClick={() => show("Routing Rules")}>
+          <ListOrdered />
+          Routing Rules
+        </button>
+        <button onClick={() => show("Project settings")}>
           <Settings2 />
           Project settings
         </button>
@@ -632,86 +651,18 @@ function Workspace({
   );
 }
 function Batch({ j }: { j: Job }) {
-  const { run, busy, db, show } = useApp();
-  const [items, set] = useState(j.plan!.tasks),
-    [local, toggle] = useState(false);
+  const { db, run, busy, lanes, show } = useApp();
+  const p = db.projects.find((p) => p.id === j.project)!;
   return (
-    <section className="batch">
-      <h2>Proposed tasks</h2>
-      {items.map((t, i) => (
-        <div className="task" key={i}>
-          <input
-            aria-label={"Task " + (i + 1)}
-            value={t.title}
-            onChange={(e) =>
-              set(
-                items.map((x, n) =>
-                  i === n ? { ...x, title: e.target.value } : x,
-                ),
-              )
-            }
-          />
-          <textarea
-            aria-label={"Instructions " + (i + 1)}
-            value={t.prompt}
-            onChange={(e) =>
-              set(
-                items.map((x, n) =>
-                  i === n ? { ...x, prompt: e.target.value } : x,
-                ),
-              )
-            }
-          />
-          <small>
-            Task {i + 1} ·{" "}
-            {t.after.length
-              ? "After " + t.after.map((n) => n + 1).join(", ")
-              : "Independent"}
-          </small>
-        </div>
-      ))}
-      <div className="row wrap">
-        <select
-          aria-label="Worker destination"
-          value={local ? "local" : "hosted"}
-          onChange={(e) => toggle(e.target.value === "local")}
-        >
-          <option value="hosted">Hosted · {j.route.model}</option>
-          <option value="local">Local · GGUF (experimental)</option>
-        </select>
-        {local && (
-          <button onClick={() => show("Local model")}>Configure</button>
-        )}
-      </div>
-      <small>
-        {local
-          ? db.weights || "Select a model first."
-          : "Codex receives each task and its isolated checkout."}{" "}
-        Base {j.base.slice(0, 7)}
-      </small>
-      <button
-        className="primary"
-        disabled={busy || (local && (!db.weights || !db.engine))}
-        onClick={() =>
-          run({
-            kind: "approve",
-            id: j.id,
-            items,
-            route: local
-              ? {
-                  model: "prism-gguf",
-                  local,
-                  engine: db.engine,
-                  weights: db.weights,
-                }
-              : j.route,
-          })
-        }
-      >
-        Approve {items.length} {items.length === 1 ? "task" : "tasks"}{" "}
-        <ArrowRight />
-      </button>
-    </section>
+    <RoutedBatch
+      j={j}
+      p={p}
+      db={db}
+      run={run}
+      busy={busy}
+      lanes={lanes}
+      show={show}
+    />
   );
 }
 function Thread({
@@ -745,6 +696,12 @@ function Thread({
           </button>
         )}
       </div>
+      {j.decision && (
+        <small>
+          {j.decision.reason} · {j.decision.mode} · Revision{" "}
+          {j.decision.revision}
+        </small>
+      )}
       {j.planner && <p className="summary">{j.prompt}</p>}
       {j.planner && <p className="quiet">{j.detail}</p>}
       {j.after.length > 0 && (
@@ -868,7 +825,7 @@ function Drawer({
   error: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const { db, run, busy, show } = useApp();
+  const { db, run, busy, show, lanes, defaults } = useApp();
   const [limit, setLimit] = useState(p?.limit || 2),
     [notes, setNotes] = useState(p?.notes || "");
   useEffect(() => {
@@ -877,6 +834,7 @@ function Drawer({
   return (
     <dialog
       ref={ref}
+      className={title === "Routing Rules" ? "rulesPanel" : undefined}
       onCancel={close}
       onClick={(e) => {
         if (e.target === ref.current) close();
@@ -893,6 +851,17 @@ function Drawer({
           <p className="warn" role="alert">
             {error}
           </p>
+        )}
+        {title === "Routing Rules" && p && (
+          <RuleEditor
+            p={p}
+            db={db}
+            lanes={lanes}
+            defaults={defaults}
+            busy={busy}
+            run={run}
+            close={close}
+          />
         )}
         {title === "Usage" && (
           <>
@@ -931,7 +900,7 @@ function Drawer({
               <RefreshCw />
               Check usage
             </button>
-            <h3>Waiting</h3>
+            <h3>Task queue</h3>
             {db.jobs
               .filter((j) => active(j) && ["Queued", "Held"].includes(j.state))
               .map((j) => (
@@ -1026,6 +995,10 @@ function Drawer({
             >
               Save settings
             </button>
+            <button onClick={() => show("Routing Rules")}>
+              <ListOrdered />
+              Routing Rules <ChevronRight />
+            </button>
             <button onClick={() => show("Local model")}>
               Local model <ChevronRight />
             </button>
@@ -1060,12 +1033,40 @@ function Drawer({
   );
 }
 function Pending({ j }: { j: Job }) {
-  const { open } = useApp();
+  const { open, db, busy, run } = useApp();
+  const blockers = j.after
+    .map((id) => db.jobs.find((x) => x.id === id))
+    .filter((x) => x?.state !== "Accepted");
+  const project = db.projects.find((p) => p.id === j.project);
+  const queued = j.state === "Queued";
   return (
-    <button className="pending" onClick={() => open(j.project, j.id)}>
-      {label(j)} · {j.state}
-      <ChevronRight />
-    </button>
+    <section className="queueEntry">
+      <small>
+        {project?.name} · {j.route.local ? "Local" : j.route.model} · {j.state}
+      </small>
+      <button onClick={() => open(j.project, j.id)}>
+        {label(j)} <ChevronRight />
+      </button>
+      <p>
+        {!queued
+          ? j.detail
+          : blockers.length
+            ? "Waiting for approval of " +
+              blockers.map((x) => x?.title ?? "missing task").join(", ")
+            : "Waiting for a worker slot"}
+      </p>
+      <button
+        className="outline"
+        disabled={busy}
+        onClick={() => run({ kind: queued ? "pause" : "retry", id: j.id })}
+      >
+        {queued
+          ? "Pause"
+          : j.detail === "Paused by you"
+            ? "Return to queue"
+            : "Retry check"}
+      </button>
+    </section>
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);

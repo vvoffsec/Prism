@@ -834,3 +834,109 @@ details[open] > summary > svg:last-child {
     padding-top: 7px;
   }
 }
+.batchTitle {
+  width: 100%;
+}
+.taskRoute {
+  gap: 8px;
+}
+.taskRoute select {
+  font-size: 12px;
+  max-width: 100%;
+  padding: 3px 6px;
+  min-height: 26px;
+}
+.taskRoute small {
+  white-space: normal;
+}
+.routeModel {
+  font-family: Consolas, monospace;
+}
+.rulesPanel {
+  width: min(474px, 96vw);
+}
+.rulesPanel .drawer {
+  padding-bottom: 0;
+  gap: 14px;
+}
+.rulesPanel .drawer h3 {
+  margin: 0 0 4px;
+}
+.ruleList li {
+  border-top: 1px solid var(--line);
+  padding: 8px 0 6px;
+}
+.ruleList select {
+  flex: 1;
+}
+.ruleList button {
+  padding: 6px;
+}
+.ruleList textarea,
+.ruleTest textarea {
+  margin-top: 6px;
+  resize: vertical;
+  field-sizing: content;
+  min-height: 32px;
+  max-height: 130px;
+}
+.ruleList input,
+.checkLine input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  flex: none;
+}
+.ruleOptions,
+.ruleTest {
+  display: grid;
+  gap: 4px;
+}
+.ruleOptions small {
+  margin: 0 0 4px 23px;
+}
+.drawer label.checkLine,
+.checkLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  min-height: 26px;
+}
+.ruleTest {
+  border-top: 1px solid var(--line);
+  padding: 14px 0 6px;
+}
+.ruleTest b {
+  color: var(--accent);
+}
+.ruleFooter {
+  position: sticky;
+  bottom: 0;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+  padding: 10px 0 14px;
+}
+.rulesPanel {
+  scroll-padding-bottom: 72px;
+}
+.rulesPanel .drawer .localChoice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ruleTest {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 14px;
+}
+.queueEntry {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.queueEntry button:not(.outline) {
+  padding: 4px 0;
+  color: var(--ink);
+}
+.queueEntry .outline {
+  margin-top: 8px;
+}

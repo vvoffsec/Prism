@@ -1,6 +1,49 @@
 import { test, expect, Page } from "@playwright/test";
 async function fixture(page: Page, empty = false) {
   await page.addInitScript((empty) => {
+    const lanes = [
+      ["coordinator", "Plan model", ""],
+      ["codex-luna", "GPT-6 Luna", "gpt-6-luna"],
+      ["codex-astra", "GPT-6.3 Astra", "gpt-6.3-astra"],
+      ["codex-daybreak", "Sol · Daybreak Blue", "gpt-6-sol"],
+      ["claude-cvp", "Opus · CVP", "claude-opus-5-6"],
+      ["antigravity", "Gemini · Neon", "gemini-4-neon-medium"],
+      ["local/gguf", "Local GGUF", "prism-gguf"],
+    ].map(([id, label, model], i) => ({
+      id,
+      label,
+      model,
+      cli: i === 4 ? "claude" : i === 5 ? "agy" : "codex",
+      unavailable: i >= 3 && i <= 5 ? "Preview only" : null,
+    }));
+    const defaults = {
+      local_workers: "manual",
+      ai_project: false,
+      rows: [
+        {
+          enabled: true,
+          mode: "codex-daybreak",
+          phrases: "threat model, threat modeling, verify security patch",
+        },
+        {
+          enabled: true,
+          mode: "codex-astra",
+          phrases:
+            "algorithm verification, prove correctness, mathematical proof, second opinion",
+        },
+        {
+          enabled: true,
+          mode: "antigravity",
+          phrases:
+            "browser automation, browser test, browser tests, web research",
+        },
+        {
+          enabled: true,
+          mode: "claude-cvp",
+          phrases: "multi-file refactor, architecture, code audit",
+        },
+      ],
+    };
     const projects = [
       "Atlas",
       "Field notes",
@@ -14,6 +57,11 @@ async function fixture(page: Page, empty = false) {
       root: "C:\\Projects\\" + name,
       notes: "",
       limit: 2,
+      routing: {
+        revision: 0,
+        current: defaults,
+        previous: null as typeof defaults | null,
+      },
       seen: 1,
       head: "c6e893a71",
     }));
@@ -102,6 +150,11 @@ async function fixture(page: Page, empty = false) {
     const decisions: any[] = [];
     Object.assign(window, {
       hints,
+      holdFixture: () => {
+        db.jobs[1].state = "Queued";
+        db.revision++;
+        events.changed({});
+      },
       decisions,
       approveChat: () => {
         chat.requests = [
@@ -122,11 +175,54 @@ async function fixture(page: Page, empty = false) {
         transformCallback: (f: any) => f,
         invoke: async (cmd: string, a: any) => {
           if (cmd === "snapshot")
-            return structuredClone({ db, worktrees: "C:\\Prism\\wt" });
+            return structuredClone({
+              db,
+              lanes,
+              defaults,
+              worktrees: "C:\\Prism\\wt",
+            });
           if (cmd === "plugin:event|listen") events[a.event] = a.handler;
           if (cmd === "conversation") return structuredClone(chat);
           if (cmd === "memory_hint") hints.push(a.idle);
+          if (cmd === "preview") {
+            const policy = projects[0].routing;
+            return a.items.map((t: any, i: number) => {
+              const rule = (a.draft ?? policy.current).rows.find(
+                (r: any) =>
+                  r.enabled &&
+                  r.phrases
+                    .split(",")
+                    .some((phrase: string) =>
+                      t.prompt.toLowerCase().includes(phrase.trim()),
+                    ),
+              );
+              const choice = a.choices[i];
+              const mode = choice || rule?.mode || "coordinator";
+              const lane = lanes.find((l) => l.id === mode)!;
+              return {
+                source: choice ? "manual" : rule ? "rule" : "default",
+                mode,
+                target_cli: lane.cli,
+                route: {
+                  model: lane.model || "gpt-6-luna",
+                  local: mode === "local/gguf",
+                },
+                reason: rule ? "Rule match" : "Plan model",
+                revision: policy.revision,
+                risk_level: t.prompt.includes("permissions") ? "high" : "low",
+                blocked: lane.unavailable,
+                needs_security_audit: false,
+                confidence: null,
+              };
+            });
+          }
           if (cmd === "act") {
+            if (a.action.kind === "saveRules") {
+              const policy = projects[0].routing;
+              policy.previous = policy.current;
+              policy.current = structuredClone(a.action.rules);
+              policy.revision++;
+            }
             if (a.action.kind === "decide") {
               decisions.push(a.action);
               chat.requests = [];
@@ -144,6 +240,13 @@ async function fixture(page: Page, empty = false) {
                   models: ["gpt-6-luna"],
                 },
               });
+            if (["retry", "pause"].includes(a.action.kind)) {
+              const target = db.jobs.find((j) => j.id === a.action.id)!;
+              target.state = a.action.kind === "retry" ? "Queued" : "Held";
+              Object.assign(target, {
+                detail: target.state === "Held" ? "Paused by you" : "Waiting",
+              });
+            }
             if (a.action.kind === "stop")
               db.jobs.find((j) => j.id === a.action.id)!.state = "Stopped";
             if (a.action.kind === "theme")
@@ -235,6 +338,7 @@ test("worker conversation, activity, permission and follow-up", async ({
   await page.locator(".story").first().click();
   await page.getByLabel("Message coordinator").fill("Preserve this draft");
   await expect(page.getByText("Proposed tasks")).toBeVisible();
+  await expect(page.getByText("Approve 2 tasks")).toBeEnabled();
   await expect(page.getByText("Approve 2 tasks")).toBeInViewport({ ratio: 1 });
   await page.screenshot({ path: "test-results/project.png" });
   await page.getByLabel("Task 1", { exact: true }).fill("New index");
@@ -327,4 +431,64 @@ test("worker conversation, activity, permission and follow-up", async ({
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Updates" }).click();
   await expect(page.getByText("Check again")).toBeVisible();
+});
+test("routing rules preview, ordered changes, manual choice and risk review", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.locator(".story").first().click();
+  const batch = page.locator(".batch");
+  const rules = batch.getByRole("button", { name: "Routing Rules" });
+  await rules.click();
+  const drawer = page.getByRole("dialog");
+  await expect(drawer.locator(".ruleTest b")).toHaveText("GPT-6.3 Astra");
+  await page.screenshot({ path: "test-results/rules.png" });
+  await drawer.getByRole("button", { name: "Move rule 2 up" }).click();
+  await expect(drawer.getByLabel("Rule 1 destination")).toHaveValue(
+    "codex-astra",
+  );
+  await drawer.getByLabel("Enable rule 1").uncheck();
+  await expect(drawer.locator(".ruleTest b")).toHaveText("Plan model");
+  await drawer.getByRole("button", { name: "Add rule" }).click();
+  await drawer.getByLabel("Rule 5 destination").selectOption("codex-luna");
+  await drawer.getByLabel("Rule 5 phrases").fill("local index");
+  await drawer.getByLabel("Test a task").fill("Build a local index");
+  await expect(drawer.locator(".ruleTest b")).toHaveText("GPT-6 Luna");
+  await drawer.getByText("Save rules").click();
+  await expect(batch.locator(".task").first()).toContainText("Rule match");
+  await rules.click();
+  await drawer.getByText("Restore previous").click();
+  await drawer.getByText("Save rules").click();
+  const text = batch.getByLabel("Instructions 1");
+  await text.fill("Run browser automation");
+  await expect(batch.getByText("Preview only", { exact: true })).toBeVisible();
+  const approve = batch.getByText("Approve 2 tasks");
+  await expect(approve).toBeDisabled();
+  await batch.getByLabel("Destination 1").selectOption("codex-luna");
+  await expect(approve).toBeEnabled();
+  await text.fill("Document permissions");
+  await expect(approve).toBeDisabled();
+  await batch.getByRole("checkbox").check();
+  await expect(approve).toBeEnabled();
+  await page.getByLabel("Use light Vellum").click();
+  await page.setViewportSize({ width: 830, height: 560 });
+  await rules.click();
+  await drawer.getByLabel("Test a task").fill("Run browser automation");
+  await expect(drawer.locator(".ruleTest b")).toHaveText("Gemini · Neon");
+  await drawer.locator(".ruleTest").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "test-results/rules-light.png" });
+  expect(
+    await drawer.evaluate((e) => e.scrollWidth <= e.clientWidth),
+  ).toBeTruthy();
+});
+test("queue controls hold and return a waiting task", async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => (window as any).holdFixture());
+  await page.getByRole("button", { name: "Usage" }).click();
+  const queue = page.locator(".queueEntry");
+  await expect(queue).toContainText("Field notes");
+  await queue.getByText("Pause", { exact: true }).click();
+  await expect(queue).toContainText("Paused by you");
+  await queue.getByText("Return to queue").click();
+  await expect(queue).toContainText("Waiting for a worker slot");
 });

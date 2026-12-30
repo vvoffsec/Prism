@@ -19,6 +19,21 @@ node tests/live/desktop.mjs start --live
 
 Start the optional sampler in another PowerShell window with `./tests/live/sample.ps1 -Seconds 600`. It writes process-tree counters to a CSV under the test profile. Private working set sums count each process once. The CLI group includes children of the CLI. Dedicated and shared GPU allocations are reported separately from working set. Short-lived subprocesses between samples may be missed.
 
+## Verify project routing without a hosted turn
+
+Use a fresh dedicated build as above. Replace the start command with these commands. The opt-in flag selects the real test window. The seed supplies a proposed task. The rules test exercises preview, project restrictions, persistence, an unavailable lane and a manual selection. It never presses Plan or Approve. Run it once per fresh profile.
+
+```powershell
+node tests/live/desktop.mjs start --seed --live
+node tests/live/desktop.mjs rules --live
+./tests/live/sample.ps1 -Seconds 84
+$dir = Join-Path $env:LOCALAPPDATA 'dev.prism.phaseonetest'
+$appId = (Get-Content -Raw "$dir\driver.json" | ConvertFrom-Json).pid
+node tests/live/report.mjs "$dir\load-$appId.csv" --ui-only
+```
+
+Keep the window visible and untouched throughout sampling. The UI-only result measures idle behavior after this editor interaction. Run the full test below from a separate fresh profile to measure post-worker memory.
+
 ## Exercise a batch
 
 For a lower-cost single-worker check, add `--seed` to `start --live` in a fresh profile, skip planning, run `approve 1 ocean --live`, wait for Review, then use `steer` and `verify`. The seed supplies only the plan. Both worker turns still consume allowance.
@@ -54,4 +69,4 @@ $appId = (Get-Content -Raw "$dir\driver.json" | ConvertFrom-Json).pid
 node tests/live/report.mjs "$dir\load-$appId.csv"
 ```
 
-The report requires one-, two- and four-worker samples. It measures the minute starting 15 seconds after the last running job or observed CLI/engine process. A private working set of 200 MiB or higher in any sample of that minute fails the check. Commit and GPU allocations are separate. Check chat results and worktrees independently of this memory test.
+The report requires one-, two- and four-worker samples. It measures the minute starting 15 seconds after the last running job or observed CLI/engine process. The unrounded mean private working set must be at most 100 MiB. A single sample at or above 200 MiB, fewer than 30 samples or a sampling gap above three seconds also fails. Run `node --test tests/live/report.test.mjs` for the same synthetic threshold tests as CI. Commit and GPU allocations are separate. Check chat results and worktrees independently of this memory test.

@@ -45,8 +45,8 @@ while($clock.Elapsed.TotalSeconds -lt $Seconds){
     }
   }
   $db=Get-Content -LiteralPath (Join-Path $dir 'state.json') -Raw | ConvertFrom-Json
-  $sample.running=@($db.jobs|Where-Object state -eq 'Running').Count
-  $sample.workers=@($db.jobs|Where-Object {$_.state -eq 'Running' -and !$_.planner}).Count
+  $sample.running=@($db.jobs|Where-Object state -in 'Starting','Checking','Approval','Running').Count
+  $sample.workers=@($db.jobs|Where-Object {$_.state -in 'Approval','Running' -and !$_.planner}).Count
   [pscustomobject]$sample|Export-Csv -LiteralPath $path -Append
   Start-Sleep -Milliseconds 450
 }

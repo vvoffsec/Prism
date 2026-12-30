@@ -4,6 +4,7 @@
   "windows": ["main"],
   "permissions": [
     "allow-snapshot",
+    "allow-preview",
     "allow-act",
     "allow-conversation",
     "allow-memory-hint",
