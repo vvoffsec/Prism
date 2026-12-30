@@ -134,7 +134,7 @@ fn probe(home: &Path, route: Route, c: &chat::Control, pipes: chat::Pipes) -> Re
         }
         let result = worker
             .join()
-            .map_err(|_| "Test worker stopped unexpectedly.")?;
+            .map_err(|_| "The test stopped unexpectedly.")?;
         if let Some(reason) = stop {
             return Err(reason.into());
         }
@@ -177,7 +177,7 @@ fn verify(wt: &Path, token: &str, log: &chat::Chat) -> Result<()> {
         ],
     )?;
     if !log.entries.iter().any(|e| e.kind == "command") {
-        return Err("The worker never ran a shell command. A text reply alone cannot pass.".into());
+        return Err("The model never ran a shell command. A text reply alone cannot pass.".into());
     }
     let file = wt.join("fruit.txt");
     if !file.exists() {

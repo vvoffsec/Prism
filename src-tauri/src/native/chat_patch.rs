@@ -93,7 +93,7 @@ struct Load {
 pub(super) struct Cache(RefCell<Option<Load>>);
 impl Cache {
     pub(super) fn pick(&mut self, arg: &str) -> Result<()> {
-        let load = self.0.get_mut().as_mut().ok_or("Reopen the thread.")?;
+        let load = self.0.get_mut().as_mut().ok_or("Reopen the task.")?;
         let i = arg.parse::<usize>().map_err(err)?;
         if !matches!(load.result.get(),Some(Ok(s)) if i<s.files.len()) {
             return Err("File list changed.".into());

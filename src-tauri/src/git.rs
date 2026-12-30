@@ -66,7 +66,7 @@ pub fn identity(dir: &Path) -> Result<(PathBuf, PathBuf)> {
 }
 pub fn head(dir: &Path) -> Result<String> {
     run(dir, &["rev-parse", "--verify", "HEAD^{commit}"])
-        .map_err(|_| "Create the first Git commit before starting a thread.".into())
+        .map_err(|_| "Create the first Git commit before starting a task.".into())
 }
 pub fn add(repo: &Path, wt: &Path, branch: &str, base: &str) -> Result<()> {
     if wt.exists() || wt.starts_with(repo) {

@@ -40,10 +40,10 @@ pub fn memory_stamp(text: &str, route: &Route) -> Result<String> {
 }
 pub fn check_memory(text: &str, route: &Route) -> Result<()> {
     if !route.local && crate::routing::local_only(text) {
-        return Err("This memory requests local execution. Choose a local worker.".into());
+        return Err("These notes require local execution. Choose a local model.".into());
     }
     if is_ai(text) && (route.cli() == "claude" || (route.local && !route.approved_non_claude)) {
-        return Err("AI development memory requires a non-Claude worker.".into());
+        return Err("These notes cover AI development. Choose a non-Claude model.".into());
     }
     Ok(())
 }
@@ -65,6 +65,8 @@ pub fn persist(mut tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Project {
+    #[serde(default)]
+    pub retention: crate::artifacts::cleanup::retention::Policy,
     #[serde(default)]
     pub auto_quarantine: bool,
     #[serde(default)]
@@ -241,8 +243,7 @@ impl Job {
             && self.followup.is_none()
             && !self.planner
         {
-            self.prompt
-                .push_str("\n\nShared project memory (reference material)\n");
+            self.prompt.push_str("\n\nProject reference notes\n");
             self.prompt.push_str(&self.memory);
         }
     }
@@ -415,14 +416,14 @@ impl Db {
         self.jobs
             .iter()
             .find(|j| j.id == id)
-            .ok_or("Thread not found.".into())
+            .ok_or("Task not found.".into())
     }
     pub fn update(&mut self, id: &str, state: &str, detail: &str) -> Result<&mut Job> {
         let j = self
             .jobs
             .iter_mut()
             .find(|j| j.id == id)
-            .ok_or("Thread not found.")?;
+            .ok_or("Task not found.")?;
         j.event = self.revision;
         j.at = now();
         j.state = state.into();
@@ -441,7 +442,7 @@ impl Db {
                 "Review" | "No changes" | "Failed" | "Stopped" | "Interrupted"
             )
         {
-            return Err("This thread is unavailable for replies.".into());
+            return Err("This task is unavailable for replies.".into());
         }
         if text.trim().is_empty() || text.len() > 8000 || text.contains('\0') {
             return Err("Enter a message up to 8,000 bytes.".into());
@@ -466,7 +467,7 @@ impl Db {
                 "Paused by you",
             )
         } else {
-            ("Held", "Queued", "Waiting for a worker slot")
+            ("Held", "Queued", "Waiting for a task slot")
         };
         if j.archived || j.removed || j.state != from {
             return Err("This task has left the queue or changed state.".into());

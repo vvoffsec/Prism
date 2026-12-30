@@ -335,7 +335,7 @@ fn thread_request(job: &Job, dir: &Path) -> Value {
 fn validate(job: &Job, dir: &Path, response: &Value) -> Result<String> {
     let id = response["thread"]["id"]
         .as_str()
-        .ok_or("Missing Codex thread ID.")?;
+        .ok_or("Missing Codex session ID.")?;
     let cwd = response["cwd"].as_str().ok_or("Missing Codex checkout.")?;
     if uuid::Uuid::parse_str(id).is_err()
         || job.session.as_deref().is_some_and(|old| old != id)
@@ -361,7 +361,7 @@ fn validate(job: &Job, dir: &Path, response: &Value) -> Result<String> {
         || dunce::canonicalize(cwd).map_err(err)? != dunce::canonicalize(dir).map_err(err)?
     {
         return Err(
-            "Codex returned an unexpected thread, route, sandbox or checkout. No message sent."
+            "Codex returned an unexpected session, route, sandbox or checkout. No message sent."
                 .into(),
         );
     }
@@ -681,8 +681,8 @@ pub fn plan(
         return runner::plan(job, dir, &pipes.stop, context);
     }
     let (answer, id) = vendors::run(job, dir, &runner::prompt(job, context), pipes, |_| Ok(()))?;
-    let plan: state::Plan =
-        serde_json::from_str(&answer).map_err(|_| "Invalid coordinator plan.")?;
+    let plan: state::Plan = serde_json::from_str(&answer)
+        .map_err(|_| "The planning model returned an unreadable plan.")?;
     plan.check()?;
     Ok((plan, id))
 }

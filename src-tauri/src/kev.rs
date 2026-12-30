@@ -272,7 +272,7 @@ pub fn ask(
         {
             return Ok(());
         }
-        return Err("No eligible worker. Check Usage or enable a local profile.".into());
+        return Err("No eligible model. Check Usage or enable a local profile.".into());
     }
     let requests = eligible
         .iter()

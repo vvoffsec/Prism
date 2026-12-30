@@ -298,6 +298,13 @@ fn interrupted_turn_stays_incomplete_and_replies_get_fresh_storage() {
     }
     assert_eq!(job.observations.len(), MAX_REPORTS);
     assert_eq!(fs::read(original).unwrap(), b"evidence");
+    let saved = job.observations[0].attempt.clone();
+    job.observations[0].cleanup.location = cleanup::Location::Quarantined;
+    for _ in 0..MAX_REPORTS + 2 {
+        Observation::start(&home, &work).finish(true).record(job);
+    }
+    assert_eq!(job.observations.len(), MAX_REPORTS + 1);
+    assert_eq!(job.observations[0].attempt, saved);
 }
 #[test]
 fn partial_inventory_and_unavailable_scratch_do_not_invent_ownership() {

@@ -249,6 +249,7 @@ fn serve(core: &Host, child: &mut std::process::Child) -> Result<()> {
     let mut f = Frame::default();
     let mut refresh = true;
     let mut due = Instant::now();
+    let mut expiry = Instant::now() + Duration::from_secs(60);
     #[cfg(feature = "live-fixtures")]
     let scheduler = !fixture::offline();
     #[cfg(not(feature = "live-fixtures"))]
@@ -262,6 +263,12 @@ fn serve(core: &Host, child: &mut std::process::Child) -> Result<()> {
         if scheduler && due <= Instant::now() {
             due = Instant::now() + Duration::from_secs(5);
             tick(core, now())?;
+            if expiry <= Instant::now() && desk.confirm.is_empty() {
+                expiry = Instant::now() + Duration::from_secs(60);
+                if let Err(e) = crate::artifacts::cleanup::retention::maintain(core) {
+                    let _ = core.app.emit("fault", e);
+                }
+            }
         }
         let dirty = core.app.dirty.swap(false, Ordering::AcqRel);
         if refresh || dirty {
@@ -374,7 +381,7 @@ pub fn run() -> Result<()> {
             && rfd::MessageDialog::new()
                 .set_title("Quit Prism?")
                 .set_description(
-                    "Stop active threads and pause queued work? Choose No to reopen the window.",
+                    "Stop active tasks and pause queued work? Choose No to reopen the window.",
                 )
                 .set_buttons(rfd::MessageButtons::YesNo)
                 .show()

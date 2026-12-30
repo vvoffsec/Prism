@@ -282,6 +282,33 @@ fn parallel_renames_never_touch_live_siblings_or_project_outputs() {
 #[cfg(not(feature = "webview"))]
 #[test]
 fn active_sibling_worktree_does_not_block_verified_owner_and_dirty_owner_is_held() {
+    sibling_worktree(false);
+}
+
+#[cfg(not(feature = "webview"))]
+#[test]
+fn expiry_preserves_active_sibling_worktree() {
+    sibling_worktree(true);
+}
+
+#[cfg(not(feature = "webview"))]
+fn expire_with_sibling(c: &Host, task: &str, key: &str) {
+    c.change(|db| {
+        db.projects[0].retention.days = 7;
+        let r = &mut db.jobs[0].observations[0];
+        r.at = now() - 8 * 86400;
+        r.cleanup.moved = Some(now() - 7 * 86400);
+        Ok(())
+    })
+    .unwrap();
+    let bin = c.dir.join("quarantine").join(key);
+    assert!(bin.is_dir());
+    retention::reclaim(c, task, key, false).unwrap();
+    assert!(absent(&bin));
+}
+
+#[cfg(not(feature = "webview"))]
+fn sibling_worktree(expire: bool) {
     use crate::{review::Record as Review, state::Route};
     let f = fixture();
     let c = host(f.home.clone());
@@ -393,7 +420,11 @@ fn active_sibling_worktree_does_not_block_verified_owner_and_dirty_owner_is_held
     result.write_all(b"still ").unwrap();
     change(&c, &task, &key, false).unwrap();
     assert!(!own.exists());
-    change(&c, &task, &key, true).unwrap();
+    if expire {
+        expire_with_sibling(&c, &task, &key);
+    } else {
+        change(&c, &task, &key, true).unwrap();
+    }
     handle.write_all(b"active").unwrap();
     result.write_all(b"active").unwrap();
     drop((handle, result));
@@ -402,6 +433,11 @@ fn active_sibling_worktree_does_not_block_verified_owner_and_dirty_owner_is_held
         b"still active"
     );
     assert_eq!(fs::read(other.join("result.txt")).unwrap(), b"still active");
+    assert_eq!(fs::read(owner.join("result.txt")).unwrap(), b"good\n");
+    if expire {
+        assert!(absent(&own));
+        return;
+    }
     fs::write(owner.join("result.txt"), "late edit\n").unwrap();
     assert!(change(&c, &task, &key, false).is_err());
     assert_eq!(fs::read(own.join("probe")).unwrap(), b"owner");
@@ -411,6 +447,17 @@ fn active_sibling_worktree_does_not_block_verified_owner_and_dirty_owner_is_held
 #[cfg(not(feature = "webview"))]
 #[test]
 fn ordinary_folder_holds_overlapping_work_but_leaves_a_separate_writer_running() {
+    sibling_folder(false);
+}
+
+#[cfg(not(feature = "webview"))]
+#[test]
+fn expiry_preserves_active_sibling_folder() {
+    sibling_folder(true);
+}
+
+#[cfg(not(feature = "webview"))]
+fn sibling_folder(expire: bool) {
     use std::io::Write;
     let f = fixture();
     let c = host(f.home.clone());
@@ -466,14 +513,206 @@ fn ordinary_folder_holds_overlapping_work_but_leaves_a_separate_writer_running()
     .unwrap();
     after_accept(&c, &task).unwrap();
     assert!(f.bin.is_dir() && !f.source.exists());
+    if expire {
+        expire_with_sibling(&c, &task, &f.r.attempt);
+    } else {
+        change(&c, &task, &f.r.attempt, true).unwrap();
+    }
     writer.write_all(b" after").unwrap();
     other_file.write_all(b" second").unwrap();
     drop((writer, other_file));
-    change(&c, &task, &f.r.attempt, true).unwrap();
     assert_eq!(fs::read(other.join("probe")).unwrap(), b"before after");
     assert_eq!(
         fs::read(second.join("test.spec.ts")).unwrap(),
         b"first second"
     );
     assert_eq!(fs::read(f.work.join("test.spec.ts")).unwrap(), b"keep");
+}
+
+#[cfg(not(feature = "webview"))]
+fn aged() -> (Fixture, Host, String) {
+    let f = fixture();
+    let c = host(f.home.clone());
+    let task = id();
+    c.change(|db| {
+        db.projects.push(Project {
+            id: "p".into(),
+            direct: true,
+            root: f.work.clone(),
+            retention: retention::Policy {
+                days: 7,
+                automatic: Some(id()),
+            },
+            ..Default::default()
+        });
+        db.jobs.push(Job {
+            project: "p".into(),
+            id: task.clone(),
+            state: "Review".into(),
+            observations: vec![f.r.clone()],
+            ..Default::default()
+        });
+        Ok(())
+    })
+    .unwrap();
+    let check = folder(&c, &task, None).unwrap();
+    folder(&c, &task, Some(&check)).unwrap();
+    change(&c, &task, &f.r.attempt, false).unwrap();
+    assert!(retention::reclaim(&c, &task, &f.r.attempt, false).is_err());
+    c.change(|db| {
+        let r = &mut db.jobs[0].observations[0];
+        r.at -= 8 * 86400;
+        r.cleanup.moved = Some(now() - 7 * 86400);
+        Ok(())
+    })
+    .unwrap();
+    (f, c, task)
+}
+#[cfg(not(feature = "webview"))]
+#[test]
+fn expiry_deadlines_are_exact_and_invalid_dates_fail_closed() {
+    let mut r = Report::default();
+    r.at = 100;
+    r.cleanup.moved = Some(123);
+    r.cleanup.location = Location::Quarantined;
+    let mut policy = retention::Policy::default();
+    for days in [0, 1, 7, 30, 90, 365] {
+        policy.days = days;
+        let want = matches!(days, 7 | 30 | 90).then_some(123 + u64::from(days) * 86400);
+        assert_eq!(policy.deadline(&r), want);
+    }
+    policy.days = 7;
+    for bad in [None, Some(0), Some(99), Some(u64::MAX)] {
+        r.cleanup.moved = bad;
+        assert_eq!(policy.deadline(&r), None);
+    }
+}
+#[cfg(not(feature = "webview"))]
+#[test]
+fn expiry_manual_removes_only_the_sealed_directory() {
+    let (f, c, task) = aged();
+    let unknown = f.bin.with_file_name(id());
+    fs::create_dir(&unknown).unwrap();
+    fs::write(unknown.join("mine"), "keep").unwrap();
+    retention::reclaim(&c, &task, &f.r.attempt, false).unwrap();
+    assert!(absent(&f.bin) && absent(&f.source));
+    assert_eq!(fs::read(unknown.join("mine")).unwrap(), b"keep");
+    assert_eq!(fs::read(f.work.join("test.spec.ts")).unwrap(), b"keep");
+    assert_eq!(
+        Db::open(&c.dir).unwrap().jobs[0].observations[0]
+            .cleanup
+            .location,
+        Location::Reclaimed
+    );
+    assert!(retention::reclaim(&c, &task, &f.r.attempt, false).is_err());
+    assert!(change(&c, &task, &f.r.attempt, true).is_err());
+}
+#[cfg(not(feature = "webview"))]
+#[test]
+fn expiry_never_adopts_old_entries_or_deletes_while_active() {
+    let (f, c, _) = aged();
+    let token = c.db.lock().unwrap().projects[0].retention.automatic.clone();
+    c.change(|d| {
+        d.projects[0].retention.automatic = Some(id());
+        Ok(())
+    })
+    .unwrap();
+    retention::maintain(&c).unwrap();
+    assert!(f.bin.exists());
+    c.change(|d| {
+        d.projects[0].retention.automatic = token;
+        d.jobs.push(Job {
+            state: "Running".into(),
+            id: id(),
+            project: "p".into(),
+            ..Default::default()
+        });
+        Ok(())
+    })
+    .unwrap();
+    retention::maintain(&c).unwrap();
+    assert!(f.bin.exists());
+    c.change(|d| {
+        d.jobs.pop();
+        Ok(())
+    })
+    .unwrap();
+    retention::maintain(&c).unwrap();
+    let record = c.db.lock().unwrap().jobs[0].observations[0].cleanup.clone();
+    assert_eq!(record.location, Location::Reclaimed, "{}", record.problem);
+    assert!(absent(&f.bin));
+}
+#[cfg(not(feature = "webview"))]
+#[test]
+fn expiry_preserves_changed_locked_redirected_or_protected_contents() {
+    for i in 0..11 {
+        let (f, c, task) = aged();
+        let path = f.bin.join("out/result.tmp");
+        let mut lock = None;
+        match i {
+            0 => fs::write(&path, b"changed").unwrap(),
+            1 => fs::write(f.bin.join("new"), "untouched").unwrap(),
+            2 => fs::hard_link(&path, f.work.with_file_name("outside")).unwrap(),
+            3 => lock = Some(File::open(&path).unwrap()),
+            4 => fs::create_dir(&f.source).unwrap(),
+            5 => fs::write(f.work.join("test.spec.ts"), "late").unwrap(),
+            6 => c
+                .change(|d| {
+                    d.projects[0].retention.days = 0;
+                    Ok(())
+                })
+                .unwrap(),
+            7 => c
+                .change(|d| {
+                    d.jobs[0].observations[0].cleanup.moved = Some(now() + 1);
+                    Ok(())
+                })
+                .unwrap(),
+            8 => fs::write(f.bin.join("out/result.tmp:notes"), "extra").unwrap(),
+            9 => fs::write(f.bin.join("out:notes"), "extra").unwrap(),
+            _ => c
+                .change(|d| {
+                    d.jobs.push(Job {
+                        id: id(),
+                        project: "p".into(),
+                        state: "Waiting".into(),
+                        after: vec![task.clone()],
+                        ..Default::default()
+                    });
+                    Ok(())
+                })
+                .unwrap(),
+        }
+        assert!(
+            retention::reclaim(&c, &task, &f.r.attempt, false).is_err(),
+            "case {i}"
+        );
+        drop(lock);
+        assert!(path.is_file());
+        assert_eq!(
+            c.db.lock().unwrap().jobs[0].observations[0]
+                .cleanup
+                .location,
+            Location::Quarantined
+        );
+    }
+}
+#[cfg(not(feature = "webview"))]
+#[test]
+fn expiry_interrupted_never_replays() {
+    let (f, c, _) = aged();
+    c.change(|d| {
+        d.jobs[0].observations[0].cleanup.location = Location::Reclaiming;
+        Ok(())
+    })
+    .unwrap();
+    let reopened = host(f.home.clone());
+    retention::maintain(&reopened).unwrap();
+    assert_eq!(
+        reopened.db.lock().unwrap().jobs[0].observations[0]
+            .cleanup
+            .location,
+        Location::Conflict
+    );
+    assert!(f.bin.is_dir());
 }

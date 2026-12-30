@@ -53,7 +53,7 @@ fn checkout(p: &Project, j: &Job, wt: &Path) -> Result<()> {
         || j.removed
         || git::identity(&p.root)?.1 != p.common
     {
-        return Err("A registered worker checkout is required.".into());
+        return Err("A registered task checkout is required.".into());
     }
     git::verify(&p.root, wt, &j.branch())
 }
@@ -210,7 +210,7 @@ impl Evidence {
 // The caller holds the checkout mutex across all three steps.
 pub fn refresh(core: &Host, j: &Job, p: &Project, wt: &Path, accept: bool) -> Result<()> {
     if j.state != "Review" || j.archived || j.removed || j.planner || j.review.is_some() {
-        return Err("Only finished coding workers can be checked.".into());
+        return Err("Finish the task before checking its patch.".into());
     }
     let mut next = automatic(p, j, wt);
     let previous = j.evidence.as_ref().filter(|e| e.same(&next));
@@ -227,7 +227,7 @@ pub fn refresh(core: &Host, j: &Job, p: &Project, wt: &Path, accept: bool) -> Re
     core.change(|d| {
         let job = d.job(&j.id)?;
         if job.state != "Review" || job.archived || job.event != j.event {
-            return Err("Thread changed. Try again.".into());
+            return Err("Task changed. Try again.".into());
         }
         let status = next.gate(d, d.project(&job.project)?, job);
         if let Err(reason) = &status {
@@ -381,7 +381,7 @@ pub fn start_suite(core: &Host, id: &str, suite: Suite, snapshot: &str, head: &s
         let db = core.db.lock().map_err(err)?;
         let j = db.job(id)?;
         if j.state != "Review" || j.archived || db.jobs.iter().filter(|j| j.live()).count() >= 4 {
-            return Err("Wait for a free worker and a finished patch.".into());
+            return Err("Wait for an available slot and a finished patch.".into());
         }
         let p = db.project(&j.project)?;
         if db
@@ -391,7 +391,7 @@ pub fn start_suite(core: &Host, id: &str, suite: Suite, snapshot: &str, head: &s
             .count()
             >= p.limit
         {
-            return Err("Project is at its worker limit.".into());
+            return Err("Project is at its parallel task limit.".into());
         }
         (j.clone(), p.clone())
     };
@@ -408,7 +408,7 @@ pub fn start_suite(core: &Host, id: &str, suite: Suite, snapshot: &str, head: &s
     let (ctrl, pipes) = crate::chat::controls();
     let mut active = core.active.lock().map_err(err)?;
     if active.contains_key(id) {
-        return Err("Worker is still finishing.".into());
+        return Err("The task is still finishing.".into());
     }
     checked.suite = suite;
     let mut observation = crate::artifacts::Observation::start(&core.dir, &wt);

@@ -175,6 +175,8 @@ impl Window {
             "update-now:codex:1.1.0" => "updates-queued",
             "accept" => "verified",
             op if op.starts_with("restore-scratch:") => "quarantine",
+            "enable-expiry" => "retention",
+            op if op.starts_with("reclaim-now:") => "reclaim",
             "later:codex" => "updates-defer",
             "enqueue:codex:1.1.0" => "updates-manual",
             "expand:observations" if self.desk.expanded.contains("observations") => "observation",
@@ -390,7 +392,7 @@ fn memory() {
         .find(|k| k.starts_with("attach:"))
         .unwrap();
     w.click(&action);
-    assert!(w.frame().data.contains("Shared Memory attached"));
+    assert!(w.frame().data.contains("Reference notes attached"));
     assert_eq!(initial, w.frame().decisions);
     w.click("detach:0");
     w.click("thread:");
@@ -775,28 +777,38 @@ fn verify_task(live: bool) {
 #[test]
 #[ignore = "Four GPT-6 Luna edits across two linked worktrees and two ordinary folders"]
 fn observation() {
-    run_observation(true, false);
+    run_observation(true, false, false);
 }
 
 #[test]
 #[ignore = "Parallel disposable check processes and the real Blood report, no provider calls"]
 fn artifact_ui() {
-    run_observation(false, false);
+    run_observation(false, false, false);
 }
 
 #[test]
 #[ignore = "Offline reversible cleanup across four disposable workers"]
 fn cleanup_ui() {
-    run_observation(false, true)
+    run_observation(false, true, false)
 }
 
 #[test]
 #[ignore = "Four live GPT-6 Luna workers with fixture scratch and simulated review decisions"]
 fn cleanup() {
-    run_observation(true, true)
+    run_observation(true, true, false)
 }
 
-fn run_observation(live: bool, cleanup: bool) {
+#[test]
+#[ignore = "Four offline workers and simulated quarantine expiry"]
+fn retention_ui() {
+    run_observation(false, true, true)
+}
+#[test]
+#[ignore = "Four live GPT-6 Luna edits, test scratch and simulated expiry"]
+fn retention() {
+    run_observation(true, true, true)
+}
+fn run_observation(live: bool, cleanup: bool, expire: bool) {
     let mut w = Window::new();
     let original = w.db().projects[0].clone();
     let mut projects = vec![original.id.clone(), original.id.clone()];
@@ -982,6 +994,121 @@ fn run_observation(live: bool, cleanup: bool) {
                 "worktree"
             },
             fruits[index]
+        );
+    }
+    if expire {
+        use crate::artifacts::cleanup::{retention, Location};
+        // Re-quarantine the restored probes. Only the isolated fixture advances the clock.
+        let unknown = w.core.dir.join("quarantine").join(id());
+        fs::create_dir(&unknown).unwrap();
+        fs::write(unknown.join("keep"), "unregistered").unwrap();
+        for (i, j) in saved.jobs.iter().enumerate() {
+            let key = &j.observations[0].attempt;
+            let bin = w.core.dir.join("quarantine").join(key);
+            w.click(&format!("project:{}", j.project));
+            w.click(&format!("thread:{}", j.id));
+            w.click("panel:settings");
+            w.click("keep-days:7");
+            if i % 2 == 0 {
+                w.click("ask-expiry");
+                w.click("enable-expiry");
+            }
+            w.click("panel:");
+            if !w.desk.expanded.contains("observations") {
+                w.click("expand:observations")
+            }
+            w.click(&format!("quarantine:{key}"));
+            w.click(&format!("quarantine-now:{key}"));
+            w.click("panel:settings");
+            w.click(&format!("inspect-storage:{}", j.id));
+            assert!(w
+                .frame()
+                .buttons
+                .contains(&format!("restore-scratch:{key}")));
+            assert!(!w.frame().buttons.contains(&format!("reclaim:{key}")));
+            retention::maintain(&w.core).unwrap();
+            assert_eq!(
+                fs::read_to_string(bin.join("probe.log")).unwrap(),
+                fruits[i]
+            );
+            w.core
+                .change(|db| {
+                    let r = &mut db.jobs[i].observations[0];
+                    r.at = now() - 8 * 86400;
+                    r.cleanup.moved = Some(now() - 7 * 86400);
+                    Ok(())
+                })
+                .unwrap();
+            w.show();
+            retention::maintain(&w.core).unwrap();
+            if i % 2 == 1 {
+                assert!(bin.is_dir());
+                w.click(&format!("reclaim:{key}"));
+                w.click("dismiss");
+                assert!(bin.is_dir());
+                w.click(&format!("reclaim:{key}"));
+                w.click(&format!("reclaim-now:{key}"));
+            }
+            w.show();
+            assert!(
+                !bin.exists(),
+                "{}",
+                w.db().job(&j.id).unwrap().observations[0].cleanup.problem
+            );
+            assert!(w.frame().data.contains("Permanently deleted"));
+            assert_eq!(
+                Db::open(&w.core.dir)
+                    .unwrap()
+                    .job(&j.id)
+                    .unwrap()
+                    .observations[0]
+                    .cleanup
+                    .location,
+                Location::Reclaimed
+            );
+            for (k, other) in saved.jobs.iter().enumerate() {
+                let p = saved.project(&other.project).unwrap();
+                let root = if p.direct {
+                    p.root.clone()
+                } else {
+                    w.core.wt(&other.id).unwrap()
+                };
+                assert_eq!(
+                    fs::read_to_string(root.join("fruit.txt")).unwrap().trim(),
+                    fruits[k]
+                );
+                if p.direct {
+                    assert_eq!(
+                        fs::read(root.join("target/existing.bin")).unwrap(),
+                        b"protected"
+                    );
+                    assert_eq!(fs::read(root.join("private.txt")).unwrap(), b"original");
+                }
+                if k > i {
+                    assert_eq!(
+                        fs::read_to_string(
+                            other.observations[0]
+                                .scratch
+                                .as_ref()
+                                .unwrap()
+                                .join("probe.log")
+                        )
+                        .unwrap(),
+                        fruits[k]
+                    );
+                }
+            }
+            assert_eq!(fs::read(unknown.join("keep")).unwrap(), b"unregistered");
+            println!(
+                "Reclaimed expired probe {} · auto={}",
+                fruits[i],
+                i % 2 == 0
+            );
+        }
+        assert_eq!(fs::read(w.source.join("list.txt")).unwrap(), b"private\n");
+        assert_eq!(
+            git::run(&w.source, &["show", ":list.txt"]).unwrap().trim(),
+            "staged"
         );
     }
     if live {

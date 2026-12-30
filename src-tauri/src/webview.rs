@@ -55,7 +55,7 @@ fn close(window: &tauri::Window, event: &tauri::WindowEvent) {
     api.prevent_close();
     let decision = rfd::MessageDialog::new()
         .set_title("Quit Prism?")
-        .set_description("Stop live threads and keep their worktrees? Queued work will be paused.")
+        .set_description("Stop running tasks and keep their worktrees? Queued work will be paused.")
         .set_buttons(rfd::MessageButtons::YesNo)
         .show();
     if decision != rfd::MessageDialogResult::Yes {

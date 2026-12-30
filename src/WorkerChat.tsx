@@ -234,7 +234,7 @@ export default function WorkerChat({
         className="transcript"
         ref={view}
         role="log"
-        aria-label="Worker conversation"
+        aria-label="Task history"
         aria-live="off"
         onScroll={(e) => {
           const el = e.currentTarget;
@@ -358,11 +358,11 @@ export default function WorkerChat({
         (j.session || pending) && (
           <div className="compose reply">
             <textarea
-              aria-label="Message worker"
+              aria-label="Task reply"
               placeholder={
                 active
-                  ? "Draft a follow-up while the worker runs…"
-                  : "Message this worker…"
+                  ? "Draft a reply while the task runs…"
+                  : "Write a follow-up…"
               }
               rows={2}
               value={draft}

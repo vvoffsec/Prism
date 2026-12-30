@@ -88,7 +88,7 @@ async function fixture(page: Page, empty = false) {
             event: i < 2 ? 2 : 1,
             base: p.head,
             route: { model: "gpt-6-luna", local: false },
-            title: "Coordinator",
+            title: "Project brief",
             prompt: goals[i],
             after: [],
             state: i === 0 ? "Proposed" : i === 2 ? "Review" : "Answered",
@@ -326,7 +326,7 @@ async function fixture(page: Page, empty = false) {
   }, empty);
   await page.goto("/");
   await expect(
-    page.getByRole("heading", { name: "All projects" }),
+    page.getByRole("heading", { name: "Project index" }),
   ).toBeVisible();
 }
 test("empty workspace", async ({ page }) => {
@@ -351,7 +351,7 @@ test("idle hints preserve drafts and stay off during live work", async ({
   await fixture(page);
   const hints = () => page.evaluate(() => (window as any).hints);
   await page.locator(".story").first().click();
-  const draft = page.getByLabel("Message coordinator");
+  const draft = page.getByLabel("Project request");
   await draft.fill("Keep this draft");
   await page.clock.fastForward(11000);
   expect(await hints()).toEqual([true]);
@@ -374,7 +374,7 @@ test("idle hints preserve drafts and stay off during live work", async ({
   await page.clock.fastForward(11000);
   expect(await hints()).toEqual([true, false, true]);
   await page
-    .getByRole("button", { name: "Coordinator", exact: true })
+    .getByRole("button", { name: "Project brief", exact: true })
     .first()
     .click();
   await expect(draft).toHaveValue("Keep this draft");
@@ -386,7 +386,7 @@ test("worker conversation, activity, permission and follow-up", async ({
   await fixture(page);
   await page.screenshot({ path: "test-results/home.png" });
   await page.locator(".story").first().click();
-  await page.getByLabel("Message coordinator").fill("Preserve this draft");
+  await page.getByLabel("Project request").fill("Preserve this draft");
   await expect(page.getByText("Proposed tasks")).toBeVisible();
   await expect(page.getByText("Approve 2 tasks")).toBeEnabled();
   await expect(page.getByText("Approve 2 tasks")).toBeInViewport({ ratio: 1 });
@@ -431,7 +431,7 @@ test("worker conversation, activity, permission and follow-up", async ({
     if (width === 1240) console.log("Vellum at 1240", m);
   }
   await page.setViewportSize({ width: 1240, height: 780 });
-  const input = page.getByLabel("Message worker");
+  const input = page.getByLabel("Task reply");
   const preview = page.getByText("Cleanup preview", { exact: false });
   await preview.click();
   await expect(
@@ -448,7 +448,7 @@ test("worker conversation, activity, permission and follow-up", async ({
   await page.locator(".activity summary").first().click();
   await expect(page.getByText("buildIndex", { exact: false })).toBeVisible();
   await page
-    .getByLabel("Message worker")
+    .getByLabel("Task reply")
     .fill("Include the empty project case");
   await page.evaluate(() => (window as any).approveChat());
   await expect(page.getByText("Allow this command?")).toBeVisible();
@@ -457,23 +457,23 @@ test("worker conversation, activity, permission and follow-up", async ({
   expect(await page.evaluate(() => (window as any).decisions)).toEqual([
     { kind: "decide", id: "worker", token: "only", allow: true },
   ]);
-  await expect(page.getByLabel("Message worker")).toHaveValue(
+  await expect(page.getByLabel("Task reply")).toHaveValue(
     "Include the empty project case",
   );
   await page.getByLabel("Use light Vellum").click();
   await page.setViewportSize({ width: 830, height: 560 });
   await page.screenshot({ path: "test-results/chat-light.png" });
   await page.getByLabel("Use dark Vellum").click();
-  await page.getByLabel("Message worker").press("Enter");
+  await page.getByLabel("Task reply").press("Enter");
   await expect(page.getByText("Include the empty project case")).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Stop", exact: true }),
   ).toBeVisible();
   await page
-    .getByRole("button", { name: "Coordinator", exact: true })
+    .getByRole("button", { name: "Project brief", exact: true })
     .first()
     .click();
-  await expect(page.getByLabel("Message coordinator")).toHaveValue(
+  await expect(page.getByLabel("Project request")).toHaveValue(
     "Preserve this draft",
   );
   await page.getByLabel("Use light Vellum").click();
@@ -495,7 +495,7 @@ test("routing rules preview, ordered changes, manual choice and risk review", as
   await fixture(page);
   await page.locator(".story").first().click();
   const batch = page.locator(".batch");
-  const rules = batch.getByRole("button", { name: "Routing Rules" });
+  const rules = batch.getByRole("button", { name: "Model rules" });
   await rules.click();
   const drawer = page.getByRole("dialog");
   await expect(drawer.locator(".ruleTest b")).toHaveText("GPT-6.3 Astra");
@@ -547,7 +547,7 @@ test("queue controls hold and return a waiting task", async ({ page }) => {
   await queue.getByText("Pause", { exact: true }).click();
   await expect(queue).toContainText("Paused by you");
   await queue.getByText("Return to queue").click();
-  await expect(queue).toContainText("Waiting for a worker slot");
+  await expect(queue).toContainText("Waiting for a task slot");
 });
 test("provider windows, reset ownership and pause", async ({ page }) => {
   await fixture(page);
@@ -568,7 +568,7 @@ test("proposed rules are drafts until saved", async ({ page }) => {
   await page.locator(".story").first().click();
   await page
     .locator(".batch")
-    .getByRole("button", { name: "Routing Rules" })
+    .getByRole("button", { name: "Model rules" })
     .click();
   const d = page.getByRole("dialog");
   const row = d.getByLabel("Rule 1 phrases");
@@ -585,7 +585,7 @@ test("proposed rules are drafts until saved", async ({ page }) => {
   await page.keyboard.press("Escape");
   await page
     .locator(".batch")
-    .getByRole("button", { name: "Routing Rules" })
+    .getByRole("button", { name: "Model rules" })
     .click();
   await expect(row).toHaveValue(original);
 });

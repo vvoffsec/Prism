@@ -289,7 +289,7 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
         })?,
         Settings { id, notes, limit } => core.change(|d| {
             if !(1..=4).contains(&limit) || notes.len() > 24576 {
-                return Err("Use 1–4 workers and up to 24 KB of notes.".into());
+                return Err("Use 1–4 parallel tasks and up to 24 KB of notes.".into());
             }
             let p = d
                 .projects
@@ -311,7 +311,7 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
             }
             let p = core.db.lock().map_err(err)?.project(&project)?.clone();
             if crate::routing::rule_request(&prompt) {
-                return Err("Open Routing Rules to preview a persistent edit with Codex.".into());
+                return Err("Open Model rules to preview a persistent edit with Codex.".into());
             }
             let ai = p.routing.current.ai_project
                 || p.name.eq_ignore_ascii_case("Prism")
@@ -319,7 +319,7 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
             let direct = model == "local/gguf";
             let route = if direct {
                 if ai {
-                    return Err("Select a GPT coordinator for AI development, then choose your approved local worker.".into());
+                    return Err("Select a GPT planning model for AI development, then choose your approved local model.".into());
                 }
                 let db = core.db.lock().map_err(err)?;
                 let route = db.selected();
@@ -332,7 +332,7 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
                 return Err("Enable Claude Code in Usage first.".into());
             }
             if !direct && crate::routing::local_only(&prompt) {
-                return Err("Local-only requests cannot be sent to a hosted coordinator. Use the local task option.".into());
+                return Err("Local-only requests cannot be sent to a hosted planning model. Use the local task option.".into());
             }
             if p.direct {
                 p.verify_folder()?;
@@ -351,7 +351,7 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
                             || matches!(j.state.as_str(), "Queued" | "Waiting")
                             || (j.state == "Held" && j.prompt == prompt))
                 }) {
-                    return Err("A plan is pending. Check the existing thread.".into());
+                    return Err("A plan is pending. Check the existing plan.".into());
                 }
                 d.jobs.push(Job {
                     id: key.clone(),
@@ -368,7 +368,7 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
                     route,
                     base,
                     planner: true,
-                    title: "Coordinator".into(),
+                    title: "Project brief".into(),
                     state: if direct { "Proposed" } else { "Queued" }.into(),
                     at: now(),
                     event: d.revision,
@@ -397,7 +397,7 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
                     || memory_stamp(memory, route)? != fingerprint
                 {
                     return Err(
-                        "Memory or destination changed. Preview the attachment again.".into(),
+                        "Reference notes or model changed. Preview the attachment again.".into(),
                     );
                 }
                 check_memory(memory, route)?;
@@ -422,7 +422,7 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
                 }
                 let p = d.project(&j.project)?;
                 if crate::routing::rule_request(&text) {
-                    return Err("Use Routing Rules to preview this edit with Codex.".into());
+                    return Err("Use Model rules to preview this edit with Codex.".into());
                 }
                 if !j.route.local && crate::routing::local_only(&text) {
                     return Err("This conversation is hosted. Start a local task.".into());
@@ -468,7 +468,7 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
         Retry { id } => core.change(|d| d.queue_hold(&id, false))?,
         Archive { id } => core.change(|d| {
             if d.job(&id)?.live() {
-                return Err("Stop this thread first.".into());
+                return Err("Stop this task first.".into());
             }
             let j = d.jobs.iter_mut().find(|j| j.id == id).unwrap();
             j.archived = !j.archived;

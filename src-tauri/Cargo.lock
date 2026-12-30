@@ -2583,6 +2583,7 @@ name = "prism"
 version = "0.1.0"
 dependencies = [
  "dunce",
+ "prism-disposition",
  "prism-webview-memory",
  "pulldown-cmark",
  "rfd",
@@ -2599,6 +2600,13 @@ dependencies = [
  "ureq",
  "uuid",
  "winapi-util",
+]
+
+[[package]]
+name = "prism-disposition"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

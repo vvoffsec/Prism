@@ -14,7 +14,7 @@ bool prism_narrow(uint64_t host) {
 }
 
 // Mirror the two Blood control groups in logical coordinates. The center and
-// the 48 DIPs before the system buttons remain draggable, including at 150%.
+// the 8 DIPs before the system buttons remain draggable, including at 150%.
 void prism_frame(uint64_t host) {
     HWND w = blood_win_hwnd_for_host(host);
     RECT box;
@@ -24,7 +24,7 @@ void prism_frame(uint64_t host) {
     static unsigned scale;
     if (!dpi || (box.right == last && scale == dpi)) return;
     float width = box.right * 96.f / dpi;
-    float rects[] = {0,0,348,44, width-546,0,360,44};
+    float rects[] = {0,0,348,44, width-506,0,360,44};
     if (blood_win_set_titlebar(w,44,0,rects,2)) {
         last = box.right;
         scale = dpi;
@@ -38,8 +38,8 @@ int32_t prism_menu(uint64_t host, int32_t which, int32_t flags) {
     HMENU m = CreatePopupMenu();
     if (!m) return 0;
     if (which == 1) {
-        AppendMenuW(m,0,1,L"&All projects");
-        AppendMenuW(m,0,2,L"Add &project...");
+        AppendMenuW(m,0,1,L"&Project index");
+        AppendMenuW(m,0,2,L"Open &folder...");
         AppendMenuW(m,MF_SEPARATOR,0,NULL);
         AppendMenuW(m,0,3,L"&Close window\tAlt+F4");
     } else if (which == 2) {

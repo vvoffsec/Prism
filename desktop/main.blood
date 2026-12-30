@@ -581,7 +581,7 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
         v.row("heading${i}",ui.Box {h:fixed(31.0),align:.Center}) {mut v =>
             text(mut v,value,19.0,p.label,16u8)
             v.spacer("push",.Fill,fixed(1.0))
-            if kind=="threads" {command(mut v,p,"archived",if value=="Threads"{""}else{"Active"},"archived")}
+            if kind=="threads" {command(mut v,p,"archived",if value=="Worklist"{""}else{"Active"},"archived")}
             else if area!="back" {command(mut v,p,"panel:","","close")}
         }
         if kind=="title" {let st = surface(mut v,p.line)
@@ -663,14 +663,14 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
             if area=="bottom" && tag(s,"send")>0 {button(mut v,p,"send","Send",.Click("reply"),true)}
         } else {
             v.row("input${key}",ui.Box { align: .Center, h: fixed(if kind=="compose" {38.0}else{31.0}), gap: 8.0 }) { mut v =>
-                v.field(key, if s.rows[i-1]=="Message coordinator" { "Describe the work…" } else if s.rows[i-1]=="Message worker" { "Continue this conversation…" } else { "" }, value, ui.FieldSpec { h: fixed(if kind=="compose" {36.0}else{31.0}), style: st }, { move t => .Edit(i+3, move t) })
+                v.field(key, if s.rows[i-1]=="Project request" { "Describe the change…" } else if s.rows[i-1]=="Task reply" { "Write a follow-up…" } else { "" }, value, ui.FieldSpec { h: fixed(if kind=="compose" {36.0}else{31.0}), style: st }, { move t => .Edit(i+3, move t) })
                 if key=="command-query" {
                     v.on_key(.Enter,ui.Mods {},.Choose)
                 }
                 if kind == "compose" {
                     if s.rows[i] == "bottom" {
-                        if s.rows[i-1] == "Message worker" { v.on_key(.Enter,ui.Mods {},.Click("reply")) }
-                        if s.rows[i-1] == "Message coordinator" { v.on_key(.Enter,ui.Mods { ctrl: true },.Click("plan")) }
+                        if s.rows[i-1] == "Task reply" { v.on_key(.Enter,ui.Mods {},.Click("reply")) }
+                        if s.rows[i-1] == "Project request" { v.on_key(.Enter,ui.Mods { ctrl: true },.Click("plan")) }
                     }
                     v.on_key(.Enter,ui.Mods { shift: true },.Expand(i+3,true))
                     button(mut v,p,"expand","Expand",.Expand(i+3,false),false)
@@ -791,21 +791,21 @@ fn top(mut v:ui.View<Msg>,s:Desktop,p:Palette,project:str) {
             nav_icon(mut v,p,"forward",forward,.Click("forward"))
         }
         v.row("drag",ui.Box {w:.Fill,align:.Center,justify:.Center}) {mut v =>
-            let title=if s.pending {"Working…"}else if s.hint!="" {s.hint}else if project=="" {"All projects"}else{project}
+            let title=if s.pending {"Working…"}else if s.hint!="" {s.hint}else if project=="" {"Project index"}else{project}
             if v.measure_text(title,ui.Font {size_pt:13.0}) < v.width()-910.0 {
                 text(mut v,title,13.0,p.soft,ui.FACE_MEDIUM)
             }
         }
         let i = tag(s,"layout")+4u64
         let labels = split(s.rows[i+3],31)
-        v.row("right",ui.Box {w:fixed(360.0),align:.Center,gap:2.0}) {mut v =>
+        v.row("right",ui.Box {w:fixed(360.0),align:.Center,justify:.End,gap:2.0}) {mut v =>
             command(mut v,p,"panel:commands","Ctrl+K","")
             command(mut v,p,"panel:usage","Usage","panel:usage")
             if labels.len()>2 {command(mut v,p,"panel:updates",labels[2],"panel:updates")}
             command(mut v,p,"theme","",if s.rows[2]=="light" {"moon"}else{"theme"})
-            command(mut v,p,"add","Add project","add")
+            command(mut v,p,"add","Open folder","add")
         }
-        v.spacer("caption",fixed(186.0),fixed(1.0))
+        v.spacer("caption",fixed(146.0),fixed(1.0))
     }
     v.rect("edge",ui.Box {h:fixed(1.0),style:rule})
 }
@@ -874,7 +874,7 @@ fn draw(s: Desktop, mut v: ui.View<Msg>) {
                 let gap = clamp(height*0.038,20.0,44.0)
                 v.col("briefing",ui.Box {h:.Fill,pad:ui.Insets.xy(edge,gap)}) {mut v =>
                     v.row("head",ui.Box {h:fixed(35.0),align:.Center}) {mut v =>
-                        text(mut v,"All projects",28.0,p.label,16u8)
+                        text(mut v,"Project index",28.0,p.label,16u8)
                         v.spacer("push",.Fill,fixed(1.0))
                         text(mut v,s.rows[tag(s,"date")+3],13.0,p.soft,ui.FACE_REGULAR)
                     }

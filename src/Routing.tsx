@@ -84,7 +84,7 @@ export function RoutedBatch({
   j: Job;
   p: Project;
   db: DB;
-  show: (name: "Routing Rules" | "Local model" | "Usage") => void;
+  show: (name: "Model rules" | "Local model" | "Usage") => void;
 } & Controls) {
   const [items, set] = useState(j.plan!.tasks);
   const [choices, choose] = useState<(string | null)[]>(() =>
@@ -120,8 +120,8 @@ export function RoutedBatch({
             Ask Kev
           </button>
         )}
-        <button className="ml-auto" onClick={() => show("Routing Rules")}>
-          <ListOrdered /> Routing Rules
+        <button className="ml-auto" onClick={() => show("Model rules")}>
+          <ListOrdered /> Model rules
         </button>
       </div>
       {items.map((t, i) => {
@@ -309,7 +309,7 @@ export function RuleEditor({
         </label>
         <small>Requires GPT coordination. Claude is excluded.</small>
         <label className="localChoice">
-          Local workers
+          Local models
           <select
             value={rules.local_workers}
             onChange={(e) =>

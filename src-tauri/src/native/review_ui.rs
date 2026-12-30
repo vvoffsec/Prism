@@ -88,7 +88,7 @@ fn feedback(j: &Job, snap: &str) -> Result<String> {
     }
     if rule_request(&text) || (!j.route.local && local_only(&text)) {
         return Err(
-            "This feedback cannot be sent to the original worker under the current rules.".into(),
+            "This feedback cannot be sent to the original model under the current rules.".into(),
         );
     }
     Ok(text)
@@ -386,19 +386,19 @@ impl Desk {
             "note",
             "Ctrl+Shift+P    /    Enter to choose    /    Esc to close",
         );
-        f.text("search", "Find an action, project or thread");
+        f.text("search", "Find an action, project or task");
         f.emit("field", "command-query", "");
         f.inputs.insert("command-query".into(), String::new());
         if !self.project.is_empty() {
-            f.button("thread:", "New task · Coordinator");
+            f.button("thread:", "Start a brief");
             if db
                 .job(&self.thread)
                 .is_ok_and(|j| can_open(j) && db.project(&j.project).is_ok_and(|p| !p.direct))
             {
                 f.button("review-open", "Changes")
             }
-            f.button("panel:memory", "Shared Memory");
-            f.button("panel:rules", "Routing Rules");
+            f.button("panel:memory", "Reference notes");
+            f.button("panel:rules", "Model rules");
             f.button("panel:local", "Local models");
         }
         f.button("home", "All Projects");
@@ -426,7 +426,7 @@ impl Desk {
                 stamp(r.created)
             ),
         );
-        f.button(&format!("thread:{}", j.parent), "Author thread");
+        f.button(&format!("thread:{}", j.parent), "Original task");
         if j.state == "Answered" {
             if let Some(at) = r.decided {
                 f.text("good", format!("{} · {}", r.disposition, stamp(at)));
@@ -555,7 +555,7 @@ impl Desk {
                         .find(|x| x.id == j.id)
                         .ok_or("Missing author.")?;
                     if x.comments.len() >= 256 {
-                        return Err("Thread note limit reached.".into());
+                        return Err("Task note limit reached.".into());
                     }
                     x.comments.push(note);
                     Ok(())
@@ -631,7 +631,7 @@ impl Desk {
                     dest
                 } else {
                     if core.active.lock().map_err(err)?.contains_key(&j.id) {
-                        return Err("Thread is still finishing.".into());
+                        return Err("Task is still finishing.".into());
                     }
                     core.change(|d| {
                         let x = d.job(&j.id)?;

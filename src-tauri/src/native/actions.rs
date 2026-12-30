@@ -6,7 +6,7 @@ impl Desk {
         self.draft
             .as_ref()
             .map(|(_, _, r)| r.clone())
-            .ok_or("Open Routing Rules first.".into())
+            .ok_or("Open Model rules first.".into())
     }
     fn rule_action(&mut self, op: &str, arg: &str, db: &Db, core: &Host) -> Result<()> {
         let p = db.project(&self.project)?;
@@ -140,7 +140,7 @@ impl Desk {
                         })?;
                     }
                     if !thread.is_empty() && db.job(&thread)?.project != project {
-                        return Err("Thread no longer belongs to this project.".into());
+                        return Err("Task no longer belongs to this project.".into());
                     }
                 }
                 from.pop();
@@ -156,15 +156,18 @@ impl Desk {
                 capability::start(core, route)?;
             }
             "stop-test" => core.stop(capability::KEY)?,
-            "add" | "project" | "jump" => {
+            "add" | "project" | "jump" | "inspect-storage" => {
                 let (p, j) = match op {
                     "add" => (run(Action::Add)?, String::new()),
-                    "jump" => (db.job(arg)?.project.clone(), arg.into()),
+                    "jump" | "inspect-storage" => (db.job(arg)?.project.clone(), arg.into()),
                     _ => (arg.into(), String::new()),
                 };
                 if !p.is_empty() {
                     run(Action::Open { id: p.clone() })?;
                     self.open(&p, &j);
+                    if op == "inspect-storage" {
+                        self.expanded.insert("observations".into());
+                    }
                 }
             }
             "thread" => self.open(&pid, arg),
@@ -321,6 +324,58 @@ impl Desk {
                 project.auto_quarantine = !project.auto_quarantine;
                 Ok(())
             })?,
+            "keep-days" | "stop-expiry" | "enable-expiry" => core.change(|d| {
+                let p = d
+                    .projects
+                    .iter_mut()
+                    .find(|p| p.id == pid)
+                    .ok_or("Unknown project.")?;
+                let policy = &mut p.retention;
+                if op == "keep-days" {
+                    policy.days = match arg {
+                        "7" => 7,
+                        "30" => 30,
+                        "90" => 90,
+                        "0" => 0,
+                        _ => return Err("Invalid period.".into()),
+                    };
+                    policy.automatic = None;
+                } else if op == "stop-expiry" {
+                    policy.automatic = None;
+                } else if matches!(policy.days, 7 | 30 | 90)
+                    && confirm == format!("enroll:{pid}:{}", policy.days)
+                {
+                    policy.automatic = Some(crate::state::id());
+                } else {
+                    return Err("Review the retention period again.".into());
+                }
+                Ok(())
+            })?,
+            "ask-expiry" => {
+                self.confirm = format!("enroll:{pid}:{}", db.project(&pid)?.retention.days)
+            }
+            "reclaim" | "reclaim-now" => {
+                let r = db
+                    .job(&id)?
+                    .observations
+                    .iter()
+                    .find(|r| r.attempt == arg)
+                    .ok_or("Missing quarantine entry.")?;
+                let deadline = db
+                    .project(&pid)?
+                    .retention
+                    .deadline(r)
+                    .filter(|t| *t <= now())
+                    .ok_or("Retention period has not elapsed.")?;
+                let token = format!("reclaim:{id}:{arg}:{deadline}:{}", r.cleanup.seal);
+                if op == "reclaim" {
+                    self.confirm = token
+                } else if token == confirm {
+                    crate::artifacts::cleanup::retention::reclaim(core, &id, arg, false)?
+                } else {
+                    return Err("Review the quarantine entry again.".into());
+                }
+            }
             "check-folder" => {
                 let stamp = crate::artifacts::cleanup::folder(core, &id, None)?;
                 self.confirm = format!("folder:{id}:{stamp}");
@@ -457,7 +512,7 @@ impl Desk {
                 let limit = self
                     .value(&format!("limit-{pid}"), &p.limit.to_string())
                     .parse()
-                    .map_err(|_| "Use a worker limit of 1 to 4")?;
+                    .map_err(|_| "Allow 1 to 4 parallel tasks")?;
                 let notes = self.value(&format!("notes-{pid}"), &p.notes);
                 run(Action::Settings {
                     id: pid,

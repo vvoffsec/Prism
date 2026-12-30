@@ -199,8 +199,15 @@ impl Frame {
             .iter()
             .filter(|r| r.cleanup.location == Location::Quarantined)
             .count();
+        let reclaimed = j
+            .observations
+            .iter()
+            .filter(|r| r.cleanup.location == Location::Reclaimed)
+            .count();
         let summary = if held > 0 {
             format!("{held} in quarantine · Restore available")
+        } else if reclaimed > 0 {
+            format!("{reclaimed} permanently deleted")
         } else if !last.complete {
             if j.live() {
                 "Observing this turn"
@@ -223,19 +230,56 @@ impl Frame {
         if !open {
             return;
         }
-        self.text("note","Observation only for project files. Quarantine moves private scratch only and keeps it until you restore it.");
+        self.text(
+            "note",
+            "Observation only for project files. Only private scratch can enter quarantine.",
+        );
         for r in j.observations.iter().rev() {
             self.text(
                 "label",
                 format!(
                     "{}   ·   {}   ·   {}",
-                    if r.cleanup.tests { "Tests" } else { "Worker" },
+                    if r.cleanup.tests { "Tests" } else { "Task" },
                     stamp(r.at),
                     clip(&r.attempt, 8)
                 ),
             );
             let policy = eligible(db, j, r);
             let archived = r.cleanup.location == Location::Quarantined;
+            if r.cleanup.location == Location::Reclaimed {
+                self.text(
+                    "note",
+                    format!(
+                        "Permanently deleted · {} bytes · {}",
+                        r.scratch_bytes,
+                        stamp(r.cleanup.reclaimed.unwrap_or(r.at))
+                    ),
+                );
+                continue;
+            }
+            if matches!(
+                r.cleanup.location,
+                Location::Conflict | Location::Reclaiming
+            ) {
+                self.text(
+                    "warn",
+                    "Cleanup interrupted. Check both locations manually.",
+                );
+                if !r.cleanup.problem.is_empty() {
+                    self.text("warn", &r.cleanup.problem)
+                }
+                self.text(
+                    "copy",
+                    core.dir
+                        .join("quarantine")
+                        .join(&r.attempt)
+                        .to_string_lossy(),
+                );
+                if let Some(src) = &r.scratch {
+                    self.text("copy", src.to_string_lossy())
+                }
+                continue;
+            }
             if archived {
                 self.text(
                     "good",
@@ -318,6 +362,43 @@ impl Frame {
                         .to_string_lossy(),
                 );
                 self.button(&format!("restore-scratch:{}", r.attempt), "Restore scratch");
+                if let Ok(p) = db.project(&j.project) {
+                    if let Some(t) = p.retention.deadline(r) {
+                        let automatic = p.retention.automatic.is_some()
+                            && p.retention.automatic == r.cleanup.automatic;
+                        self.text(
+                            "note",
+                            format!(
+                                "{} · {}",
+                                if automatic {
+                                    "Automatic deletion eligible"
+                                } else {
+                                    "Manual deletion eligible"
+                                },
+                                stamp(t)
+                            ),
+                        );
+                        if let Err(reason) = &policy {
+                            self.text("note", reason);
+                        } else if t <= now() {
+                            let key = &r.attempt;
+                            if desk
+                                .confirm
+                                .starts_with(&format!("reclaim:{}:{key}:", j.id))
+                            {
+                                self.text("warn",format!("Permanently delete {} bytes of quarantined scratch? This bypasses the Recycle Bin and cannot be undone.",r.scratch_bytes));
+                                self.row(&[
+                                    (&format!("reclaim-now:{key}"), "Delete permanently"),
+                                    ("dismiss", "Cancel"),
+                                ]);
+                            } else {
+                                self.button(&format!("reclaim:{key}"), "Free disk space…");
+                            }
+                        }
+                    } else {
+                        self.text("note", "Kept indefinitely")
+                    }
+                }
             } else if let Some(path) = &r.scratch {
                 self.text("copy", path.to_string_lossy());
                 if policy.is_ok()
@@ -511,7 +592,7 @@ impl Desk {
                 },
             ),
             ("theme", if db.theme == "dark" { "Light" } else { "Dark" }),
-            ("add", "Add project"),
+            ("add", "Open folder"),
         ]);
         for (name, stack) in [("back", &self.back), ("forward", &self.forward)] {
             if !stack.is_empty() && self.panel.is_empty() {
@@ -536,8 +617,8 @@ impl Desk {
                 );
             }
             f.zone = "prefs";
-            f.button("panel:memory", "Shared Memory");
-            f.button("panel:rules", "Routing Rules");
+            f.button("panel:memory", "Reference notes");
+            f.button("panel:rules", "Model rules");
             f.button("panel:settings", "Project settings");
             f.zone = "heading";
             if self.thread.is_empty() || db.job(&self.thread).is_err() {
@@ -546,7 +627,7 @@ impl Desk {
                 self.coordinator(&mut f, p, db)?;
             } else {
                 let j = db.job(&self.thread)?;
-                f.button("thread:", "Coordinator");
+                f.button("thread:", "Project brief");
                 f.text(
                     "heading",
                     if j.planner {
@@ -564,9 +645,12 @@ impl Desk {
             }
             f.zone = "rail";
             f.buttons.insert("archived".into());
-            f.text("threads", if self.archive { "Archived" } else { "Threads" });
+            f.text(
+                "threads",
+                if self.archive { "Archived" } else { "Worklist" },
+            );
             if !self.archive {
-                f.link("thread:", "Coordinator", "", self.thread.is_empty());
+                f.link("thread:", "Project brief", "", self.thread.is_empty());
             }
             let jobs: Vec<_> = db.jobs.iter().filter(|j| j.project == p.id).collect();
             let mut thread = |j: &Job| {
@@ -604,7 +688,7 @@ impl Desk {
                 f.text(
                     "note",
                     if self.archive {
-                        "No archived threads."
+                        "No archived tasks."
                     } else {
                         "Approved tasks will appear here."
                     },
@@ -710,7 +794,7 @@ impl Desk {
                 let at = if live > 0 {
                     format!("{live} live")
                 } else {
-                    last.map_or("No threads".into(), |j| stamp(j.at))
+                    last.map_or("No tasks yet".into(), |j| stamp(j.at))
                 };
                 let count = if unread > 0 {
                     format!("{unread} new")
@@ -746,7 +830,7 @@ impl Desk {
                 f.emit("prompt", &j.prompt, &stamp(j.at));
                 f.button(
                     &format!("thread:{}", j.id),
-                    &format!("Coordinator  ·  {}", j.route.model),
+                    &format!("Plan  ·  {}", j.route.model),
                 );
                 f.prose(j.plan.as_ref().map_or(&j.detail, |p| &p.reply));
                 if j.state == "Proposed"
@@ -769,13 +853,13 @@ impl Desk {
             }
             if count == 0 {
                 f.text("gap", "");
-                f.text("head", "What would you like to change?");
-                f.text("body",if p.direct {"Describe a goal. Your coordinator will read this folder and propose tasks for approval."}else{"Describe a goal. Your coordinator will read a separate checkout and propose tasks for your approval."});
+                f.text("head", "Start a project brief");
+                f.text("body",if p.direct {"Describe the change. Review the proposed tasks before edits begin in this folder."}else{"Describe the change. Review the proposed tasks before they start in separate worktrees."});
                 f.text("note", p.root.to_string_lossy());
             }
         }
         if self.picker == "model" {
-            f.text("label", "Choose a coordinator");
+            f.text("label", "Choose a planning model");
             let mut models = db
                 .capacity
                 .as_ref()
@@ -806,7 +890,7 @@ impl Desk {
             f.zone = "bottom";
             f.text("composer", "");
             let k = format!("goal-{}", p.id);
-            f.input(self, &k, "Message coordinator", "", true);
+            f.input(self, &k, "Project request", "", true);
             let model = if (p.routing.current.ai_project || p.name.eq_ignore_ascii_case("Prism"))
                 && !self.model.starts_with("gpt-")
                 && self.model != "local/gguf"
@@ -826,7 +910,7 @@ impl Desk {
                     },
                 ),
             ]);
-            f.text("note",if p.direct {"Folder mode · Workers edit files here, one at a time. No automatic rollback."}else if model=="local/gguf"{"Local execution only. Review before launch."}else{"Shares your goal and repository with the CLI. AI development uses GPT.    Ctrl+Enter to plan."});
+            f.text("note",if p.direct {"Folder mode · Tasks edit this folder one at a time. No automatic rollback."}else if model=="local/gguf"{"Local execution only. Review before launch."}else{"Shares your goal and repository with the CLI. AI development uses GPT.    Ctrl+Enter to plan."});
         }
         Ok(())
     }
@@ -863,7 +947,7 @@ impl Desk {
             f.line();
             f.emit("prompt", &j.prompt, &stamp(j.at));
             if let Some(plan) = &j.plan {
-                f.text("label", "Coordinator");
+                f.text("label", "Project brief");
                 f.prose(&plan.reply);
                 if j.state == "Proposed" && !j.archived && !plan.tasks.is_empty() {
                     self.batch(f, j, db)?;
@@ -902,7 +986,7 @@ impl Desk {
             f.text("copy", project.root.to_string_lossy());
             f.text(
                 "note",
-                "Workers edit files in place. Review changes in your editor.",
+                "Edits apply directly to this folder. Review changes in your editor.",
             );
             if !j.live() {
                 if !j.planner && j.state == "Review" {
@@ -927,9 +1011,9 @@ impl Desk {
                 f.button(
                     "archive",
                     if j.archived {
-                        "Restore thread"
+                        "Restore task"
                     } else {
-                        "Archive thread"
+                        "Archive task"
                     },
                 );
             }
@@ -977,9 +1061,9 @@ impl Desk {
             f.button(
                 "archive",
                 if j.archived {
-                    "Restore thread"
+                    "Restore task"
                 } else {
-                    "Archive thread"
+                    "Archive task"
                 },
             );
         }
@@ -1095,7 +1179,7 @@ impl Desk {
         {
             f.zone = "bottom";
             f.text("composer", "");
-            f.input(self, &format!("reply-{}", j.id), "Message worker", "", true);
+            f.input(self, &format!("reply-{}", j.id), "Task reply", "", true);
             if j.followup.is_some() {
                 f.row(&[
                     ("*reply", "Send"),
@@ -1123,7 +1207,7 @@ impl Desk {
         f.row(&[
             ("preview", "Preview routes"),
             ("ask", "Ask Kev"),
-            ("panel:rules", "Routing Rules"),
+            ("panel:rules", "Model rules"),
         ]);
         let preview = db.preview(&j.project, Some(&j.id), &items, &choices, None);
         match preview {
@@ -1168,23 +1252,23 @@ impl Desk {
                     if self.attachments[&n] == memory_stamp(memory, &d.route)? {
                         f.text(
                             "good",
-                            format!("Shared Memory attached · {} bytes", memory.len()),
+                            format!("Reference notes attached · {} bytes", memory.len()),
                         );
                     } else {
                         f.text(
                             "warn",
-                            "Destination or memory changed. Remove and preview again.",
+                            "The model or notes changed. Remove and preview again.",
                         );
                     }
-                    f.button(&format!("detach:{n}"), "Remove attachment");
+                    f.button(&format!("detach:{n}"), "Detach notes");
                 } else if !memory.trim().is_empty() && d.blocked.is_none() {
                     if memory.len() > MEMORY_LIMIT {
-                        f.button("panel:memory", "Shorten Shared Memory to attach it");
+                        f.button("panel:memory", "Shorten the notes before attaching them");
                     } else if self.picker == format!("memory-{n}") {
                         f.text(
                             "label",
                             format!(
-                                "Shared Memory · {} bytes to {}",
+                                "Reference notes · {} bytes to {}",
                                 memory.len(),
                                 d.route.model
                             ),
@@ -1200,7 +1284,7 @@ impl Desk {
                         }
                         f.button("dismiss", "Cancel");
                     } else {
-                        f.button(&format!("pick:memory-{n}"), "Preview Shared Memory");
+                        f.button(&format!("pick:memory-{n}"), "Preview reference notes");
                     }
                 }
             }
@@ -1242,11 +1326,11 @@ impl Desk {
             "commands" => self.commands(f, db),
             "memory" => {
                 let p = db.project(&self.project)?;
-                f.text("title", "Shared Memory");
+                f.text("title", "Reference notes");
                 f.text("note",format!("{} · Saved on this device. Preview and attach to individual tasks before approval.",p.name));
                 let k = format!("memory-{}", p.id);
                 f.input(self, &k, "Project context", &p.memory, true);
-                f.button("*save-memory", "Save memory");
+                f.button("*save-memory", "Save reference notes");
                 if self.value(&k, &p.memory) == p.memory && !p.memory.is_empty() {
                     f.text(
                         "good",
@@ -1258,25 +1342,68 @@ impl Desk {
                     );
                 }
                 f.line();
-                f.text("note","Changing memory leaves existing conversations and approved tasks unchanged. Routing and project notes stay separate.");
+                f.text("note","Edits only affect future attachments. Model rules and private project notes stay separate.");
             }
             "settings" => {
                 let p = db.project(&self.project)?;
                 f.text("title", "Project settings");
                 f.text("head", &p.name);
                 f.text("copy", p.root.to_string_lossy());
-                f.text("label", "Reversible cleanup");
+                f.text("label", "Quarantine and storage");
                 f.button(
                     "cleanup-policy",
                     &format!("Quarantine verified scratch · {}", on(p.auto_quarantine)),
                 );
                 f.text("note",if p.direct {"Applies immediately to future folder approvals after Check folder. Manual acceptance keeps scratch."}else{"Applies immediately to future acceptances with independent approval. Restore from Cleanup preview."});
+                let policy = &p.retention;
+                f.text("label", format!("Retention · {}", policy.label()));
+                f.row(&[
+                    ("keep-days:0", "Forever"),
+                    ("keep-days:7", "7 days"),
+                    ("keep-days:30", "30 days"),
+                    ("keep-days:90", "90 days"),
+                ]);
+                f.text("note","Changing this period applies immediately to existing entries and turns off automatic deletion.");
+                if policy.days != 0 {
+                    if policy.automatic.is_some() {
+                        f.button("stop-expiry", "Turn off automatic deletion");
+                    } else if self.confirm == format!("enroll:{}:{}", p.id, policy.days) {
+                        f.text("warn",format!("Permanently delete future quarantined scratch after {} when Prism is idle? Existing entries stay manual. Deletion cannot be undone.",policy.label()));
+                        f.row(&[
+                            ("enable-expiry", "Enable automatic deletion"),
+                            ("dismiss", "Cancel"),
+                        ]);
+                    } else {
+                        f.button("ask-expiry", "Set up automatic deletion…");
+                    }
+                }
+                let mut held = 0;
+                let mut bytes = 0u64;
+                for job in db.jobs.iter().filter(|j| j.project == p.id) {
+                    for r in &job.observations {
+                        if r.cleanup.location == crate::artifacts::cleanup::Location::Quarantined {
+                            held += 1;
+                            bytes = bytes.saturating_add(r.scratch_bytes);
+                        }
+                    }
+                }
                 f.text(
                     "note",
-                    "Project files stay put. Quarantine has no automatic expiry.",
+                    format!("In quarantine · {held} entries · {bytes} bytes"),
                 );
+                for j in db.jobs.iter().filter(|j| {
+                    j.project == p.id
+                        && j.observations.iter().any(|r| {
+                            r.cleanup.location == crate::artifacts::cleanup::Location::Quarantined
+                        })
+                }) {
+                    f.button(
+                        &format!("inspect-storage:{}", j.id),
+                        &format!("Inspect · {}", label(j)),
+                    );
+                }
                 if p.direct {
-                    f.text("note", "Folder mode · One worker at a time");
+                    f.text("note", "Folder mode · One task at a time");
                 } else {
                     f.text("label", "Completion requirements");
                     f.button(
@@ -1288,7 +1415,7 @@ impl Desk {
                     f.input(
                         self,
                         &format!("limit-{}", p.id),
-                        "Parallel workers    /    1 to 4",
+                        "Parallel tasks    /    1 to 4",
                         &p.limit.to_string(),
                         false,
                     );
@@ -1298,7 +1425,7 @@ impl Desk {
 
                 f.row(&[
                     ("*settings", "Save settings"),
-                    ("panel:rules", "Routing Rules"),
+                    ("panel:rules", "Model rules"),
                     ("panel:local", "Local models"),
                 ]);
             }
@@ -1483,7 +1610,7 @@ impl Desk {
                         if p.route.approved_non_claude {
                             "Approved non-Claude model"
                         } else {
-                            "Standard worker"
+                            "Standard model"
                         },
                         db.selected_profile.as_ref() == Some(&p.name),
                     );
@@ -1507,7 +1634,7 @@ impl Desk {
                         if db.qualified(&route) {
                             f.text(
                                 "good",
-                                "Passed · Available to Kev and routing rules where enabled",
+                                "Passed · Available to Kev and model rules where enabled",
                             );
                         } else {
                             f.text("warn", "Manual tasks only");
@@ -1574,7 +1701,7 @@ impl Desk {
             "rules" => {
                 let p = db.project(&self.project)?;
                 let rules = self.rules()?;
-                f.text("title", "Routing Rules");
+                f.text("title", "Model rules");
                 f.text(
                     "note",
                     format!(
@@ -1589,7 +1716,7 @@ impl Desk {
                     ),
                     (
                         "local-policy",
-                        &format!("Local workers    /    {:?}", rules.local_workers),
+                        &format!("Local models    /    {:?}", rules.local_workers),
                     ),
                 ]);
                 f.text("note","AI projects require GPT coordination. Claude is excluded in every role. Use Manual to require an explicit local selection.");

@@ -1,0 +1,57 @@
+//! Narrow Win32 interface. No path resolution, enumeration or recursive delete.
+use std::{fs::File, io, mem::size_of_val, os::windows::io::AsRawHandle};
+use windows_sys::Win32::Storage::FileSystem::{
+    FileDispositionInfo, FileStreamInfo, GetFileInformationByHandleEx, SetFileInformationByHandle,
+    FILE_DISPOSITION_INFO,
+};
+
+// FILE_STREAM_INFO starts with two DWORDs, two LARGE_INTEGERs, then UTF-16.
+// Reject additional streams and any unsupported or truncated result.
+pub fn single_stream(file: &File) -> io::Result<bool> {
+    let mut buf = [0u64; 64];
+    // SAFETY: live handle and an aligned, writable buffer with its exact byte size.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStreamInfo,
+            buf.as_mut_ptr().cast(),
+            size_of_val(&buf) as u32,
+        )
+    };
+    if ok == 0 {
+        let e = io::Error::last_os_error();
+        // NTFS directories normally have no $DATA stream at all.
+        if e.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_HANDLE_EOF as i32)
+            && file.metadata()?.is_dir()
+        {
+            return Ok(true);
+        }
+        return Err(e);
+    }
+    if file.metadata()?.is_dir() {
+        return Ok(buf[0] == 0);
+    }
+    let mut name = [0u8; 16];
+    name[..8].copy_from_slice(&buf[3].to_le_bytes());
+    name[8..].copy_from_slice(&buf[4].to_le_bytes());
+    Ok(buf[0] == (14u64 << 32) && &name[..14] == b":\0:\0$\0D\0A\0T\0A\0")
+}
+
+/// Change delete disposition on the open object, never a replacement at its path.
+pub fn mark(file: &File, delete: bool) -> io::Result<()> {
+    let info = FILE_DISPOSITION_INFO { DeleteFile: delete };
+    // SAFETY: the handle is borrowed for this synchronous call. Class, type and size match.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&info as *const FILE_DISPOSITION_INFO).cast(),
+            size_of_val(&info) as u32,
+        )
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}

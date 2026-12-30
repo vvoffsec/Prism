@@ -262,10 +262,19 @@ impl Report {
         }
     }
     pub fn record(&self, job: &mut Job) {
-        if job.observations.len() >= MAX_REPORTS {
-            job.observations
-                .drain(..=job.observations.len() - MAX_REPORTS);
-        }
+        // A follow-up must never evict the only restore handle or an
+        // interrupted operation from the bounded observation history.
+        use cleanup::Location::*;
+        let mut older = job.observations.len().saturating_sub(MAX_REPORTS - 1);
+        job.observations.retain(|r| {
+            let keep = older == 0
+                || matches!(
+                    r.cleanup.location,
+                    Moving | Quarantined | Restoring | Reclaiming | Conflict
+                );
+            older = older.saturating_sub(1);
+            keep
+        });
         job.observations.push(self.clone());
     }
 }

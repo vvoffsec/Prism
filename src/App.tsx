@@ -52,7 +52,7 @@ import { RuleEditor, RoutedBatch } from "./Routing";
 import "./styles.css";
 const WorkerChat = lazy(() => import("./WorkerChat"));
 type Panel =
-  "Routing Rules" | "Usage" | "Updates" | "Project settings" | "Local model";
+  "Model rules" | "Usage" | "Updates" | "Project settings" | "Local model";
 type Ctx = {
   lanes: Snapshot["lanes"];
   defaults: Snapshot["defaults"];
@@ -202,7 +202,7 @@ function App() {
           </button>
           <span className="divider" />
           <button className="breadcrumb" onClick={() => open("")}>
-            {p && <ArrowLeft />}All projects
+            {p && <ArrowLeft />}Project index
           </button>
           {p && (
             <>
@@ -227,7 +227,7 @@ function App() {
           </button>
           <button className="outline" disabled={busy} onClick={add}>
             <Plus />
-            Add project
+            Open folder
           </button>
         </header>
         {p ? (
@@ -310,7 +310,7 @@ function Home() {
   return (
     <main className="home">
       <div className="pageHead">
-        <h1>All projects</h1>
+        <h1>Project index</h1>
         <span>
           {new Date().toLocaleDateString(undefined, {
             weekday: "long",
@@ -377,7 +377,7 @@ function Home() {
                         ? running + " live"
                         : last
                           ? stamp(last.at)
-                          : "No threads"}
+                          : "No tasks yet"}
                     </small>
                   </span>
                   <span className="summary">
@@ -468,9 +468,9 @@ function Workspace({
             <span className="truncate">{x.name}</span>
           </button>
         ))}
-        <button className="mt-auto" onClick={() => show("Routing Rules")}>
+        <button className="mt-auto" onClick={() => show("Model rules")}>
           <ListOrdered />
-          Routing Rules
+          Model rules
         </button>
         <button onClick={() => show("Project settings")}>
           <Settings2 />
@@ -489,7 +489,7 @@ function Workspace({
           {job && (
             <button onClick={() => open(p.id)}>
               <ArrowLeft />
-              Coordinator
+              Project brief
             </button>
           )}
           <h1 title={job?.title || p.name}>{job ? job.title : p.name}</h1>
@@ -515,9 +515,9 @@ function Workspace({
               {!plans.length && (
                 <div className="intro">
                   <GitBranch />
-                  <h2>What would you like to change?</h2>
+                  <h2>Start a project brief</h2>
                   <p>
-                    Describe a goal. Your coordinator will propose tasks for
+                    Describe a goal. The planning model will propose tasks for
                     approval.
                   </p>
                   <small>{p.root}</small>
@@ -531,7 +531,7 @@ function Workspace({
                   </div>
                   <p className="message">{j.prompt}</p>
                   <button onClick={() => open(p.id, j.id)} className="byline">
-                    Coordinator <span>· {j.route.model}</span>
+                    Plan <span>· {j.route.model}</span>
                     <ArrowUpRight />
                   </button>
                   <p className="message">
@@ -562,8 +562,8 @@ function Workspace({
             </div>
             <div className="compose">
               <textarea
-                aria-label="Message coordinator"
-                placeholder="Message the coordinator…"
+                aria-label="Project request"
+                placeholder="Describe the change…"
                 value={draft}
                 onChange={(e) => edit(e.target.value)}
                 onKeyDown={(e) => {
@@ -617,7 +617,7 @@ function Workspace({
                 {model === "local/gguf"
                   ? "No hosted planner. Review before launching."
                   : p.direct
-                    ? "Workers edit this folder in place, one task at a time."
+                    ? "Tasks edit this folder one at a time."
                     : "Shares the goal and repository with the selected CLI. AI development requires GPT."}
               </small>
             </div>
@@ -626,7 +626,7 @@ function Workspace({
       </main>
       <aside className="threads">
         <div className="row">
-          <h2>{archive ? "Archive" : "Threads"}</h2>
+          <h2>{archive ? "Archive" : "Worklist"}</h2>
           <button
             className="ml-auto"
             aria-label={archive ? "Show current" : "Show archive"}
@@ -641,7 +641,7 @@ function Workspace({
             onClick={() => open(p.id)}
           >
             <Mark />
-            Coordinator
+            Project brief
           </button>
         )}
         <div className="tree">
@@ -659,7 +659,7 @@ function Workspace({
         {!list.length && (
           <p className="quiet">
             {archive
-              ? "No archived threads."
+              ? "No archived tasks."
               : "Approved tasks will appear here."}
           </p>
         )}
@@ -922,7 +922,7 @@ function Drawer({
   return (
     <dialog
       ref={ref}
-      className={title === "Routing Rules" ? "rulesPanel" : undefined}
+      className={title === "Model rules" ? "rulesPanel" : undefined}
       onCancel={close}
       onClick={(e) => {
         if (e.target === ref.current) close();
@@ -940,7 +940,7 @@ function Drawer({
             {error}
           </p>
         )}
-        {title === "Routing Rules" && p && (
+        {title === "Model rules" && p && (
           <RuleEditor
             p={p}
             db={db}
@@ -965,7 +965,7 @@ function Drawer({
               Resume at reset
             </label>
             <small>
-              Recheck before starting or continuing a confirmed stopped worker.
+              Recheck availability before resuming a stopped task.
               Keep Prism open. Unknown limits stay paused.
             </small>
             {(["codex", "claude", "agy"] as const).map((cli) => {
@@ -1163,7 +1163,7 @@ function Drawer({
             <h3>{p.name}</h3>
             <div className="path">{p.root}</div>
             <label>
-              Concurrent threads
+              Parallel tasks
               <select
                 disabled={p.direct}
                 value={limit}
@@ -1195,9 +1195,9 @@ function Drawer({
             >
               Save settings
             </button>
-            <button onClick={() => show("Routing Rules")}>
+            <button onClick={() => show("Model rules")}>
               <ListOrdered />
-              Routing Rules <ChevronRight />
+              Model rules <ChevronRight />
             </button>
             <button onClick={() => show("Local model")}>
               Local model <ChevronRight />
@@ -1295,7 +1295,7 @@ function Drawer({
                 : "Save profile"}
             </button>
             <small>
-              One local worker at a time. Choose Local task to skip hosted
+              One local task at a time. Choose Local task to skip hosted
               planning.
             </small>
             <h3>Kev 4B · local routing</h3>
@@ -1368,7 +1368,7 @@ function Pending({ j }: { j: Job }) {
             : blockers.length
               ? "Waiting for approval of " +
                 blockers.map((x) => x?.title ?? "missing task").join(", ")
-              : "Waiting for a worker slot"}
+              : "Waiting for a task slot"}
       </p>
       <button
         className="outline"

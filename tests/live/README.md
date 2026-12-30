@@ -1,5 +1,16 @@
 # Opt-in desktop validation
 
+## Phase 4D retention
+
+Use a disposable profile on Windows with the same setup as 4C. The additional steps re-quarantine the restored probes, exercise the settings shortcut and verify that deletion is unavailable before the deadline. Only the fixture timestamps advance by seven days. Each workspace type covers a cancelled deletion, a confirmed permanent deletion and an automatic deletion. An unrelated folder inside quarantine must survive. The live memory gate starts after all four probes are reclaimed.
+
+```powershell
+./desktop/build.ps1 -Fixture -UIOnly
+./tests/live/acceptance.ps1 -Case retention_ui
+# Optional, uses four short GPT-6 Luna turns
+./tests/live/acceptance.ps1 -Case retention -Live
+```
+
 ## Phase 4C reversible cleanup
 
 Run from PowerShell 7 on Windows. Both cases use a new profile with two worktrees and two ordinary folders. The offline workers are local PowerShell processes. The live workers are four GPT-6 Luna edits on the installed Codex CLI. The live fixture supplies private probes so it never asks Codex to write outside the workspace. Both cases simulate the independent review records. Use the separate verification case below to test a live reviewer.

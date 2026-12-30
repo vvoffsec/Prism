@@ -1,11 +1,11 @@
 #requires -Version 7
 param(
-    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui','completion_ui','verification','cleanup_ui','cleanup')][string]$Case,
+    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui','completion_ui','verification','cleanup_ui','cleanup','retention_ui','retention')][string]$Case,
     [switch]$Live, [ValidatePattern('^[a-f0-9]{32}$')][string]$ContinueHosted,
     [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev
 )
 $ErrorActionPreference='Stop'
-if($Case -in 'hosted','blind_review','observation','verification','cleanup' -and !$Live){throw 'The hosted run uses allowance. Pass -Live to opt in.'}
+if($Case -in 'hosted','blind_review','observation','verification','cleanup','retention' -and !$Live){throw 'The hosted run uses allowance. Pass -Live to opt in.'}
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
 Push-Location $root
 try{
@@ -34,7 +34,7 @@ try{
     $features=if($Case -in 'hosted','blind_review','verification'){'--features economy-tests'}else{''}
     $s.Arguments="test --offline --locked --release $features --manifest-path src-tauri/Cargo.toml --bin prism native::acceptance::$Case -- --ignored --exact --nocapture"
     $p=[Diagnostics.Process]::Start($s)
-    if ($Case -in 'artifact_ui','completion_ui','cleanup_ui') {
+    if ($Case -in 'artifact_ui','completion_ui','cleanup_ui','retention_ui') {
         $p.WaitForExit()
         if($p.ExitCode){throw "Offline UI test failed, review $dir"}
         return
@@ -44,7 +44,7 @@ try{
         if((Test-Path "$dir/driver.json") -and (Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json).pid -ne $old){break}
     }
     if($p.HasExited -or !(Test-Path "$dir/driver.json")){throw 'The integration test did not start.'}
-    & "$PSScriptRoot/sample.ps1" -Acceptance $run -Seconds 1500 -Probe:($Case -eq 'capability_check') -Cleanup:($Case -eq 'cleanup')
+    & "$PSScriptRoot/sample.ps1" -Acceptance $run -Seconds 1500 -Probe:($Case -eq 'capability_check') -Cleanup:($Case -eq 'cleanup') -Retention:($Case -eq 'retention')
     $p.WaitForExit()
     $failed=$p.ExitCode
     $driver=Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json

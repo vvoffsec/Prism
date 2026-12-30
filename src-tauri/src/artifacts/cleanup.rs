@@ -1,5 +1,6 @@
 //! Quarantine is one same-volume rename of an entire Prism-owned turn directory.
-//! No recursive mutations, no caller-supplied paths and no expiry worker.
+//! Only separately authorized expiry can remove sealed files from quarantine.
+pub mod retention;
 use super::{ordinary, Report, MAX_ENTRIES, REPARSE_POINT};
 use crate::{
     core::Host,
@@ -29,6 +30,8 @@ pub enum Location {
     Quarantined,
     Restoring,
     Restored,
+    Reclaiming,
+    Reclaimed,
     Conflict,
 }
 
@@ -41,6 +44,8 @@ pub struct Record {
     pub restored: Option<u64>,
     pub problem: String,
     pub tests: bool,
+    pub reclaimed: Option<u64>,
+    pub automatic: Option<String>,
 }
 
 fn pin(dir: &Path) -> Result<File> {
@@ -74,6 +79,7 @@ pub(super) fn identity(dir: &Path) -> Result<(u64, u64)> {
 }
 
 struct Scan {
+    locked: Option<retention::Handles>,
     hash: Sha256,
     remaining: u64,
     entries: usize,
@@ -86,7 +92,11 @@ impl Scan {
         if depth > 12 {
             return Err("Folder too deep to verify.".into());
         }
-        let handle = pin(dir)?;
+        let handle = if self.locked.is_some() {
+            retention::pin_directory(dir)?
+        } else {
+            pin(dir)?
+        };
         let (volume, index) = key(&handle)?;
         self.hash.update(volume.to_le_bytes());
         self.hash.update(index.to_le_bytes());
@@ -127,8 +137,12 @@ impl Scan {
                 return Err("Folder cannot be fully verified.".into());
             }
             // Private files must be idle. User folder reads permit other readers.
-            let mut file = File::options()
-                .read(true)
+            let mut options = File::options();
+            options.read(true);
+            if self.locked.is_some() {
+                options.access_mode(0x80000000 | 0x10000);
+            }
+            let mut file = options
                 .share_mode(if self.private { 0 } else { 1 })
                 .custom_flags(0x00200000)
                 .open(&path)
@@ -165,6 +179,17 @@ impl Scan {
             if read != m.len() {
                 return Err("File changed during verification.".into());
             }
+            if let Some(held) = &mut self.locked {
+                if m.permissions().readonly()
+                    || !prism_disposition::single_stream(&file).map_err(err)?
+                {
+                    return Err("Protected file or extra data stream. Kept in quarantine.".into());
+                }
+                held.files.push(file);
+            }
+        }
+        if let Some(held) = &mut self.locked {
+            held.dirs.push(handle);
         }
         self.hash.update([0]);
         Ok(())
@@ -172,7 +197,16 @@ impl Scan {
 }
 
 fn digest(root: &Path, expected: Option<usize>) -> Result<String> {
+    scan(root, expected, false).map(|(stamp, _)| stamp)
+}
+
+fn scan(
+    root: &Path,
+    expected: Option<usize>,
+    lock: bool,
+) -> Result<(String, Option<retention::Handles>)> {
     let mut scan = Scan {
+        locked: lock.then(retention::Handles::default),
         hash: Sha256::new(),
         remaining: 64 * 1024 * 1024,
         entries: 0,
@@ -184,7 +218,7 @@ fn digest(root: &Path, expected: Option<usize>) -> Result<String> {
     if scan.files == 0 || expected.is_some_and(|n| n != scan.files) {
         return Err("File count changed or empty folder.".into());
     }
-    Ok(format!("{:x}", scan.hash.finalize()))
+    Ok((format!("{:x}", scan.hash.finalize()), scan.locked))
 }
 
 pub(super) fn seal(root: &Path, expected: (u64, u64), count: usize) -> Result<String> {
@@ -244,6 +278,13 @@ fn transfer(home: &Path, r: &Report, restore: bool) -> Result<()> {
 pub fn recover(home: &Path, r: &mut Report) {
     use Location::*;
     let intent = r.cleanup.location;
+    if intent == Reclaiming {
+        r.cleanup.location = Conflict;
+        r.cleanup.problem =
+            "Reclamation interrupted. Check the quarantine path. No deletion will be retried."
+                .into();
+        return;
+    }
     if !matches!(intent, Moving | Restoring) {
         return;
     }
@@ -412,7 +453,7 @@ pub fn change(core: &Host, id: &str, attempt: &str, restore: bool) -> Result<()>
     let _queue = core.queue.lock().map_err(err)?;
     let _git = core.git.lock().map_err(err)?;
     if core.active.lock().map_err(err)?.contains_key(id) {
-        return Err("Wait for this worker to exit.".into());
+        return Err("Wait for this task to finish.".into());
     }
     let (p, j, r) = {
         let db = core.db.lock().map_err(err)?;
@@ -456,13 +497,19 @@ pub fn change(core: &Host, id: &str, attempt: &str, restore: bool) -> Result<()>
         if !restore {
             eligible(d, d.job(id)?, &r)?
         }
-        report_mut(d, id, attempt)?.cleanup.location = if restore { Restoring } else { Moving };
+        let policy = d.project(&p.id)?.retention.clone();
+        let entry = &mut report_mut(d, id, attempt)?.cleanup;
+        entry.automatic = if restore { None } else { policy.automatic };
+        entry.location = if restore { Restoring } else { Moving };
         Ok(())
     })?;
     let result = transfer(&core.dir, &r, restore);
     core.change(|d| {
         let record = &mut report_mut(d, id, attempt)?.cleanup;
         record.problem = result.as_ref().err().cloned().unwrap_or_default();
+        if restore || result.is_err() {
+            record.automatic = None;
+        }
         record.location = if result.is_err() {
             r.cleanup.location
         } else if restore {

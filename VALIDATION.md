@@ -2,6 +2,14 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Phase 4D quarantine retention
+
+Four live GPT-6 Luna edits overlapped in two Git worktrees and two ordinary folders. Each produced its own expected file. The desktop restored four disposable scratch probes, then reclaimed two automatically and two after cancellation and explicit confirmation. The fixture supplied the probes and independent review records and advanced only the test timestamps. The test invoked maintenance directly. It did not wait seven days. An unregistered quarantine directory, project files and sibling output survived.
+
+With all workers gone and the desktop still open, 97 samples over the minute after a 15-second settling period measured **65.6 MiB mean and 65.7 MiB peak** private working set. Committed memory was 134.1 MiB and GPU memory peaked at 55.8 MiB. With four Codex workers active, Prism averaged 63.5 MiB and the combined processes peaked at 665.4 MiB. Only post-work private working set is subject to the 100 MiB mean gate.
+
+The Windows tests also kept real writers open in sibling worktrees and folders during manual reclamation. They covered changed evidence, protected content, hard links, open handles, NTFS alternate streams on files and directories, interrupted operations, retention changes and preserving the restore record across later turns.
+
 ## Phase 4C reversible cleanup
 
 Four GPT-6 Luna sessions overlapped in the native Windows desktop. Two edited separate Git worktrees, and two edited ordinary folders. Each wrote a different value to the same relative path. The harness wrote a probe into each live worker's private scratch directory and supplied simulated independent review records for the Git tasks. The Phase 4B workflow below covers the live reviewer separately. The two folder tasks used the local fingerprint comparison and explicit approval.

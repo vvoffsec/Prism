@@ -149,7 +149,7 @@ fn lane(id: &str) -> Result<&'static Lane> {
     LANES
         .iter()
         .find(|l| l.id == id)
-        .ok_or_else(|| "Unknown worker destination.".into())
+        .ok_or_else(|| "Unknown model assignment.".into())
 }
 pub fn local_only(text: &str) -> bool {
     let text = words(text);
@@ -236,7 +236,7 @@ impl Db {
             .ok_or("Unknown project.")?
             .routing;
         if p.revision != revision {
-            return Err("Rules changed. Reopen Routing Rules to see the latest version.".into());
+            return Err("Rules changed. Reopen Model rules to see the latest version.".into());
         }
         if p.current != rules {
             p.previous = Some(std::mem::replace(&mut p.current, rules));
@@ -324,7 +324,7 @@ impl Db {
                 .any(|s| contains(&text, s));
         let ai = restricted || rules.ai_project;
         let blocked = if rule_request(&item.prompt) {
-            Some("Propose this change in Routing Rules.")
+            Some("Propose this change in Model rules.")
         } else if !local
             && (parent.is_some_and(|p| p.route.local)
                 || local_only(&item.prompt)
@@ -332,13 +332,13 @@ impl Db {
         {
             Some("This task requires a local profile.")
         } else if ai && (cli == "claude" || (local && !route.approved_non_claude)) {
-            Some("AI development requires a verified non-Claude worker. This destination is excluded.")
+            Some("AI development requires a verified non-Claude model. This destination is excluded.")
         } else if let Some(reason) = dest.unavailable {
             Some(reason)
         } else if cli == "claude" && !self.claude_enabled {
             Some("Enable Claude Code in Usage first.")
         } else if local && rules.local_workers == LocalWorkers::Off {
-            Some("Local workers are off for this project.")
+            Some("Local models are off for this project.")
         } else if local
             && choice.is_none()
             && !parent.is_some_and(|p| p.route.local)
@@ -350,7 +350,7 @@ impl Db {
         } else if local && route.fingerprint.is_none() {
             Some("Save the local profile first.")
         } else if local && source != "manual" && !self.qualified(&route) {
-            Some("Run the capability test in Local models or choose this worker manually.")
+            Some("Run the capability test in Local models or choose this model manually.")
         } else if !local
             && !route.model.is_empty()
             && cfg!(feature = "live-fixtures")

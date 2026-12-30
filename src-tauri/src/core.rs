@@ -39,7 +39,7 @@ impl Core {
     }
     pub fn wt(&self, id: &str) -> Result<PathBuf> {
         if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("Bad thread ID.".into());
+            return Err("Invalid task ID.".into());
         }
         Ok(self.dir.join("wt").join(id))
     }
@@ -52,7 +52,7 @@ impl Core {
             .lock()
             .map_err(err)?
             .get(id)
-            .ok_or("Thread is no longer active.")?
+            .ok_or("Task is no longer active.")?
             .stop
             .store(true, Ordering::Relaxed);
         Ok(())
@@ -99,7 +99,7 @@ impl Core {
                 .insert(id.clone(), c.clone());
             let start = self.change(|d| {
                 if d.job(&id)?.state != "Queued" {
-                    return Err("Thread changed.".into());
+                    return Err("Task changed.".into());
                 }
                 Ok(d.update(&id, "Checking", "Checking route and capacity")?
                     .clone())
@@ -166,7 +166,7 @@ impl Core {
             (p, prior.join("\n"))
         };
         if job.route.local && p.routing.current.local_workers == crate::routing::LocalWorkers::Off {
-            return Err("Local workers are off for this project.".into());
+            return Err("Local models are off for this project.".into());
         }
         if job.route.local {
             let actual = crate::profiles::inspect(&job.route)?;
@@ -194,7 +194,7 @@ impl Core {
         }
         if let Some(d) = &job.decision {
             if d.target_cli != job.route.cli() || d.blocked.is_some() || d.route != job.route {
-                return Err("The approved destination does not match this worker.".into());
+                return Err("The approved destination does not match this task.".into());
             }
         }
         let cli = job.route.cli();
@@ -309,7 +309,7 @@ impl Core {
         }
         if job.planner {
             let (plan, session) = chat::plan(&job, &wt, &pipes, &context)?;
-            let mut detail = "Coordinator finished".to_string();
+            let mut detail = "Plan ready".to_string();
             if !plan.tasks.is_empty() && self.db.lock().map_err(err)?.auto_kev {
                 self.change(|db| {
                     db.update(id, "Running", "Classifying tasks with Kev")?;
@@ -354,7 +354,7 @@ impl Core {
                     .jobs
                     .iter_mut()
                     .find(|j| j.id == *id)
-                    .ok_or("Missing worker.")?;
+                    .ok_or("Missing task.")?;
                 observation.report.record(j);
                 Ok(())
             })?;
@@ -374,7 +374,7 @@ impl Core {
                     db.jobs
                         .iter_mut()
                         .find(|j| j.id == *id)
-                        .ok_or("Missing worker.")?
+                        .ok_or("Missing task.")?
                 } else if p.direct {
                     db.update(
                         id,
@@ -392,7 +392,7 @@ impl Core {
                     .observations
                     .last_mut()
                     .filter(|r| r.attempt == report.attempt)
-                    .ok_or("Observation changed during worker turn.")?;
+                    .ok_or("Observation changed during this task.")?;
                 *pending = report;
                 Ok(())
             })?;
