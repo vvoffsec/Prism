@@ -15,6 +15,7 @@ path = "src/blood_host.rs"
 required-features = ["blood-host"]
 
 [build-dependencies]
+tauri-winres = "0.3.7"
 tauri-build = { version = "2", optional = true }
 
 [dependencies]
@@ -25,7 +26,7 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 dunce = "1"
-time = { version = "0.3", features = ["parsing"] }
+time = { version = "0.3", features = ["parsing", "local-offset"] }
 sha2 = "0.10"
 semver = "1"
 ureq = { version = "3", features = ["json"] }

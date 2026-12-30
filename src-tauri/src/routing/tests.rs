@@ -195,6 +195,13 @@ fn local_path_change_and_ai_scope_are_checked_before_enqueue() {
     assert!(pick(&d, "docs", None).expected.blocked.is_some());
     rules.local_workers = LocalWorkers::Rules;
     d.save_rules("a", 1, rules).unwrap();
+    assert!(pick(&d, "docs", None)
+        .expected
+        .blocked
+        .unwrap()
+        .contains("capability test"));
+    assert!(pick(&d, "docs", Some(LOCAL.id)).expected.blocked.is_none());
+    d.record_test("test".into(), None);
     let selected = pick(&d, "docs", None);
     assert!(selected.expected.blocked.is_none());
     d.weights = Some(dir.path().join("other.gguf"));

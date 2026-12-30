@@ -7,6 +7,7 @@ pub(super) struct Frame {
     pub buttons: HashSet<String>,
     pub inputs: HashMap<String, String>,
     pub decisions: Vec<Decision>,
+    pub batch_id: String,
     zone: &'static str,
 }
 fn clip(s: &str, n: usize) -> String {
@@ -23,12 +24,23 @@ fn stamp(t: u64) -> String {
     let Ok(d) = time::OffsetDateTime::from_unix_timestamp(t as i64) else {
         return "unknown".into();
     };
+    let Ok(offset) = time::UtcOffset::local_offset_at(d) else {
+        return format!(
+            "{:02}/{:02}  {:02}:{:02} UTC",
+            d.month() as u8,
+            d.day(),
+            d.hour(),
+            d.minute()
+        );
+    };
+    let d = d.to_offset(offset);
     format!(
-        "{:02}/{:02}  {:02}:{:02} UTC",
-        d.month() as u8,
+        "{} {}, {}:{:02} {}",
+        &d.month().to_string()[..3],
         d.day(),
-        d.hour(),
-        d.minute()
+        (d.hour() + 11) % 12 + 1,
+        d.minute(),
+        if d.hour() < 12 { "AM" } else { "PM" }
     )
 }
 fn on(v: bool) -> &'static str {
@@ -197,176 +209,248 @@ impl Desk {
             f.zone = "fixture";
             f.emit("native", "", "");
         }
+        let p = (!self.project.is_empty())
+            .then(|| db.project(&self.project))
+            .transpose()?;
+        let mode = if p.is_some() {
+            "workspace"
+        } else if db.projects.is_empty() {
+            "empty"
+        } else {
+            "home"
+        };
+        f.emit(
+            "layout",
+            mode,
+            &p.map_or_else(String::new, |p| clip(&p.name, 28)),
+        );
         f.zone = "bar";
         let updates = db
             .releases
             .iter()
-            .any(|r| r.status.starts_with("New") && db.later.get(&r.name) != Some(&r.offered));
+            .filter(|r| {
+                !r.offered.is_empty()
+                    && r.status.starts_with("New")
+                    && db.later.get(&r.name) != Some(&r.offered)
+            })
+            .count();
+        f.buttons.insert("home".into());
         f.row(&[
-            ("home", "All projects"),
-            ("add", "Add project"),
             ("panel:usage", "Usage"),
             (
                 "panel:updates",
-                if updates { "Updates  •" } else { "Updates" },
+                &if updates == 0 {
+                    "Updates".into()
+                } else {
+                    format!("Updates  {updates}")
+                },
             ),
             ("theme", if db.theme == "dark" { "Light" } else { "Dark" }),
+            ("add", "Add project"),
         ]);
         f.zone = "feed";
-        if !self.message.is_empty() {
+        if self.panel.is_empty() && !self.message.is_empty() {
             f.text("warn", &self.message);
             f.button("dismiss", "Dismiss");
             f.line()
         }
-        if !self.panel.is_empty() {
-            f.button("panel:", "‹  Back");
-            self.panel_view(&mut f, db)?;
-        } else if self.project.is_empty() {
-            self.home(&mut f, db)
-        } else {
-            let p = db.project(&self.project)?;
-            if self.thread.is_empty() {
-                self.coordinator(&mut f, p, db)
+        if let Some(p) = p {
+            f.zone = "nav";
+            for project in &db.projects {
+                f.link(
+                    &format!("project:{}", project.id),
+                    &clip(&project.name, 20),
+                    "",
+                    project.id == p.id,
+                );
+            }
+            f.zone = "prefs";
+            f.button("panel:memory", "Shared Memory");
+            f.button("panel:rules", "Routing Rules");
+            f.button("panel:settings", "Project settings");
+            f.zone = "heading";
+            if self.thread.is_empty() || db.job(&self.thread).is_err() {
+                f.text("heading", clip(&p.name, 32));
+                f.zone = "feed";
+                self.coordinator(&mut f, p, db)?;
             } else {
                 let j = db.job(&self.thread)?;
+                f.button("thread:", "Coordinator");
+                f.text(
+                    "heading",
+                    if j.planner {
+                        "Plan".to_string()
+                    } else {
+                        clip(&j.title, 28)
+                    },
+                );
+                f.zone = "feed";
                 self.job(&mut f, j, db, core)?;
             }
-        }
-        if !self.project.is_empty() && !matches!(self.panel.as_str(), "usage" | "updates" | "local")
-        {
             f.zone = "rail";
-            let p = db.project(&self.project)?;
-            f.text("head", &p.name);
-            f.button("thread:", "Coordinator");
-            f.row(&[
-                ("panel:rules", "Routing Rules"),
-                ("panel:settings", "Settings"),
-            ]);
-            f.line();
-            f.button(
-                "archived",
-                if self.archive {
-                    "Show active threads"
-                } else {
-                    "View archive"
-                },
-            );
-            for j in db
-                .jobs
-                .iter()
-                .rev()
-                .filter(|j| j.project == p.id && j.archived == self.archive)
-            {
-                let sub = format!(
-                    "{}   /   {}",
-                    if j.planner { "Plan" } else { &j.route.model },
-                    j.state
-                );
+            f.buttons.insert("archived".into());
+            f.text("threads", if self.archive { "Archived" } else { "Threads" });
+            if !self.archive {
+                f.link("thread:", "Coordinator", "", self.thread.is_empty());
+            }
+            let jobs: Vec<_> = db.jobs.iter().filter(|j| j.project == p.id).collect();
+            let mut thread = |j: &Job| {
+                let sub = format!("{} · {}", j.state, j.route.model);
                 f.link(
                     &format!("thread:{}", j.id),
-                    &label(j),
+                    &clip(&label(j), 54),
                     &sub,
                     j.id == self.thread,
-                )
+                );
+                if !j.planner {
+                    f.text("child", "");
+                }
+            };
+            for j in jobs
+                .iter()
+                .filter(|j| j.planner || !jobs.iter().any(|p| p.id == j.parent))
+            {
+                if j.archived == self.archive {
+                    thread(j)
+                }
+                for child in jobs
+                    .iter()
+                    .filter(|c| c.parent == j.id && c.archived == self.archive)
+                {
+                    thread(child)
+                }
             }
-        } else if self.panel.is_empty() || self.panel == "usage" {
+            if jobs.iter().all(|j| j.archived != self.archive) {
+                f.text(
+                    "note",
+                    if self.archive {
+                        "No archived threads."
+                    } else {
+                        "Approved tasks will appear here."
+                    },
+                );
+            }
+            f.zone = "limit";
+            f.text(
+                "note",
+                format!(
+                    "{} active · limit {}",
+                    jobs.iter().filter(|j| j.live()).count(),
+                    p.limit
+                ),
+            );
+        } else {
+            self.home(&mut f, db);
             f.zone = "rail";
-            for (head, k) in [("Needs attention", "warn"), ("Ready to review", "good")] {
-                f.text("head", head);
-                let mut n = 0;
-                for j in db.jobs.iter().rev().filter(|j| {
-                    !j.archived
-                        && if k == "good" {
+            let mut jobs: Vec<_> = db.jobs.iter().filter(|j| !j.archived).collect();
+            jobs.sort_by_key(|j| std::cmp::Reverse(j.event));
+            for (head, k) in [("Needs attention", "warn"), ("Ready for review", "good")] {
+                let list: Vec<_> = jobs
+                    .iter()
+                    .filter(|j| {
+                        if k == "good" {
                             j.state == "Review"
                         } else {
                             health(j) == k
                         }
-                }) {
+                    })
+                    .collect();
+                f.text("head", format!("{}  {}", head, list.len()));
+                if list.is_empty() {
+                    f.text(
+                        "note",
+                        if k == "warn" {
+                            "No decisions pending."
+                        } else {
+                            "No changes awaiting review."
+                        },
+                    )
+                }
+                for j in list {
                     let p = db.project(&j.project)?;
                     f.link(
                         &format!("jump:{}", j.id),
-                        &label(j),
-                        &format!("{}   /   {}", p.name, j.state),
-                        false,
+                        &clip(&label(j), 68),
+                        &format!("{} · {}", p.name, j.state),
+                        k == "good",
                     );
-                    n += 1;
+                    f.line()
                 }
-                if n == 0 {
-                    f.text("note", "Nothing pending")
-                }
-                f.line();
+                f.text("gap", "");
             }
-        } else {
-            f.zone = "rail";
-            f.text("head", "Preferences");
-            f.button("panel:local", "Local models");
-            f.button("panel:usage", "Usage and queue");
-            f.button("panel:updates", "Updates");
-            if !self.project.is_empty() {
-                f.button("panel:settings", "Project settings");
-                f.button("panel:rules", "Routing Rules");
+        }
+        if !self.panel.is_empty() {
+            // Draw the actual underlying view. Its controls are excluded from
+            // the active IPC form as well as the native modal focus scope.
+            f.inputs.clear();
+            f.buttons.clear();
+            f.buttons.insert("panel:".into());
+            f.zone = "dialog";
+            f.emit("modal", "", "");
+            if !self.message.is_empty() {
+                f.text("warn", &self.message);
+                f.button("dismiss", "Dismiss");
             }
+            self.panel_view(&mut f, db)?;
         }
         Ok(f)
     }
     fn home(&self, f: &mut Frame, db: &Db) {
-        f.text("title", "All projects");
+        let today =
+            time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+        f.text(
+            "date",
+            format!("{}, {} {}", today.weekday(), today.month(), today.day()),
+        );
         if db.projects.is_empty() {
-            f.text("head", "Start with a local repository");
-            f.text("body","Choose a trusted Git repository with a commit. Each task gets a separate branch and worktree. Your uncommitted edits stay in the original checkout.");
-            f.button("*add", "Add project");
+            f.buttons.insert("add".into());
         } else {
-            f.text(
-                "note",
-                format!(
-                    "{} projects    /    {} active threads",
-                    db.projects.len(),
-                    db.jobs.iter().filter(|j| j.live()).count()
-                ),
-            );
-            f.line();
-            let mut projects: Vec<_> = db.projects.iter().collect();
-            projects.sort_by_key(|p| {
-                std::cmp::Reverse(
-                    db.jobs
-                        .iter()
-                        .filter(|j| j.project == p.id)
-                        .map(|j| j.event)
-                        .max()
-                        .unwrap_or(0),
-                )
-            });
-            for p in projects {
+            f.text("note", "Since your last visit");
+            for p in &db.projects {
                 let jobs: Vec<_> = db
                     .jobs
                     .iter()
                     .filter(|j| j.project == p.id && !j.archived)
                     .collect();
-                let recent = jobs.iter().max_by_key(|j| j.event);
-                let summary = recent.map_or_else(
-                    || "No tasks yet".into(),
+                let last = jobs.iter().max_by_key(|j| j.event);
+                let unread = jobs.iter().filter(|j| j.event > p.seen).count();
+                let live = jobs.iter().filter(|j| j.live()).count();
+                let sub = last.map_or_else(
+                    || p.root.to_string_lossy().into_owned(),
                     |j| {
-                        let what = j.plan.as_ref().map_or(j.detail.as_str(), |p| &p.reply);
                         format!(
-                            "{}  ·  {}    /    {}",
+                            "{} · {}",
                             j.state,
-                            clip(what, 115),
-                            stamp(j.at)
+                            j.plan
+                                .as_ref()
+                                .map_or_else(|| label(j), |a| a.reply.clone())
                         )
                     },
                 );
-                f.link(&format!("project:{}", p.id), &p.name, &summary, false);
-                if jobs.iter().any(|j| j.event > p.seen) {
-                    f.text("good", "Updated since your last visit")
-                }
+                let at = if live > 0 {
+                    format!("{live} live")
+                } else {
+                    last.map_or("No threads".into(), |j| stamp(j.at))
+                };
+                let count = if unread > 0 {
+                    format!("{unread} new")
+                } else {
+                    String::new()
+                };
+                let key = format!("project:{}", p.id);
+                f.buttons.insert(key.clone());
+                f.emit(
+                    "story",
+                    &key,
+                    &[clip(&p.name, 35), clip(&sub, 150), count, at]
+                        .map(|v| v.replace('\x1f', " "))
+                        .join("\x1f"),
+                );
                 f.line();
             }
         }
-        f.button("panel:local", "Local models and Kev");
     }
-    fn coordinator(&self, f: &mut Frame, p: &Project, db: &Db) {
-        f.text("title", &p.name);
-        f.text("note", p.root.to_string_lossy());
+    fn coordinator(&self, f: &mut Frame, p: &Project, db: &Db) -> Result<()> {
         if self.picker != "model" {
             let mut count = 0;
             for j in db
@@ -376,23 +460,39 @@ impl Desk {
                 .filter(|j| j.project == p.id && j.planner && !j.archived)
             {
                 count += 1;
-                f.line();
-                f.link(
+                if count > 1 {
+                    f.line();
+                }
+                f.text("byline", format!("You    {}", stamp(j.at)));
+                f.text("body", &j.prompt);
+                f.button(
                     &format!("thread:{}", j.id),
-                    &clip(&j.prompt, 240),
-                    &format!("{}   /   {}   /   {}", j.route.model, j.state, stamp(j.at)),
-                    false,
+                    &format!("Coordinator  ·  {}", j.route.model),
                 );
-                f.text(health(j), j.plan.as_ref().map_or(&j.detail, |a| &a.reply));
-                if j.state == "Proposed" {
-                    f.button(&format!("*thread:{}", j.id), "Review tasks")
+                f.text("body", j.plan.as_ref().map_or(&j.detail, |p| &p.reply));
+                if j.state == "Proposed"
+                    && f.batch_id.is_empty()
+                    && j.plan.as_ref().is_some_and(|p| !p.tasks.is_empty())
+                {
+                    self.batch(f, j, db)?;
+                } else if j.state == "Proposed" {
+                    f.button(&format!("*thread:{}", j.id), "Review tasks");
+                } else if j.approved {
+                    f.text(
+                        "note",
+                        format!(
+                            "{} tasks dispatched",
+                            db.jobs.iter().filter(|c| c.parent == j.id).count()
+                        ),
+                    );
                 }
                 f.queue(j)
             }
             if count == 0 {
-                f.line();
-                f.text("head", "What should we work on?");
-                f.text("note","Describe a goal, then review the proposed tasks and their destinations before dispatch.")
+                f.text("gap", "");
+                f.text("head", "What would you like to change?");
+                f.text("body","Describe a goal. Your coordinator will read a separate checkout and propose tasks for your approval.");
+                f.text("note", p.root.to_string_lossy());
             }
         }
         if self.picker == "model" {
@@ -425,6 +525,7 @@ impl Desk {
             f.button("pick:model", "Close list");
         } else {
             f.zone = "bottom";
+            f.text("composer", "");
             let k = format!("goal-{}", p.id);
             f.input(self, &k, "Message coordinator", "", true);
             let model = if (p.routing.current.ai_project || p.name.eq_ignore_ascii_case("Prism"))
@@ -448,9 +549,9 @@ impl Desk {
             ]);
             f.text("note",if model=="local/gguf"{"Local execution only. Review before launch."}else{"Shares your goal and repository with the CLI. AI development uses GPT.    Ctrl+Enter to plan."});
         }
+        Ok(())
     }
     fn job(&self, f: &mut Frame, j: &Job, db: &Db, core: &Host) -> Result<()> {
-        f.text("title", if j.planner { "Coordinator" } else { &j.title });
         f.text(
             health(j),
             format!(
@@ -564,37 +665,30 @@ impl Desk {
                 return Ok(());
             }
         };
-        for req in log.requests.iter().take(1) {
-            f.text("warn", format!("Approval needed    /    {}", req.kind));
-            f.text("mono", &req.cwd);
-            f.text("body", &req.reason);
-            f.text("mono", &req.action);
-            f.row(&[
-                (&format!("decide:no:{}", req.token), "Decline"),
-                (&format!("*decide:once:{}", req.token), "Allow once"),
-            ])
-        }
         f.line();
-        f.text("note", "Conversation    /    newest first");
+        if self.page == 0 {
+            f.text("history", "");
+        }
         if log.entries.is_empty() {
             f.text("label", "You");
             f.text("body", &j.prompt)
         }
-        if let Some(msg) = &j.followup {
-            if !log
-                .entries
-                .last()
-                .is_some_and(|e| e.kind == "user" && e.text == *msg)
-            {
-                f.text("label", "Pending message");
-                f.text("body", msg);
-            }
-        }
         let start = self.page * 36;
-        if start > 0 {
-            f.button("newer", "Newer messages")
+        if log.cut {
+            f.text("note", "Earlier entries were trimmed.")
         }
-        for (i, e) in log.entries.iter().enumerate().rev().skip(start).take(36) {
+        if log.entries.len() > start + 36 {
+            f.button("older", "Earlier messages")
+        }
+        for (i, e) in log
+            .entries
+            .iter()
+            .enumerate()
+            .rev()
+            .skip(start)
+            .take(36)
+            .rev()
+        {
             match e.kind.as_str() {
                 "user" | "assistant" => f.message(
                     if e.kind == "user" {
@@ -629,11 +723,28 @@ impl Desk {
                 }
             }
         }
-        if log.entries.len() > start + 36 {
-            f.button("older", "Earlier messages")
+        if start > 0 {
+            f.button("newer", "Newer messages")
         }
-        if log.cut {
-            f.text("note", "Earlier entries were trimmed.")
+        for req in log.requests.iter().take(1) {
+            f.text("warn", format!("Approval needed    /    {}", req.kind));
+            f.text("mono", &req.cwd);
+            f.text("body", &req.reason);
+            f.text("mono", &req.action);
+            f.row(&[
+                (&format!("decide:no:{}", req.token), "Decline"),
+                (&format!("*decide:once:{}", req.token), "Allow once"),
+            ])
+        }
+        if let Some(msg) = &j.followup {
+            if !log
+                .entries
+                .last()
+                .is_some_and(|e| e.kind == "user" && e.text == *msg)
+            {
+                f.text("label", "Pending message");
+                f.text("body", msg);
+            }
         }
         if !j.archived
             && !j.removed
@@ -644,6 +755,7 @@ impl Desk {
             )
         {
             f.zone = "bottom";
+            f.text("composer", "");
             f.input(self, &format!("reply-{}", j.id), "Message worker", "", true);
             if j.followup.is_some() {
                 f.row(&[
@@ -657,6 +769,7 @@ impl Desk {
         Ok(())
     }
     fn batch(&self, f: &mut Frame, j: &Job, db: &Db) -> Result<()> {
+        f.batch_id = j.id.clone();
         let (items, choices) = self.items(j)?;
         f.line();
         f.text(
@@ -709,15 +822,59 @@ impl Desk {
                 f.lanes(&format!("choose:{n}"));
             }
             if let Some(d) = f.decisions.get(n).cloned() {
-                f.destination(&d)
+                f.destination(&d);
+                let memory = &db.project(&j.project)?.memory;
+                if self.attachment_plan == j.id && self.attachments.contains_key(&n) {
+                    if self.attachments[&n] == memory_stamp(memory, &d.route)? {
+                        f.text(
+                            "good",
+                            format!("Shared Memory attached · {} bytes", memory.len()),
+                        );
+                    } else {
+                        f.text(
+                            "warn",
+                            "Destination or memory changed. Remove and preview again.",
+                        );
+                    }
+                    f.button(&format!("detach:{n}"), "Remove attachment");
+                } else if !memory.trim().is_empty() && d.blocked.is_none() {
+                    if memory.len() > MEMORY_LIMIT {
+                        f.button("panel:memory", "Shorten Shared Memory to attach it");
+                    } else if self.picker == format!("memory-{n}") {
+                        f.text(
+                            "label",
+                            format!(
+                                "Shared Memory · {} bytes to {}",
+                                memory.len(),
+                                d.route.model
+                            ),
+                        );
+                        f.text("body", memory);
+                        if let Err(reason) = check_memory(memory, &d.route) {
+                            f.text("warn", reason);
+                        } else {
+                            f.button(
+                                &format!("attach:{n}:{}", memory_stamp(memory, &d.route)?),
+                                "Attach to this task",
+                            );
+                        }
+                        f.button("dismiss", "Cancel");
+                    } else {
+                        f.button(&format!("pick:memory-{n}"), "Preview Shared Memory");
+                    }
+                }
             }
         }
-        f.zone = "bottom";
+        if !self.thread.is_empty() {
+            f.zone = "bottom";
+        }
         if f.decisions.len() == items.len() && f.decisions.iter().all(|d| d.blocked.is_none()) {
             use sha2::{Digest, Sha256};
             let stamp = format!(
                 "{:x}",
-                Sha256::digest(serde_json::to_vec(&f.decisions).map_err(err)?)
+                Sha256::digest(
+                    serde_json::to_vec(&(&f.decisions, &self.attachments)).map_err(err)?
+                )
             );
             if self.confirm == format!("risk:{stamp}") {
                 f.text(
@@ -742,6 +899,26 @@ impl Desk {
 impl Desk {
     fn panel_view(&self, f: &mut Frame, db: &Db) -> Result<()> {
         match self.panel.as_str() {
+            "memory" => {
+                let p = db.project(&self.project)?;
+                f.text("title", "Shared Memory");
+                f.text("note",format!("{} · Saved on this device. Preview and attach to individual tasks before approval.",p.name));
+                let k = format!("memory-{}", p.id);
+                f.input(self, &k, "Project context", &p.memory, true);
+                f.button("*save-memory", "Save memory");
+                if self.value(&k, &p.memory) == p.memory && !p.memory.is_empty() {
+                    f.text(
+                        "good",
+                        if p.memory.len() > MEMORY_LIMIT {
+                            "Draft saved · Too long to attach"
+                        } else {
+                            "Saved locally"
+                        },
+                    );
+                }
+                f.line();
+                f.text("note","Changing memory leaves existing conversations and approved tasks unchanged. Routing and project notes stay separate.");
+            }
             "settings" => {
                 let p = db.project(&self.project)?;
                 f.text("title", "Project settings");
@@ -874,6 +1051,46 @@ impl Desk {
                         },
                         db.selected_profile.as_ref() == Some(&p.name),
                     );
+                }
+                let route = db.selected();
+                if route.fingerprint.is_some() || db.testing.is_some() {
+                    f.line();
+                    f.text("head", "Capability test");
+                    if let Some(key) = &db.testing {
+                        let name = db
+                            .profiles
+                            .iter()
+                            .find(|p| p.route.fingerprint.as_ref() == Some(key))
+                            .map_or("Local model", |p| p.name.as_str());
+                        f.text("note",format!("Testing {name} in a temporary worktree. This can take up to 15 minutes."));
+                        f.button("stop-test", "Stop test");
+                    } else if let Some(key) = &route.fingerprint {
+                        if let Some(last) = db.local_tests.get(key) {
+                            f.text("note", format!("Last test · {}", stamp(last.at)));
+                        }
+                        if db.qualified(&route) {
+                            f.text(
+                                "good",
+                                "Passed · Available to Kev and routing rules where enabled",
+                            );
+                        } else {
+                            f.text("warn", "Manual tasks only");
+                            if let Some(reason) =
+                                db.local_tests.get(key).and_then(|t| t.failure.as_ref())
+                            {
+                                f.text("note", reason);
+                            }
+                        }
+                        f.text("note","Checks one file edit and an exact reply in a temporary repository. Uses local inference only. Retesting suspends automatic assignments.");
+                        f.button(
+                            &format!("test-model:{key}"),
+                            if db.local_tests.contains_key(key) {
+                                "Run again"
+                            } else {
+                                "Run capability test"
+                            },
+                        );
+                    }
                 }
                 f.line();
                 f.text("head", "Inference engine");
@@ -1018,7 +1235,6 @@ impl Desk {
                 if p.routing.previous.is_some() {
                     f.button("restore", "Load previous revision")
                 }
-                f.zone = "bottom";
                 f.button("*save-rules", "Save rules");
             }
             _ => return Err("Unknown panel".into()),

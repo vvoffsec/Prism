@@ -11,6 +11,36 @@ pub struct Profile {
     pub name: String,
     pub route: Route,
 }
+#[derive(Clone, Serialize, Deserialize)]
+pub struct TestResult {
+    pub version: u32,
+    pub at: u64,
+    pub failure: Option<String>,
+}
+
+impl Db {
+    pub fn qualified(&self, route: &Route) -> bool {
+        route.local
+            && route.fingerprint.as_ref().is_some_and(|key| {
+                self.testing.as_ref() != Some(key)
+                    && self
+                        .local_tests
+                        .get(key)
+                        .is_some_and(|t| t.version == 1 && t.failure.is_none())
+            })
+    }
+    pub fn record_test(&mut self, key: String, failure: Option<String>) {
+        self.local_tests.insert(
+            key,
+            TestResult {
+                version: 1,
+                at: now(),
+                failure,
+            },
+        );
+        self.suggestions.clear();
+    }
+}
 fn digest(path: &Path) -> Result<String> {
     let mut hash = Sha256::new();
     std::io::copy(&mut File::open(path).map_err(err)?, &mut hash).map_err(err)?;

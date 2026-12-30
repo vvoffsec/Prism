@@ -167,6 +167,12 @@ impl Core {
             if job.route.fingerprint.as_deref() != Some(&actual) {
                 return Err("Save a verified profile. Engine or model identity changed.".into());
             }
+            if !job.decision.as_ref().is_some_and(|d| d.source == "manual")
+                && (p.routing.current.local_workers != crate::routing::LocalWorkers::Rules
+                    || !self.db.lock().map_err(err)?.qualified(&job.route))
+            {
+                return Err("Automatic local work requires rule-based assignments and a passing capability test.".into());
+            }
         }
         job.route.validate(
             p.routing.current.ai_project
@@ -295,6 +301,9 @@ impl Core {
             })
         } else {
             let stop = pipes.stop.clone();
+            // Only the in-flight copy includes memory. Keep routing inputs unchanged.
+            job.include_memory();
+            let id = &job.id;
             let outcome = chat::worker(self, &job, &wt, pipes);
             git::verify(&p.root, &wt, &job.branch())?;
             let changes = git::status(&wt, &job.base)?;

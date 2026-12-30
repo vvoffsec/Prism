@@ -2,6 +2,25 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Local capability testing and Phase 3
+
+On the same Windows x64 laptop, the native profile tester ran two real Codex app-server turns with local llama.cpp inference in separate disposable Git repositories. No hosted model calls were made in this round. Neither model passed the randomized edit. Both profiles remained manual-only after reloading their QA state. The initial diagnostic combined missing files, additional changes and incorrect contents. Later builds distinguish those cases. The earlier 4B success on a prescribed command is recorded below. A qualifying live run is still outstanding.
+
+| Run | Outcome | Idle samples | Mean private working set | Peak private working set |
+| --- | --- | ---: | ---: | ---: |
+| Qwen3 0.6B Q8_0 CPU | Manual only | 97 | 62.6 MiB | 62.6 MiB |
+| Qwen3 4B Q4_K_M Vulkan | Manual only | 97 | 63.5 MiB | 63.5 MiB |
+| Shared Memory UI | Passed | 98 | 62.9 MiB | 62.9 MiB |
+| Final first-launch and Shared Memory UI | Passed | 88 | 63.0 MiB | 63.1 MiB |
+
+The final UI run averaged 132.1 MiB of private commit. The gate uses private working set. Its last portion overlapped a separate CPU Kev test. That isolated profile used a synthetic capability pass and synthetic allowances with the real local classifier. All four predictions, one explicit rule and the exhausted-provider block passed. No task workers were started by that routing case.
+
+The offline Rust suite passed 53 tests with 14 opt-ins skipped by default. All six memory reporter tests passed. The Windows release build produced the same extracted Prism icon for the launcher and the Blood window.
+
+Each run kept the window open through the idle interval. The two model runs took place during the visual migration. The Shared Memory case used a prepared task, saved an oversized multibyte draft and checked attachment preview and removal. The offline suite also covers positive and negative file and transcript evidence, hash changes, rule and Kev eligibility, revocation before launch, stale approvals, inline approval, isolation from routing, frozen attachments and follow-ups.
+
+The Vellum walkthrough covers All projects, workspace, proposed tasks, routing preview, project settings, usage, updates, local models, light mode and Shared Memory. The offline transcript replay uses a previous Luna session and exercises tool output and checkout controls. Visual comparisons use the React source, CSS and rendered references. Native controls still differ in multiline editing, selection menus, transcript pagination, text metrics and icon drawing. There is no pixel-equality test.
+
 ## Hybrid provider and reset checks
 
 Windows x64 on an Intel Core Ultra 7 155H with integrated Arc graphics. The release-optimized Rust tests drove the instrumented Blood window in isolated profiles. They verified real event packets, app actions, Git and CLI processes. The native workflow used disposable fruit examples. No Prism source or user project was provided to the hosted task workers.

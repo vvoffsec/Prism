@@ -22,5 +22,6 @@ $config.Replace($define, "UI_ATLAS_DIM         $($Atlas)u") | Set-Content $heade
 # test suite references verify, which is not in the application lock.
 (Get-Content "$ui/package.blood" | Where-Object { $_ -notmatch '^\s*test_deps:' }) |
     Set-Content "$ui/package.blood" -Force
-(Get-Content package.blood -Raw).Replace('source: .Blood, ', '').Replace(', allow_callbacks: ["blood_ui_live_relayout_cb"]', '') |
+Copy-Item ../src-tauri/icons/icon.ico "$work/prism/icon.ico"
+(Get-Content package.blood -Raw).Replace('source: .Blood, ', '').Replace(', allow_callbacks: ["blood_ui_live_relayout_cb"]', '').Replace('version: "0.1.0"', 'version: "0.1.0", windows: Windows { icon: "icon.ico", product: "Prism", description: "Prism" }') |
     Set-Content "$work/prism/package.blood"

@@ -216,7 +216,12 @@ fn turning_off_resume_cancels_all_waits_even_after_a_restart() {
     let f = render(&core, &d);
     handle(&mut d, &f, &core, &event(&f, "resume", "", "")).unwrap();
     let f = render(&core, &d);
-    assert_eq!(f.data.matches("Check and retry").count(), 3);
+    let drawer = f.data.split_once("dialog\0modal\0").unwrap().1;
+    assert_eq!(drawer.matches("Check and retry").count(), 3);
+    assert_eq!(
+        f.buttons.iter().filter(|s| s.starts_with("retry:")).count(),
+        3
+    );
     handle(&mut d, &f, &core, &event(&f, "resume", "", "")).unwrap();
     tick(&core, at + 10).unwrap();
     let after = Db::open(dir.path()).unwrap();
@@ -290,4 +295,194 @@ fn replacing_local_weights_after_approval_prevents_launch() {
     assert_eq!(job.state, "Held");
     assert!(job.detail.contains("identity changed"));
     assert!(!core.wt(&job.id).unwrap().exists());
+}
+
+#[test]
+fn capability_requires_evidence_and_invalidates_cached_pass() {
+    let (dir, core, _) = fixture();
+    let route = Route {
+        local: true,
+        fingerprint: Some("engine:weights".into()),
+        ..Default::default()
+    };
+    core.change(|db| {
+        assert!(!db.qualified(&route));
+        db.record_test("engine:weights".into(), None);
+        Ok(())
+    })
+    .unwrap();
+    let mut db = Db::open(dir.path()).unwrap();
+    assert!(db.qualified(&route));
+    let mut other = route.clone();
+    other.fingerprint = Some("other:weights".into());
+    assert!(!db.qualified(&other));
+    db.testing = route.fingerprint.clone();
+    assert!(!db.qualified(&route));
+    db.testing = None;
+    db.record_test("engine:weights".into(), Some("Wrong reply".into()));
+    db.save(dir.path()).unwrap();
+    assert!(!Db::open(dir.path()).unwrap().qualified(&route));
+}
+
+#[test]
+fn revoked_local_assignment_is_held_before_checkout() {
+    let (dir, core, d) = fixture();
+    let engine = dir.path().join("llama-server.exe");
+    let weights = dir.path().join("model.gguf");
+    fs::write(&engine, "engine").unwrap();
+    fs::write(&weights, "GGUF model").unwrap();
+    let mut route = Route {
+        local: true,
+        model: "prism-gguf".into(),
+        engine: Some(engine),
+        weights: Some(weights),
+        ..Default::default()
+    };
+    let key = crate::profiles::inspect(&route).unwrap();
+    route.fingerprint = Some(key.clone());
+    core.change(|db| {
+        db.projects[0].routing.current.local_workers = LocalWorkers::Rules;
+        db.projects[0].routing.current.rows.insert(
+            0,
+            Rule {
+                enabled: true,
+                phrases: "note".into(),
+                mode: "local/gguf".into(),
+            },
+        );
+        db.profiles.push(crate::profiles::Profile {
+            name: "Example".into(),
+            route,
+        });
+        db.select_profile("Example".into())?;
+        db.record_test(key.clone(), None);
+        let (items, choices) = d.items(&db.jobs[0])?;
+        let mut preview = db.preview(&d.project, Some(&d.thread), &items, &choices, None)?;
+        assert_eq!(preview[0].source, "rule");
+        db.approve_routes(
+            &d.thread,
+            items,
+            vec![Selection {
+                choice: None,
+                expected: preview.remove(0),
+            }],
+            false,
+        )?;
+        db.record_test(key, Some("Test failed".into()));
+        Ok(())
+    })
+    .unwrap();
+    core.pump().unwrap();
+    let start = Instant::now();
+    while !core.active.lock().unwrap().is_empty() {
+        assert!(start.elapsed().as_secs() < 10);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let db = core.db.lock().unwrap();
+    assert_eq!(db.jobs[1].state, "Held");
+    assert!(db.jobs[1].detail.contains("capability test"));
+    assert!(!core.wt(&db.jobs[1].id).unwrap().exists());
+}
+
+#[test]
+fn memory_is_opt_in_frozen_and_measured_in_bytes() {
+    let (dir, core, mut d) = fixture();
+    let key = format!("memory-{}", d.project);
+    let text = "é".repeat(MEMORY_LIMIT / 2);
+    let over = format!("{text}!");
+    let click = |d: &mut Desk, op: &str, value: &str| {
+        let f = render(&core, d);
+        handle(d, &f, &core, &event(&f, op, &key, value)).unwrap();
+    };
+    let initial = render(&core, &d).decisions;
+    click(&mut d, "panel:memory", "");
+    assert!(!render(&core, &d).buttons.contains("approve"));
+    click(&mut d, "save-memory", &over);
+    assert_eq!(Db::open(dir.path()).unwrap().projects[0].memory, over);
+    click(&mut d, "panel:", &over);
+    assert!(!render(&core, &d).buttons.contains("pick:memory-0"));
+    click(&mut d, "panel:memory", "");
+    click(&mut d, "save-memory", &text);
+    click(&mut d, "panel:", &text);
+    let f = render(&core, &d);
+    assert_eq!(initial, f.decisions);
+    assert!(!f.data.contains(&text));
+    click(&mut d, "pick:memory-0", "");
+    let f = render(&core, &d);
+    assert!(f.data.contains(&text));
+    click(
+        &mut d,
+        f.buttons.iter().find(|k| k.starts_with("attach:")).unwrap(),
+        "",
+    );
+    let f = render(&core, &d);
+    let approve = f
+        .buttons
+        .iter()
+        .find(|k| k.starts_with("approve:"))
+        .unwrap();
+    core.change(|db| {
+        db.projects[0].memory = "different".into();
+        Ok(())
+    })
+    .unwrap();
+    assert!(handle(&mut d, &f, &core, &event(&f, approve, "", ""))
+        .unwrap_err()
+        .contains("changed"));
+    assert_eq!(core.db.lock().unwrap().jobs.len(), 1);
+    // Keep the approved job queued without launching a CLI.
+    core.change(|db| {
+        db.projects[0].memory = text.clone();
+        db.projects[0].limit = 0;
+        Ok(())
+    })
+    .unwrap();
+    click(&mut d, approve, "");
+    core.change(|db| {
+        db.projects[0].memory.clear();
+        Ok(())
+    })
+    .unwrap();
+    let db = Db::open(dir.path()).unwrap();
+    assert!(!db.jobs[1].prompt.contains(&text));
+    let mut launch = db.jobs[1].clone();
+    launch.include_memory();
+    assert!(launch.prompt.ends_with(&text));
+    let mut follow = db.jobs[1].clone();
+    follow.session = Some("same".into());
+    follow.include_memory();
+    assert_eq!(follow.prompt, db.jobs[1].prompt);
+    assert!(check_memory("Local only", &follow.route).is_err());
+    assert!(check_memory(
+        "Build an LLM router",
+        &Route {
+            model: crate::quota::CLAUDE.into(),
+            ..Default::default()
+        }
+    )
+    .is_err());
+}
+
+#[test]
+fn inline_approval_uses_the_displayed_plan_and_keeps_goal_draft() {
+    let (_dir, core, mut d) = fixture();
+    let parent = d.thread.clone();
+    d.thread.clear();
+    core.change(|db| {
+        db.projects[0].limit = 0;
+        Ok(())
+    })
+    .unwrap();
+    let key = format!("goal-{}", d.project);
+    d.fields.insert(key.clone(), "Unsent draft".into());
+    let f = render(&core, &d);
+    assert_eq!(f.batch_id, parent);
+    let approve = f
+        .buttons
+        .iter()
+        .find(|k| k.starts_with("approve:"))
+        .unwrap();
+    handle(&mut d, &f, &core, &event(&f, approve, "", "")).unwrap();
+    assert_eq!(core.db.lock().unwrap().jobs[1].parent, parent);
+    assert_eq!(d.fields[&key], "Unsent draft");
 }

@@ -1,6 +1,7 @@
 //! The native window is a child of the Rust owner of the profile. No local
 //! HTTP listener, provider credentials, shell commands or paths from widgets.
 mod actions;
+mod capability;
 #[cfg(feature = "live-fixtures")]
 mod fixture;
 mod view;
@@ -50,6 +51,8 @@ struct Desk {
     model: String,
     fields: HashMap<String, String>,
     choices: HashMap<String, String>,
+    attachments: HashMap<usize, String>,
+    attachment_plan: String,
     draft: Option<(String, u64, Rules)>,
     proposal: Option<Rules>,
     picker: String,
@@ -69,6 +72,7 @@ impl Desk {
             .into()
     }
     fn open(&mut self, project: &str, id: &str) {
+        self.attachments.clear();
         if self.project != project {
             self.archive = false;
             self.draft = None;
@@ -171,9 +175,15 @@ fn handle(d: &mut Desk, f: &Frame, core: &Host, request: &str) -> Result<()> {
             }
         }
     }
-    if changed && (op.starts_with("approve:") || op.starts_with("risk:")) {
+    if changed
+        && (op.starts_with("approve:") || op.starts_with("risk:") || op.starts_with("attach:"))
+    {
         d.confirm.clear();
         return Err("Updated routing below. Check each destination and approve again.".into());
+    }
+    if !f.batch_id.is_empty() && f.batch_id != d.attachment_plan {
+        d.attachments.clear();
+        d.attachment_plan.clone_from(&f.batch_id);
     }
     d.act(core, f, op)
 }

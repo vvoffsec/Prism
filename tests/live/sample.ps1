@@ -1,4 +1,4 @@
-param([int] $Seconds = 600, [switch]$Blood, [switch]$Native,[string]$Acceptance)
+param([int] $Seconds = 600, [switch]$Blood, [switch]$Native,[string]$Acceptance,[switch]$Probe)
 $ErrorActionPreference='Stop'
 $profileName = if($Native){"dev.prism.nativebatch"}elseif($Blood){'dev.prism.bloodtest'}else{'dev.prism.phaseonetest'}
 $expected = if($Native){"prism"}elseif($Blood){'prism-fixture'}else{'phaseone'}
@@ -58,6 +58,8 @@ while($clock.Elapsed.TotalSeconds -lt $Seconds){
   $db=Get-Content -LiteralPath (Join-Path $dir 'state.json') -Raw | ConvertFrom-Json
   $sample.running=@($db.jobs|Where-Object state -in 'Starting','Checking','Approval','Running').Count
   $sample.workers=@($db.jobs|Where-Object {$_.state -in 'Approval','Running' -and !$_.planner}).Count
+  # The disposable test worker has its own private state, outside the main job list.
+  if($Probe -and $sample.engineMiB -gt 0){$sample.workers=1; $sample.running=1}
   [pscustomobject]$sample|Export-Csv -LiteralPath $path -Append
   Start-Sleep -Milliseconds 450
 }

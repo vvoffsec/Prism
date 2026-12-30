@@ -157,13 +157,19 @@ impl Driver {
                 }
                 9 => {
                     shot = "local";
-                    "theme".into()
+                    "panel:".into()
                 }
-                10 => {
+                10 => "theme".into(),
+                11 => {
                     shot = "light";
-                    "theme".into()
+                    "panel:memory".into()
                 }
-                11 => "home".into(),
+                12 => {
+                    shot = "memory";
+                    "panel:".into()
+                }
+                13 => "theme".into(),
+                14 => "home".into(),
                 _ => {
                     self.done = true;
                     eprintln!("Native navigation passed, {} presentations", self.seen);
@@ -271,10 +277,25 @@ impl Driver {
                 }
             }
         };
+        let key = if seed && !f.buttons.contains(&key) && !d.panel.is_empty() {
+            advance = false;
+            "panel:".to_string()
+        } else if seed && key == "panel:local" && d.panel.is_empty() {
+            advance = false;
+            "panel:settings".to_string()
+        } else {
+            key
+        };
         if !f.buttons.contains(&key) {
             return Ok(());
         }
         let mut wire = f.data.clone();
+        if seed && matches!(self.step, 4 | 7 | 8) && d.panel.is_empty() {
+            shot = "";
+        }
+        if seed && self.step == 8 && d.panel == "settings" {
+            shot = "";
+        }
         wire.push_str(&format!("drive\0{key}\0{shot}\0\0"));
         for (k, v) in edits {
             if !f.inputs.contains_key(&k) {

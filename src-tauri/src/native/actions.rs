@@ -109,7 +109,14 @@ impl Desk {
     pub(super) fn act(&mut self, core: &Host, f: &Frame, key: &str) -> Result<()> {
         let db = core.db.lock().map_err(err)?.clone();
         let (op, arg) = key.split_once(':').unwrap_or((key, ""));
-        let id = self.thread.clone();
+        let id = if matches!(
+            op,
+            "choose" | "approve" | "risk" | "ask" | "attach" | "detach"
+        ) {
+            f.batch_id.clone()
+        } else {
+            self.thread.clone()
+        };
         let pid = self.project.clone();
         let run = |a| apply(core.clone(), a);
         let confirm = std::mem::take(&mut self.confirm);
@@ -118,6 +125,14 @@ impl Desk {
         }
         match op {
             "home" => self.open("", ""),
+            "test-model" => {
+                let route = db.selected();
+                if route.fingerprint.as_deref() != Some(arg) {
+                    return Err("Profile changed. Check your selection.".into());
+                }
+                capability::start(core, route)?;
+            }
+            "stop-test" => core.stop(capability::KEY)?,
             "add" | "project" | "jump" => {
                 let (p, j) = match op {
                     "add" => (run(Action::Add)?, String::new()),
@@ -194,6 +209,7 @@ impl Desk {
             }
             "choose" => {
                 let (n, dest) = arg.split_once(':').ok_or("Missing destination")?;
+                self.attachments.remove(&n.parse::<usize>().map_err(err)?);
                 let k = format!("{id}-{n}");
                 if dest == "auto" {
                     self.choices.remove(&k);
@@ -229,12 +245,18 @@ impl Desk {
                     .map(|(choice, expected)| Selection { choice, expected })
                     .collect();
                 run(Action::Approve {
+                    attachments: self
+                        .attachments
+                        .iter()
+                        .map(|(i, s)| (*i, s.clone()))
+                        .collect(),
                     id: id.clone(),
                     items,
                     selections,
                     confirm_risk: op == "risk",
                 })?;
                 self.fields.retain(|k, _| !k.contains(&id));
+                self.attachments.clear();
                 self.choices.retain(|k, _| !k.starts_with(&id));
             }
             "decide" => {
@@ -293,6 +315,29 @@ impl Desk {
             }
             "later" => {
                 run(Action::Later { name: arg.into() })?;
+            }
+            "save-memory" => {
+                let key = format!("memory-{pid}");
+                let text = self.value(&key, "");
+                core.change(|db| {
+                    let p = db
+                        .projects
+                        .iter_mut()
+                        .find(|p| p.id == pid)
+                        .ok_or("Project missing.")?;
+                    p.memory = text;
+                    Ok(())
+                })?;
+                self.attachments.clear();
+                self.fields.remove(&key);
+            }
+            "attach" => {
+                let (index, stamp) = arg.split_once(':').ok_or("Preview the attachment first.")?;
+                self.attachments
+                    .insert(index.parse().map_err(err)?, stamp.to_owned());
+            }
+            "detach" => {
+                self.attachments.remove(&arg.parse::<usize>().map_err(err)?);
             }
             "settings" => {
                 let p = db.project(&pid)?;

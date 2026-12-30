@@ -216,7 +216,9 @@ fn candidates(
     for l in &LANES {
         if l.id == "coordinator"
             || l.unavailable.is_some()
-            || (l.id == "local/gguf" && rules.local_workers != crate::routing::LocalWorkers::Rules)
+            || (l.id == "local/gguf"
+                && (rules.local_workers != crate::routing::LocalWorkers::Rules
+                    || !db.qualified(&db.selected())))
         {
             continue;
         }
@@ -403,6 +405,9 @@ fn eligibility_varies_by_task_without_losing_batch_restrictions() {
     assert_eq!(choices[0], ["codex-luna", "claude-opus"]);
     assert!(choices[1].is_empty() && choices[2].is_empty());
     rules.local_workers = crate::routing::LocalWorkers::Rules;
+    let choices = candidates(&db, "fruit", None, &tasks, &rules).unwrap();
+    assert!(choices[1].is_empty() && !choices[0].contains(&"local/gguf"));
+    db.record_test("verified".into(), None);
     let choices = candidates(&db, "fruit", None, &tasks, &rules).unwrap();
     assert_eq!(choices[0], ["codex-luna", "claude-opus", "local/gguf"]);
     assert_eq!(choices[1], ["local/gguf"]);

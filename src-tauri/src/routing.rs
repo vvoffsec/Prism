@@ -341,6 +341,8 @@ impl Db {
             Some("Choose a trusted local engine and model first.")
         } else if local && route.fingerprint.is_none() {
             Some("Save the local profile first.")
+        } else if local && source != "manual" && !self.qualified(&route) {
+            Some("Run the capability test in Local models or choose this worker manually.")
         } else if !local
             && !route.model.is_empty()
             && cfg!(feature = "live-fixtures")

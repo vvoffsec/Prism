@@ -84,6 +84,8 @@ pub enum Action {
         base: String,
     },
     Approve {
+        #[serde(skip)]
+        attachments: Vec<(usize, String)>,
         id: String,
         items: Vec<Item>,
         selections: Vec<Selection>,
@@ -331,11 +333,31 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
             return Ok(key);
         }
         Approve {
+            attachments,
             id,
             items,
             selections,
             confirm_risk,
-        } => core.change(|d| d.approve_routes(&id, items, selections, confirm_risk))?,
+        } => core.change(|d| {
+            let first = d.jobs.len();
+            d.approve_routes(&id, items, selections, confirm_risk)?;
+            for (index, fingerprint) in attachments {
+                let worker = d.jobs[first..].get(index).ok_or("Missing task.")?;
+                let memory = &d.project(&worker.project)?.memory;
+                let route = &worker.route;
+                if memory.trim().is_empty()
+                    || memory.len() > MEMORY_LIMIT
+                    || memory_stamp(memory, route)? != fingerprint
+                {
+                    return Err(
+                        "Memory or destination changed. Preview the attachment again.".into(),
+                    );
+                }
+                check_memory(memory, route)?;
+                d.jobs[first + index].memory = memory.clone();
+            }
+            Ok(())
+        })?,
         SaveRules {
             id,
             revision,

@@ -314,6 +314,100 @@ fn local_window() -> Window {
 }
 
 #[test]
+#[ignore = "Native shared memory round trip, no model calls"]
+fn memory() {
+    let mut w = Window::new();
+    let project = w.desk.project.clone();
+    // Render first launch without altering the persisted fixture.
+    let blank = Desk::default()
+        .view(
+            &w.core,
+            &Db {
+                theme: "dark".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    send(&mut w.input, &blank.data).unwrap();
+    assert_eq!(w.packet(), "@seen");
+    send(&mut w.input, &format!("{}drive\0\0empty\0\0", blank.data)).unwrap();
+    assert_eq!(w.packet(), "@seen");
+    w.show();
+    let key = format!("memory-{project}");
+    w.click("panel:memory");
+    let context = "é".repeat(MEMORY_LIMIT / 2);
+    w.submit("save-memory", &key, &format!("{context}!"));
+    assert!(w.frame().data.contains("Too long to attach"));
+    assert_eq!(
+        Db::open(&w.core.dir).unwrap().projects[0].memory.len(),
+        MEMORY_LIMIT + 1
+    );
+    w.submit(
+        "save-memory",
+        &key,
+        "Prefer ripe pears.\nKeep the fruit list sorted.",
+    );
+    w.click("panel:");
+    propose(
+        &mut w,
+        vec![Item {
+            title: "Fruit".into(),
+            prompt: "Review the fruit list".into(),
+            ..Default::default()
+        }],
+    );
+    let initial = w.frame().decisions;
+    w.click("pick:memory-0");
+    assert!(w.frame().data.contains("Prefer ripe pears."));
+    let action = w
+        .frame()
+        .buttons
+        .into_iter()
+        .find(|k| k.starts_with("attach:"))
+        .unwrap();
+    w.click(&action);
+    assert!(w.frame().data.contains("Shared Memory attached"));
+    assert_eq!(initial, w.frame().decisions);
+    w.click("detach:0");
+    w.click("thread:");
+    assert!(w.frame().buttons.contains("pick:memory-0"));
+    assert!(w.db().jobs.len() == 1 && w.db().jobs[0].state == "Proposed");
+    w.idle();
+}
+
+#[test]
+#[ignore = "Real local capability test with an isolated model profile"]
+fn capability_check() {
+    let mut w = local_window();
+    w.click("panel:settings");
+    w.click("panel:local");
+    let route = w.db().selected();
+    let key = route.fingerprint.as_ref().unwrap();
+    w.click(&format!("test-model:{key}"));
+    let start = Instant::now();
+    while w.db().testing.is_some() {
+        assert!(start.elapsed().as_secs() < 990);
+        thread::sleep(Duration::from_millis(500));
+    }
+    w.show();
+    let db = Db::open(&w.core.dir).unwrap();
+    assert!(db.jobs.is_empty());
+    assert_eq!(
+        fs::read_to_string(w.source.join("private.txt")).unwrap(),
+        "untouched"
+    );
+    let outcome = &db.local_tests[key];
+    println!("Capability test error: {:?}", outcome.failure);
+    assert_eq!(db.qualified(&route), outcome.failure.is_none());
+    assert!(w.frame().data.contains(if db.qualified(&route) {
+        "Passed ·"
+    } else {
+        "Manual tasks only"
+    }));
+    w.idle();
+}
+
+#[test]
 #[ignore = "One short CPU-only turn and a switch between two saved profiles"]
 fn profiles() {
     let mut w = local_window();
@@ -574,8 +668,16 @@ fn routing() {
     w.click("panel:settings");
     w.click("panel:local");
     w.submit("save-profile", "profile-name", "Test offline model");
+    // This fixture isolates routing from local inference.
+    w.core
+        .change(|db| {
+            db.record_test(db.selected().fingerprint.unwrap(), None);
+            Ok(())
+        })
+        .unwrap();
     w.click("automatic");
     assert!(w.db().auto_kev);
+    w.click("panel:");
     w.click("panel:rules");
     w.click("local-policy");
     w.click("save-rules");

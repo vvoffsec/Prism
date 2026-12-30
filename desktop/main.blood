@@ -8,6 +8,7 @@ extern service Wire {
 }
 
 enum Msg {
+    Navigation
     Click(str)
     Edit(u64, str)
     Copy(u64)
@@ -25,14 +26,14 @@ struct Palette {
     ink: u32 = 0x191816
     positive: u32 = 0x90DBBF
     warn: u32 = 0xFFBF82
-    hover: u32 = 0x3D3630
-    field: u32 = 0x302C27
+    hover: u32 = 0x392E28
+    field: u32 = 0x2C2925
 }
 fn palette(light: bool) -> Palette {
     if !light { return Palette {} }
-    Palette { paper: 0xFAF7F0, rail: 0xF0ECE3, label: 0x27231F, soft: 0x675A50,
-        line: 0xD8CFC2, accent: 0xA33924, ink: 0xFFFFFF, positive: 0x21664B,
-        warn: 0x944C13, hover: 0xE5DCCF, field: 0xEDE7DB }
+    Palette { paper: 0xFFFDF7, rail: 0xF4EEE3, label: 0x30271F, soft: 0x746755,
+        line: 0xE5DACC, accent: 0x9E402B, ink: 0xFFFFFF, positive: 0x176554,
+        warn: 0x944109, hover: 0xF4E8E1, field: 0xFFFEFA }
 }
 
 struct Desktop {
@@ -43,6 +44,7 @@ struct Desktop {
     expand: u64 = 0
     newline: bool = false
     hint: str = ""
+    nav_open: bool = false
     testing: bool = false
 }
 fn field(kind: str) -> bool { kind == "field" || kind == "compose" }
@@ -89,7 +91,7 @@ fn request(s: Desktop, action: str) -> std.bytes.Bytes {
     packet.push_byte(0)
     packet.push_str(action)
     packet.push_byte(0)
-    let i = 4u64
+    let i = tag(s,"modal")+4u64
     while i < s.rows.len() {
         if field(s.rows[i+1]) {
             packet.push_str(s.rows[i+2])
@@ -104,10 +106,13 @@ fn request(s: Desktop, action: str) -> std.bytes.Bytes {
 fn on(mut s: Desktop, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if !s.pending {
         match move msg {
-            .Click(key) => s.action = move key
+            .Navigation => s.nav_open = !s.nav_open
+            .Click(key) => { s.nav_open = false
+                s.action = move key }
             .Edit(i, text) => { if i < s.rows.len() { s.rows[i] = move text } }
             .Copy(i) => s.copy = i
-            .Expand(i,n) => { s.expand = i; s.newline = n }
+            .Expand(i,n) => { s.expand = i
+            s.newline = n }
         }
     }
     move cmds
@@ -123,17 +128,147 @@ fn text(mut v: ui.View<Msg>, value: str, size: f32, rgb: u32, weight: u8) {
     v.label_styled(value, st)
 }
 fn surface(mut v: ui.View<Msg>, rgb: u32) -> ui.StyleId { v.style(ui.Style { bg: .Some(color(rgb)) }) }
+fn line(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, x: f32,y: f32,a: f32,b: f32) {
+    c.line(ui.canvas.Pt.new(x,y),ui.canvas.Pt.new(a,b),st)
+}
+fn mark(mut v: ui.View<Msg>, p: Palette) {
+    v.canvas("prism",ui.Size { w: 21.0, h: 20.0 },|mut c,_| {
+        let st = ui.canvas.StrokeStyle { width: 1.0, ink: color(p.accent) }
+        line(mut c,st,10.5,2.0,20.0,18.0)
+        line(mut c,st,20.0,18.0,1.0,18.0)
+        line(mut c,st,1.0,18.0,10.5,2.0)
+        line(mut c,st,10.5,2.0,12.8,18.0)
+        line(mut c,st,5.75,10.0,12.8,18.0)
+        line(mut c,st,12.8,18.0,15.25,10.0)
+    })
+}
+fn engraving(mut v: ui.View<Msg>, p: Palette) {
+    v.canvas("paper",ui.Size { w:154.0,h:82.0 },|mut c,_| {
+        let st = ui.canvas.StrokeStyle { width:0.6, ink:color(p.accent) }
+        for i in 0u64..8u64 {
+            let y = i.to_f32()*2.15
+            let z = i.to_f32()*1.62
+            line(mut c,st,12.4,46.0+y,63.0,16.4+y)
+            line(mut c,st,63.0,16.4+y,86.7,20.2+y)
+            line(mut c,st,86.7,20.2+y,94.2,28.8+y)
+            line(mut c,st,94.2,28.8+y,140.0,36.4+y)
+            line(mut c,st,140.0,36.4+y,88.8,66.5+z)
+            line(mut c,st,88.8,66.5+z,12.4,46.0+y)
+        }
+        line(mut c,st,12.4,46.0,19.4,33.1)
+        line(mut c,st,19.4,33.1,63.0,7.8)
+        line(mut c,st,63.0,7.8,90.5,12.7)
+        line(mut c,st,90.5,12.7,99.6,22.9)
+        line(mut c,st,99.6,22.9,140.0,29.9)
+        line(mut c,st,140.0,29.9,140.0,36.4)
+        line(mut c,st,19.4,33.1,91.5,48.8)
+        line(mut c,st,91.5,48.8,140.0,29.9)
+        line(mut c,st,91.5,48.8,88.8,66.5)
+    })
+}
+fn glyph(mut v: ui.View<Msg>, op: str, tint: u32) {
+    v.canvas("icon",ui.Size { w:15.0,h:15.0 },|mut c,_| {
+        let st = ui.canvas.StrokeStyle { ink: color(tint), width: 1.05 }
+        let mid = ui.canvas.Pt.new(7.5,7.5)
+        if op == "add" {
+            line(mut c,st,2.5,7.5,12.5,7.5)
+            line(mut c,st,7.5,2.5,7.5,12.5)
+        } else if op == "theme" {
+            c.arc(mid,3.0,0.0,6.283,st)
+            line(mut c,st,1.0,7.5,2.6,7.5)
+            line(mut c,st,12.4,7.5,14.0,7.5)
+            line(mut c,st,7.5,1.0,7.5,2.6)
+            line(mut c,st,7.5,12.4,7.5,14.0)
+            line(mut c,st,2.8,2.8,4.0,4.0)
+            line(mut c,st,11.0,11.0,12.2,12.2)
+            line(mut c,st,2.8,12.2,4.0,11.0)
+            line(mut c,st,11.0,4.0,12.2,2.8)
+        } else if op == "panel:usage" {
+            c.arc(ui.canvas.Pt.new(7.5,9.5),6.0,2.5,6.95,st)
+            line(mut c,st,7.5,9.5,10.6,6.0)
+        } else if op == "panel:updates" {
+            c.arc(mid,5.75,0.0,2.7,st)
+            c.arc(mid,5.75,3.14,5.84,st)
+            line(mut c,st,13.0,1.0,13.0,5.0)
+            line(mut c,st,13.0,5.0,9.0,5.0)
+            line(mut c,st,2.0,14.0,2.0,10.0)
+            line(mut c,st,2.0,10.0,6.0,10.0)
+        } else if op == "panel:settings" {
+            line(mut c,st,1.0,4.0,3.0,4.0)
+            line(mut c,st,6.0,4.0,14.0,4.0)
+            line(mut c,st,1.0,11.0,9.0,11.0)
+            line(mut c,st,12.0,11.0,14.0,11.0)
+            c.arc(ui.canvas.Pt.new(4.5,4.0),1.5,0.0,6.283,st)
+            c.arc(ui.canvas.Pt.new(10.5,11.0),1.5,0.0,6.283,st)
+        } else if op == "archived" {
+            line(mut c,st,1.0,2.0,14.0,2.0)
+            line(mut c,st,1.0,5.0,14.0,5.0)
+            line(mut c,st,1.0,2.0,1.0,5.0)
+            line(mut c,st,14.0,2.0,14.0,5.0)
+            line(mut c,st,2.5,5.0,2.5,13.0)
+            line(mut c,st,12.5,5.0,12.5,13.0)
+            line(mut c,st,2.5,13.0,12.5,13.0)
+            line(mut c,st,6.0,8.0,9.0,8.0)
+        } else if op == "branch" {
+            c.arc(ui.canvas.Pt.new(4.0,12.0),1.6,0.0,6.283,st)
+            c.arc(ui.canvas.Pt.new(11.0,3.0),1.6,0.0,6.283,st)
+            line(mut c,st,4.0,1.5,4.0,10.5)
+            line(mut c,st,4.0,10.5,10.0,7.5)
+            line(mut c,st,10.0,7.5,11.0,4.5)
+        } else if op == "panel:rules" || op == "panel:memory" {
+            for i in 0u64..3u64 {
+                let y = 3.0+i.to_f32()*4.5
+                line(mut c,st,5.0,y,14.0,y)
+                if op=="panel:rules" {line(mut c,st,1.0,y,2.5,y)}
+            }
+            if op=="panel:memory" {line(mut c,st,2.0,1.0,2.0,14.0)}
+        } else if op == "moon" {
+            c.arc(mid,5.75,0.36,4.31,st)
+            c.arc(ui.canvas.Pt.new(9.5,5.5),4.35,0.45,4.24,st)
+        } else if op == "check" {
+            line(mut c,st,2.0,8.0,6.0,11.0)
+            line(mut c,st,6.0,11.0,13.0,4.0)
+        } else if op == "clock" {
+            c.arc(mid,6.0,0.0,6.283,st)
+            line(mut c,st,7.5,4.0,7.5,7.5)
+            line(mut c,st,7.5,7.5,10.0,9.0)
+        } else if op == "folder" {
+            line(mut c,st,1.0,2.0,5.0,2.0)
+            line(mut c,st,5.0,2.0,7.0,4.0)
+            line(mut c,st,7.0,4.0,14.0,4.0)
+            line(mut c,st,14.0,4.0,14.0,8.0)
+            line(mut c,st,1.0,2.0,1.0,12.0)
+            line(mut c,st,1.0,12.0,4.0,12.0)
+            c.arc(ui.canvas.Pt.new(7.0,8.0),1.4,0.0,6.283,st)
+            line(mut c,st,7.0,9.5,7.0,14.0)
+            line(mut c,st,7.0,11.5,10.2,11.5)
+            c.arc(ui.canvas.Pt.new(11.7,11.5),1.4,0.0,6.283,st)
+        } else if op == "close" {
+            line(mut c,st,3.0,3.0,12.0,12.0)
+            line(mut c,st,12.0,3.0,3.0,12.0)
+        } else if op == "home" {
+            line(mut c,st,2.0,7.5,13.0,7.5)
+            line(mut c,st,2.0,7.5,7.0,2.5)
+            line(mut c,st,2.0,7.5,7.0,12.5)
+        } else {
+            line(mut c,st,4.0,11.0,11.0,4.0)
+            line(mut c,st,4.0,4.0,11.0,4.0)
+            line(mut c,st,11.0,11.0,11.0,4.0)
+        }
+    })
+}
 fn button(mut v: ui.View<Msg>, p: Palette, k: str, value: str, move m: Msg, primary: bool) {
-    let base = face(13.0, if primary { p.ink } else { p.label }, ui.FACE_SEMIBOLD)
-    let st = v.style(ui.Style { radius: 5.0, bg: .Some(color(if primary { p.accent } else { p.field })),
-        hover_bg: .Some(color(if primary { p.warn } else { p.hover })), pad: ui.Insets.xy(11.0,6.0), ..base })
-    v.button_box(k,value,.Hug,fixed(31.0),st,move m)
+    let base = face(13.0, if primary { p.ink } else { p.soft }, ui.FACE_MEDIUM)
+    let st = v.style(ui.Style { radius: 5.0, bg: .Some(color(if primary { p.accent } else { p.paper })),
+        hover_bg: .Some(color(if primary { p.warn } else { p.hover })), pad: ui.Insets.xy(8.0,5.0), ..base })
+    v.button_box(k,value,.Hug,fixed(29.0),st,move m)
 }
 fn actions(mut v: ui.View<Msg>, p: Palette, keys: str, values: str) {
     let ops = split(keys,31)
     let labels = split(values,31)
     if ops.len() != labels.len() { return }
     for n in 0u64..ops.len() {
+        if n>0 && ops[n]=="*plan" {v.spacer("push",.Fill,fixed(1.0))}
         let raw: [u8] = ops[n]
         let accent = raw.len() > 0 && raw[0] == 42
         let name = if accent { std.text.from_utf8_lossy(raw[1..]) } else { ops[n].clone() }
@@ -144,34 +279,96 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
     let kind = s.rows[i+1]
     let key = s.rows[i+2]
     let value = s.rows[i+3]
-    if kind == "buttons" {
-        v.row("controls${i}",ui.Box { h: fixed(32.0), align: .Center, gap: 8.0 }) { mut v =>
+    let area = s.rows[i]
+    if kind=="composer" || kind=="history" || kind=="modal" || kind=="child" {return}
+    if kind == "date" {return}
+    if kind == "heading" {text(mut v,value,21.0,p.label,16u8)}
+    else if kind == "threads" || kind == "title" {
+        v.row("heading${i}",ui.Box {h:fixed(31.0),align:.Center}) {mut v =>
+            text(mut v,value,19.0,p.label,16u8)
+            v.spacer("push",.Fill,fixed(1.0))
+            if kind=="threads" {command(mut v,p,"archived",if value=="Threads"{""}else{"Active"},"archived")}
+            else if area!="back" {command(mut v,p,"panel:","","close")}
+        }
+        if kind=="title" {let st = surface(mut v,p.line)
+            v.rect("sep${i}",ui.Box {h:fixed(1.0),style:st})}
+    } else if kind=="gap" {v.spacer("gap${i}",fixed(1.0),fixed(15.0))}
+    else if kind=="story" {
+        let a=split(value,31)
+        if a.len()!=4 {return}
+        let st=v.style(ui.Style {hover_bg:.Some(color(p.hover))})
+        v.col_ix(i,ui.Box {style:st,pad:ui.Insets.xy(4.0,9.0),gap:4.0}) {mut v =>
+            v.on_click(.Click(key.clone()))
+            v.row("title",ui.Box {align:.Center,gap:6.0}) {mut v =>
+                text(mut v,a[0],16.0,p.label,17u8)
+                glyph(mut v,"open",p.soft)
+                if a[2]!="" {text(mut v,a[2],12.0,p.accent,ui.FACE_SEMIBOLD)}
+                v.spacer("push",.Fill,fixed(1.0))
+                text(mut v,a[3],12.0,p.soft,ui.FACE_REGULAR)
+            }
+            text(mut v,a[1],13.0,p.soft,ui.FACE_REGULAR)
+        }
+    } else if kind=="buttons" && area=="prefs" {
+        command(mut v,p,key,value,key)
+    } else if kind == "buttons" {
+        v.row("controls${i}",ui.Box { h: fixed(30.0), align: .Center, gap: 6.0 }) { mut v =>
+            if key=="*reply" {v.spacer("push",.Fill,fixed(1.0))}
             actions(mut v,p,key,value)
         }
     } else if kind == "link" || kind == "picked" {
         let parts = split(value,31)
-        let st = v.style(ui.Style { radius: 5.0, hover_bg: .Some(color(p.hover)), bg: if kind == "picked" { .Some(color(p.hover)) } else { .None } })
-        v.col_ix(i,ui.Box { style: st, gap: 5.0, pad: ui.Insets.xy(8.0,7.0) }) { mut v =>
+        let queue = area=="rail" && tag(s,"threads")==0
+        let selected = kind=="picked" && !queue
+        let st = v.style(ui.Style { radius:5.0, hover_bg:.Some(color(p.hover)), bg: if selected { .Some(color(p.hover)) } else { .None } })
+        v.row_ix(i,ui.Box { style:st, gap:6.0, pad:ui.Insets.xy(7.0,6.0),align:.Center }) {mut v =>
             v.on_click(.Click(key.clone()))
-            if parts.len() > 0 { text(mut v,parts[0],14.5,if kind == "picked" { p.accent } else { p.label },ui.FACE_SEMIBOLD) }
-            if parts.len() > 1 { text(mut v,parts[1],13.0,p.soft,ui.FACE_REGULAR) }
+            if area=="nav" {glyph(mut v,"folder",if selected {p.accent}else{p.soft})}
+            if key=="thread:" {mark(mut v,p)}
+            else if area=="rail" && !queue {
+                let child = i+5 < s.rows.len() && s.rows[i+5]=="child"
+                if child {v.spacer("indent",fixed(13.0),fixed(1.0))}
+                v.canvas("tree",ui.Size {w:10.0,h:38.0},|mut c,_| {
+                    let branch = ui.canvas.StrokeStyle {ink:color(p.line)}
+                    line(mut c,branch,1.0,0.0,1.0,38.0)
+                    line(mut c,branch,1.0,11.0,10.0,11.0)
+                })
+                glyph(mut v,"branch",p.soft)
+            }
+            if queue {glyph(mut v,if kind=="picked" {"check"}else{"clock"},if kind=="picked" {p.positive}else{p.warn})}
+            v.col("labels",ui.Box {gap:3.0}) {mut v =>
+                if queue && parts.len()>1 {text(mut v,parts[1],12.0,p.soft,ui.FACE_REGULAR)}
+                if parts.len()>0 {text(mut v,parts[0],13.0,if selected {p.accent}else{p.label},ui.FACE_MEDIUM)}
+                if !queue && parts.len()>1 && parts[1]!="" {text(mut v,parts[1],12.0,p.soft,ui.FACE_REGULAR)}
+            }
+            if queue {glyph(mut v,"open",p.soft)}
         }
     } else if field(kind) {
-        let base = face(14.0,p.label,ui.FACE_REGULAR)
-        let st = v.style(ui.Style { bg: .Some(color(p.field)), radius: 5.0, pad: ui.Insets.xy(10.0,6.0), ..base })
+        let base = face(if area=="bottom" {14.0}else{13.0},p.label,if area=="bottom"{16u8}else{ui.FACE_REGULAR})
+        let st = v.style(ui.Style { bg: .Some(color(p.field)),border_w:if area=="bottom" {0.0}else{1.0},border:.Some(color(p.line)),radius: 5.0, pad: ui.Insets.xy(7.0,5.0), ..base })
+        if s.rows[i-1]=="Project context" {
+            let used = value.len()
+            let track = surface(mut v,p.line)
+            let fill = surface(mut v,if used>24576 {p.warn}else{p.positive})
+            text(mut v,"${used} of 24,576 bytes    /    24 KB",13.0,p.soft,ui.FACE_REGULAR)
+            v.row("meter",ui.Box {w:fixed(350.0),h:fixed(4.0),style:track}) {mut v =>
+                if used>0 { v.rect("used",ui.Box {w:fixed(clamp(used.to_f32()/24576.0*350.0,1.0,350.0)),h:.Fill,style:fill}) }
+            }
+            if used>24576 {let excess = used-24576
+            text(mut v,"Remove ${excess} bytes to attach. You can still save this draft.",13.0,p.warn,ui.FACE_REGULAR)}
+        }
         if s.rows[i-1] == "Project notes" {
             text(mut v,"${value.len()} of 24,576 bytes    /    Local to Prism",13.0,if value.len() > 24576 { p.warn } else { p.soft },ui.FACE_REGULAR)
         }
         let raw: [u8] = value
         let end = std.bytes.find_byte(raw,0,raw.len(),10)
-        if kind == "compose" && end < raw.len() {
-            let bound = if end > 100 { 100u64 } else { end }
+        if kind == "compose" && (end < raw.len() || s.rows[i-1]=="Project context" && raw.len()>100) {
+            let bound = if end > 48 { 48u64 } else { end }
             let first = std.text.from_utf8_lossy(raw[0..bound])
             text(mut v,"${first} …",14.0,p.label,ui.FACE_REGULAR)
             button(mut v,p,"edit${key}","Edit full text",.Expand(i+3,false),false)
         } else {
-            v.row("input${key}",ui.Box { align: .Center, h: fixed(38.0), gap: 8.0 }) { mut v =>
-                v.field(key, if s.rows[i-1]=="Message coordinator" { "Describe the work…" } else if s.rows[i-1]=="Message worker" { "Continue this conversation…" } else { "" }, value, ui.FieldSpec { h: fixed(36.0), style: st }, { move t => .Edit(i+3, move t) })
+            v.row("input${key}",ui.Box { align: .Center, h: fixed(if kind=="compose" {38.0}else{31.0}), gap: 8.0 }) { mut v =>
+                v.field(key, if s.rows[i-1]=="Message coordinator" { "Describe the work…" } else if s.rows[i-1]=="Message worker" { "Continue this conversation…" } else { "" }, value, ui.FieldSpec { h: fixed(if kind=="compose" {36.0}else{31.0}), style: st }, { move t => .Edit(i+3, move t) })
                 if kind == "compose" {
                     if s.rows[i] == "bottom" {
                         if s.rows[i-1] == "Message worker" { v.on_key(.Enter,ui.Mods {},.Click("reply")) }
@@ -203,14 +400,15 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
         v.row("meter${i}",ui.Box { w: fixed(360.0), h: fixed(4.0), style: track }) { mut v =>
             if used > 0 { v.rect("used",ui.Box { w: fixed(used.to_f32()*3.6), h: .Fill, style: fill }) }
         }
-    } else if kind == "title" { text(mut v,value,25.0,p.label,ui.FACE_SEMIBOLD) }
-    else if kind == "head" { text(mut v,value,17.0,p.label,ui.FACE_SEMIBOLD) }
+    } else if kind=="byline" {text(mut v,value,13.0,p.label,ui.FACE_SEMIBOLD)}
+    else if kind == "head" { text(mut v,value,19.0,p.label,16u8) }
+    else if kind=="label" && area=="bottom" {return}
     else if kind == "label" { text(mut v,value,13.0,p.accent,ui.FACE_SEMIBOLD) }
     else if kind == "good" { text(mut v,value,13.0,p.positive,ui.FACE_SEMIBOLD) }
     else if kind == "warn" { text(mut v,value,13.0,p.warn,ui.FACE_SEMIBOLD) }
     else if kind == "mono" { text(mut v,value,12.5,p.label,ui.FACE_MONO) }
     else if kind == "note" { text(mut v,value,13.0,p.soft,ui.FACE_REGULAR) }
-    else { text(mut v,value,14.0,p.label,ui.FACE_REGULAR) }
+    else { text(mut v,value,if area=="dialog" {13.0}else{15.0},p.label,if area=="dialog" {ui.FACE_REGULAR}else{16u8}) }
 }
 fn zone(mut v: ui.View<Msg>, s: Desktop, p: Palette, name: str) {
     let i = 4u64
@@ -219,32 +417,161 @@ fn zone(mut v: ui.View<Msg>, s: Desktop, p: Palette, name: str) {
         i += 4
     }
 }
+fn tag(s: Desktop, k: str) -> u64 {
+    let i = 4u64
+    while i < s.rows.len() {
+        if s.rows[i+1] == k { return i }
+        i += 4
+    }
+    0u64
+}
+fn clamp(x:f32,lo:f32,hi:f32) -> f32 { if x < lo { lo } else if x > hi { hi } else { x } }
+fn command(mut v:ui.View<Msg>, p:Palette, key:str, name:str, symbol:str) {
+    let outlined = key == "add"
+    let st = v.style(ui.Style { radius:5.0, hover_bg:.Some(color(p.hover)), border_w:if outlined {1.0}else{0.0}, border:.Some(color(p.line)) })
+    v.row(key,ui.Box {w:.Hug, h:fixed(30.0),style:st,pad:ui.Insets.xy(8.0,0.0),align:.Center,gap:6.0}) { mut v =>
+        v.on_click(.Click(key.clone()))
+        if symbol != "" {glyph(mut v,symbol,p.soft)}
+        if name != "" {text(mut v,name,13.0,if outlined {p.label}else{p.soft},ui.FACE_MEDIUM)}
+    }
+}
+fn top(mut v:ui.View<Msg>,s:Desktop,p:Palette,project:str) {
+    let rule = surface(mut v,p.line)
+    v.row("bar",ui.Box { h:fixed(43.0),align:.Center,pad:ui.Insets.xy(16.0,0.0),gap:8.0 }) { mut v =>
+        v.row("brand",ui.Box {w:.Hug,h:fixed(30.0),gap:6.0,align:.Center}) { mut v =>
+            v.on_click(.Click("home"))
+            mark(mut v,p)
+            text(mut v,"Prism",19.0,p.label,17u8)
+        }
+        v.spacer("pad",fixed(2.0),fixed(1.0))
+        v.rect("sep",ui.Box {w:fixed(1.0),h:fixed(18.0),style:rule})
+        command(mut v,p,"home","All projects",if project!="" {"home"}else{""})
+        if project != "" {
+            text(mut v,"›",15.0,p.soft,ui.FACE_REGULAR)
+            text(mut v,project,13.0,p.label,ui.FACE_REGULAR)
+        }
+        v.spacer("push",.Fill,fixed(1.0))
+        if s.pending { text(mut v,"Working…",13.0,p.soft,ui.FACE_REGULAR) }
+        else if s.hint!="" {text(mut v,s.hint,13.0,p.positive,ui.FACE_REGULAR)}
+        let i = tag(s,"layout")+4u64
+        let labels = split(s.rows[i+3],31)
+        command(mut v,p,"panel:usage","Usage","panel:usage")
+        if labels.len()>1 {command(mut v,p,"panel:updates",labels[1],"panel:updates")}
+        command(mut v,p,"theme","",if s.rows[2]=="light" {"moon"}else{"theme"})
+        command(mut v,p,"add","Add project","add")
+    }
+    v.rect("edge",ui.Box {h:fixed(1.0),style:rule})
+}
+fn navigation(mut v:ui.View<Msg>,s:Desktop,p:Palette,sidebar:f32) {
+    let rail = surface(mut v,p.rail)
+    let rule = surface(mut v,p.line)
+    v.col("nav",ui.Box {w:fixed(sidebar),style:rail,h:.Fill,pad:ui.Insets.xy(9.0,13.0),gap:4.0}) { mut v =>
+        text(mut v,"  Projects",13.0,p.soft,ui.FACE_REGULAR)
+        v.scroll("list",ui.Box {h:.Fill,gap:2.0}) {mut v => zone(mut v,s,p,"nav")}
+        zone(mut v,s,p,"prefs")
+    }
+    v.rect("left",ui.Box {w:fixed(1.0),h:.Fill,style:rule})
+
+}
 fn draw(s: Desktop, mut v: ui.View<Msg>) {
     if s.rows.len() == 0 { return }
     let p = palette(s.rows[2] == "light")
     let paper = surface(mut v,p.paper)
     let rail = surface(mut v,p.rail)
     let rule = surface(mut v,p.line)
-    v.col("root",ui.Box { h: .Fill, style: paper }) { mut v =>
-        v.row("bar",ui.Box { h: fixed(50.0), style: rail, gap: 12.0, align: .Center, pad: ui.Insets.xy(22.0,0.0) }) { mut v =>
-            text(mut v,"Prism",20.0,p.accent,ui.FACE_BOLD)
-            let i = 4u64
-            while i < s.rows.len() {
-                if s.rows[i] == "bar" { actions(mut v,p,s.rows[i+2],s.rows[i+3]) }
-                i += 4
+    let meta = tag(s,"layout")
+    if meta == 0 {return}
+    let mode = s.rows[meta+2]
+    let width = v.width()
+    let height = v.height()
+    let compact = width<=1080.0
+    let pad = if compact {36.0}else{clamp(width*0.05,30.0,76.0)}
+    let inset = if compact {20.0}else{clamp(width*0.03,20.0,56.0)}
+    let sidebar = clamp(width*0.15,170.0,224.0)
+    let right = if compact {242.0}else{clamp(width*0.21,236.0,312.0)}
+    let compose = v.style(ui.Style { bg:.Some(color(p.field)),border_w:1.0,border:.Some(color(p.line)),radius:6.0 })
+    v.stack("root",ui.Box {h:.Fill}) {mut v =>
+        v.col("page",ui.Box { h:.Fill,style:paper }) { mut v =>
+            top(mut v,s,p,s.rows[meta+3])
+            if mode == "workspace" {
+                v.row("panes",ui.Box {h:.Fill}) { mut v =>
+                    if !compact {navigation(mut v,s,p,sidebar)}
+                    v.col("document",ui.Box { h:.Fill,pad:ui.Insets.xy(inset,0.0),gap:9.0 }) { mut v =>
+                        v.row("heading",ui.Box {h:fixed(45.0),align:.Center,gap:6.0}) {mut v =>
+                            if compact {button(mut v,p,"show-nav","Projects",.Navigation,false)}
+                            zone(mut v,s,p,"heading")
+                            v.spacer("push",.Fill,fixed(1.0))
+                            command(mut v,p,"panel:settings","","panel:settings")
+                        }
+                        v.rect("edge",ui.Box {h:fixed(1.0),style:rule})
+                        v.scroll("feed${s.rows[3]}",ui.Box {h:.Fill,gap:9.0}) {mut v => zone(mut v,s,p,"feed")}
+                        if tag(s,"composer")>0 {
+                            v.col("composer",ui.Box {style:compose,pad:ui.Insets.all(9.0),gap:5.0}) {mut v => zone(mut v,s,p,"bottom")}
+                        } else {zone(mut v,s,p,"bottom")}
+                        v.spacer("foot",fixed(1.0),fixed(14.0))
+                    }
+                    v.rect("right",ui.Box {w:fixed(1.0),h:.Fill,style:rule})
+                    v.col("threads",ui.Box {w:fixed(right),h:.Fill,pad:ui.Insets.xy(12.0,14.0),gap:10.0}) {mut v =>
+                        v.scroll("rail",ui.Box {h:.Fill,gap:4.0}) {mut v => zone(mut v,s,p,"rail")}
+                        v.rect("edge",ui.Box {h:fixed(1.0),style:rule})
+                        zone(mut v,s,p,"limit")
+                    }
+                }
+            } else {
+                let edge = if width>1360.0 { (width-1360.0)*0.5+68.0 }else{pad}
+                let space = clamp(width*0.04,24.0,62.0)
+                let col = (width-edge*2.0-space)/2.9
+                let gap = clamp(height*0.038,20.0,44.0)
+                v.col("briefing",ui.Box {h:.Fill,pad:ui.Insets.xy(edge,gap)}) {mut v =>
+                    v.row("head",ui.Box {h:fixed(35.0),align:.Center}) {mut v =>
+                        text(mut v,"All projects",28.0,p.label,16u8)
+                        v.spacer("push",.Fill,fixed(1.0))
+                        text(mut v,s.rows[tag(s,"date")+3],13.0,p.soft,ui.FACE_REGULAR)
+                    }
+                    v.spacer("margin",fixed(1.0),fixed(15.0))
+                    v.rect("edge",ui.Box {h:fixed(1.0),style:rule})
+                    v.spacer("start",fixed(1.0),fixed(20.0))
+                    if mode=="empty" {
+                        v.col("empty",ui.Box {h:.Fill,align:.Center,justify:.Center,gap:16.0}) {mut v =>
+                            zone(mut v,s,p,"feed")
+                            engraving(mut v,p)
+                            text(mut v,"Start with a repository",25.0,p.label,16u8)
+                            v.col("intro",ui.Box {align:.Center,gap:3.0}) {mut v =>
+                                text(mut v,"Choose a trusted local Git project. Each thread gets its own",15.0,p.soft,16u8)
+                                text(mut v,"branch and worktree, leaving your checkout in place.",15.0,p.soft,16u8)
+                            }
+                            button(mut v,p,"choose","Choose repository",.Click("add"),true)
+                            text(mut v,"Requires at least one commit",12.0,p.soft,ui.FACE_REGULAR)
+                        }
+                    } else {
+                        v.row("columns",ui.Box {h:.Fill}) {mut v =>
+                            v.scroll("projects",ui.Box {h:.Fill,gap:1.0}) {mut v => zone(mut v,s,p,"feed")}
+                            v.spacer("gutter",fixed(space),fixed(1.0))
+                            v.rect("divide",ui.Box {w:fixed(1.0),h:.Fill,style:rule})
+                            v.spacer("inner",fixed(pad*0.5),fixed(1.0))
+                            v.scroll("queue",ui.Box {w:fixed(col-pad*0.5),h:.Fill,gap:6.0}) {mut v => zone(mut v,s,p,"rail")}
+                        }
+                    }
+                }
             }
-            v.spacer("gap",.Fill,fixed(1.0))
-            if s.pending { text(mut v,"Working…",13.0,p.soft,ui.FACE_REGULAR) }
-            else if s.hint != "" { text(mut v,s.hint,13.0,p.positive,ui.FACE_REGULAR) }
         }
-        v.rect("edge",ui.Box { h: fixed(1.0),style: rule })
-        v.row("panes",ui.Box { h: .Fill }) { mut v =>
-            v.col("document",ui.Box { h: .Fill, pad: ui.Insets.xy(32.0,22.0),gap: 12.0 }) { mut v =>
-                v.scroll("feed${s.rows[3]}",ui.Box { h: .Fill, gap: 12.0 }) { mut v => zone(mut v,s,p,"feed") }
-                zone(mut v,s,p,"bottom")
+        if compact && s.nav_open && mode=="workspace" && tag(s,"modal")==0 {
+            let layer = v.style(ui.Style {overlay:true})
+            v.row("mobile-nav",ui.Box {style:layer,h:.Fill,pad:ui.Insets {top:44.0,left:0.0,right:0.0,bottom:0.0}}) {mut v =>
+                v.on_key(.Escape,ui.Mods {},.Navigation)
+                navigation(mut v,s,p,200.0)
+                v.col("dismiss",ui.Box {h:.Fill}) {mut v => v.on_click(.Navigation)}
             }
-            v.col("side",ui.Box { w: fixed(296.0), h: .Fill, style: rail, pad: ui.Insets.xy(20.0,24.0) }) { mut v =>
-                v.scroll("rail",ui.Box { h: .Fill, gap: 11.0 }) { mut v => zone(mut v,s,p,"rail") }
+        }
+        if tag(s,"modal")>0 {
+            let dim = v.style(ui.Style {overlay:true,bg:.Some(ui.Color.from_rgb(0x100E0A,0.396))})
+            v.row("overlay",ui.Box {h:.Fill,style:dim}) {mut v =>
+                v.on_key(.Escape,ui.Mods {},.Click("panel:"))
+                v.col("shade",ui.Box {h:.Fill}) {mut v => v.on_click(.Click("panel:"))}
+                v.rect("divider",ui.Box {w:fixed(1.0),h:.Fill,style:rule})
+                v.scroll("drawer${s.rows[3]}",ui.Box {w:fixed(425.0),h:.Fill,style:paper,pad:ui.Insets.all(20.0),gap:12.0}) { mut v =>
+                    zone(mut v,s,p,"dialog")
+                }
             }
         }
     }
@@ -256,6 +583,8 @@ pub fn main() -> u8 {
         let win = ui.Window.open(1160.0,720.0,"Prism",.Dark,.Standard { min_w_pt: 990.0,min_h_pt: 620.0 })
         defer win.close()
         if !win.is_open() { return 2 }
+        let _ = win.font(16u8,"Georgia",0u8)
+        let _ = win.font(17u8,"Georgia",3u8)
         let scene = ui.Scene.open<Msg>(512,1160.0,720.0)
         let events = std.buf.filled<ui.engine.HostEvent>(32,ui.engine.HostEvent { kind: 0,mods: 0,a: 0,b: 0,t_ns: 0 })
         loop {
@@ -277,8 +606,20 @@ pub fn main() -> u8 {
             let count = Wire.poll(mut data.slice_mut(0,4_194_304))
             if count == -2 { continue }
             if count < 0 { return 3 }
+            let follow = false
             if count > 0 {
+                let old_page = if s.rows.len()>0 {s.rows[3].clone()} else {""}
+                let streaming = !s.pending
                 if !receive(mut s,data.view_range(0,count.to_u64())) { return 4 }
+                if tag(s,"history")>0 && tag(s,"modal")==0 {
+                    follow = old_page!=s.rows[3]
+                    if !follow && streaming {
+                        let feed = ui.key("root").child("page").child("panes").child("document").child("feed${s.rows[3]}")
+                        if scene.scroll_range_of(feed) is .Some(range) {
+                            follow = range.most-scene.scroll_of(feed)<48.0
+                        }
+                    }
+                }
                 scene.invalidate()
             }
             // Optional desktop validation hooks are inserted only into a fixture build.
@@ -294,6 +635,8 @@ pub fn main() -> u8 {
                 let kind = scene.step_host_with(s,mut win,draw)
                 if !(kind is ui.engine.FrameKind.Idle) || win.has_pending_submit() {
                     let _ = win.present(mut scene,kind,scene.wants_frame())
+                    // This point is inside the document at every supported window size.
+                    if follow {scene.input_with(mut s,.Wheel {x:380.0,y:180.0,dy:1000000.0},draw,on)}
                     if s.testing && count > 0 && !Wire.send("@seen") { return 6 }
                 }
             }

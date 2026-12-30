@@ -1,6 +1,6 @@
 #requires -Version 7
 param(
-    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles')][string]$Case,
+    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory')][string]$Case,
     [switch]$Live, [ValidatePattern('^[a-f0-9]{32}$')][string]$ContinueHosted,
     [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev
 )
@@ -38,12 +38,12 @@ try{
         if((Test-Path "$dir/driver.json") -and (Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json).pid -ne $old){break}
     }
     if($p.HasExited -or !(Test-Path "$dir/driver.json")){throw 'The integration test did not start.'}
-    & "$PSScriptRoot/sample.ps1" -Acceptance $run -Seconds 1500
+    & "$PSScriptRoot/sample.ps1" -Acceptance $run -Seconds 1500 -Probe:($Case -eq 'capability_check')
     $p.WaitForExit()
     $failed=$p.ExitCode
     $driver=Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json
     if($Case -ne 'routing'){
-        $mode=if($Case -eq 'profiles'){'--local'}else{"--$Case"}
+        $mode=if($Case -in 'profiles','capability_check'){'--local'}elseif($Case -eq 'memory'){'--ui-only'}else{"--$Case"}
         node tests/live/report.mjs "$dir/load-$($driver.pid).csv" $mode
         if(!$failed -and $LASTEXITCODE){throw 'Memory gate failed.'}
     }

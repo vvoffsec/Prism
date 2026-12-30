@@ -87,6 +87,7 @@ fn batch(db: &Db, values: &[&str]) -> Result<Action> {
         })
         .collect();
     Ok(Action::Approve {
+        attachments: vec![],
         id: parent.id.clone(),
         items,
         selections,

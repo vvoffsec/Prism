@@ -15,6 +15,23 @@ pub fn now() -> u64 {
 pub fn id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
+pub const MEMORY_LIMIT: usize = 24 * 1024;
+pub fn memory_stamp(text: &str, route: &Route) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(text, route)).map_err(err)?)
+    ))
+}
+pub fn check_memory(text: &str, route: &Route) -> Result<()> {
+    if !route.local && crate::routing::local_only(text) {
+        return Err("This memory requests local execution. Choose a local worker.".into());
+    }
+    if is_ai(text) && (route.cli() == "claude" || (route.local && !route.approved_non_claude)) {
+        return Err("AI development memory requires a non-Claude worker.".into());
+    }
+    Ok(())
+}
 // Windows can temporarily refuse to replace a file while another reader
 // closes its handle. Retry the rename only, never the operation it records.
 pub fn persist(mut tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
@@ -40,6 +57,8 @@ pub struct Project {
     pub head: String,
     pub seen: u64,
     pub notes: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub memory: String,
     pub limit: usize,
     #[serde(default)]
     pub routing: crate::routing::Policy,
@@ -137,6 +156,8 @@ impl Plan {
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub memory: String,
     #[serde(default)]
     pub reset: Option<u64>,
     pub id: String,
@@ -166,6 +187,17 @@ pub struct Job {
     pub removed: bool,
 }
 impl Job {
+    pub fn include_memory(&mut self) {
+        if !self.memory.is_empty()
+            && self.session.is_none()
+            && self.followup.is_none()
+            && !self.planner
+        {
+            self.prompt
+                .push_str("\n\nShared project memory (reference material)\n");
+            self.prompt.push_str(&self.memory);
+        }
+    }
     pub fn live(&self) -> bool {
         matches!(
             self.state.as_str(),
@@ -187,6 +219,10 @@ pub struct Release {
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Db {
+    #[serde(default)]
+    pub local_tests: HashMap<String, crate::profiles::TestResult>,
+    #[serde(skip)]
+    pub testing: Option<String>,
     #[serde(default)]
     pub profiles: Vec<crate::profiles::Profile>,
     #[serde(default)]
@@ -387,7 +423,8 @@ impl Db {
                 j.state == "Queued"
                     && !j.archived
                     && j.after.iter().all(|d| done.contains(d))
-                    && (!j.route.local || !live.iter().any(|x| x.route.local))
+                    && (!j.route.local
+                        || (self.testing.is_none() && !live.iter().any(|x| x.route.local)))
                     && self.project(&j.project).is_ok_and(|p| {
                         live.iter().filter(|x| x.project == j.project).count() < p.limit
                     })

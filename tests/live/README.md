@@ -44,12 +44,16 @@ npm run kev
 ./tests/live/acceptance.ps1 -Case routing -Engine $cpu -Weights $small -Kev $kev
 ./tests/live/acceptance.ps1 -Case profiles -Engine $cpu -Weights $small -SecondWeights $large
 ./tests/live/acceptance.ps1 -Case local -Engine $vulkan -Weights $large
+./tests/live/acceptance.ps1 -Case capability_check -Engine $vulkan -Weights $large
+./tests/live/acceptance.ps1 -Case memory
 ./tests/live/acceptance.ps1 -Case hosted -Live
 ```
 
-Set `$cpu` and `$vulkan` to trusted absolute paths to the desired llama-server.exe builds. The first file in the profiles case runs the turn. Set `$small` and `$large` to two different GGUF files and `$kev` to the verified Kev directory. Run one case at a time for standalone latency measurements. Leave the window open until the script exits. The local cases still need the official Codex CLI installed. No hosted Codex model is used for these two cases.
+Set `$cpu` and `$vulkan` to trusted absolute paths to the desired llama-server.exe builds. The first file in the profiles case runs the turn. Set `$small` and `$large` to two different GGUF files and `$kev` to the verified Kev directory. Run one case at a time for standalone latency measurements. Leave the window open until the script exits. The local cases still need the official Codex CLI installed. No hosted Codex model is used for these local cases.
 
-- **routing** runs the CPU sidecar on a mixed batch using fixture capacities. It checks four predictions, explicit rule precedence and rejection of exhausted destinations. It never approves workers.
+- **memory** uses a prepared plan without calling any CLI model. It exercises multibyte draft overflow, persistence, preview, attaching and detaching, then applies the UI-only idle gate.
+- **capability_check** runs the real local challenge and verifies the saved pass or failure agrees with the native window. The test harness can pass when a model correctly remains manual-only. Check the printed capability result separately. The sampler counts the private test worker while the engine is present.
+- **routing** uses a simulated capability pass in the isolated test profile and runs the CPU sidecar on a mixed batch using fixture capacities. It checks four predictions, explicit rule precedence and rejection of exhausted destinations. It never approves workers.
 - **profiles** selects two local models, starts a short reply and changes the selected profile during execution. It verifies the original route and saved selection independently.
 - **local** checks an actual file edit, a single completed shell or edit event, follow-up recall, session identity and Git isolation. It will fail if the model cannot perform the task. A six-minute prefill can be insufficient on CPU. The current test bounds each turn at ten minutes.
 - **hosted** spends allowance on a tiny fruit edit and one continuation per provider. It uses an explicit synthetic plan, standard Claude Opus, Gemini Neon and GPT-6 Luna at low effort for Codex. The harness simulates two exhausted windows after the verified first turn. It checks the later reset, persistence, fresh official CLI allowance checks, single resumption, matching session IDs and unchanged branches. It never exhausts real limits on purpose. If a run stopped after the initial edits and before scheduling, `-ContinueHosted <run-id>` rechecks the three existing outputs before testing the continuations. Already-resumed logs fail the one-turn precondition.
