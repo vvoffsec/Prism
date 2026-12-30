@@ -105,6 +105,31 @@ pub fn delete_confirmed(core: &Host, job: &str, token: &str, confirmation: &str)
     reclaim(core, job, token, Consent::Manual(confirmation))
 }
 
+fn verify_workspace(p: &Project, j: &Job, root: &Path, item: &Output) -> Result<Vec<File>> {
+    let dirs = parents(root, &item.relative, !p.direct)?;
+    if identities(&dirs)? != item.parents {
+        return Err("Original parent changed. Recovery copy kept.".into());
+    }
+    if p.direct {
+        if Some(digest_after_move(root)?) != j.folder_check {
+            return Err("Folder changed after approval. Recovery copy kept.".into());
+        }
+    } else {
+        check_git(p, j, root, &item.relative, true)?;
+        let name = git::path(&item.relative)?.replace('\\', "/");
+        git::run(root, &["check-ignore", "-q", "--", &name])
+            .map_err(|_| "File is no longer ignored. Recovery copy kept.")?;
+        let e = crate::completion::inspect(p, j, root)?;
+        if !j.evidence.as_ref().is_some_and(|old| old.same(&e)) {
+            return Err("The approved revision changed.".into());
+        }
+    }
+    if !absent(&root.join(&item.relative)) {
+        return Err("Original path occupied. Recovery copy kept.".into());
+    }
+    Ok(dirs)
+}
+
 fn reclaim(core: &Host, job: &str, token: &str, consent: Consent) -> Result<()> {
     if !valid_token(token) {
         return Err("Invalid recovery key.".into());
@@ -140,25 +165,6 @@ fn reclaim(core: &Host, job: &str, token: &str, consent: Consent) -> Result<()> 
     let _home = pin(&core.dir)?;
     let bin = core.dir.join("project-recovery");
     let _bin = pin(&bin)?;
-    let dirs = parents(&root, &item.relative, !p.direct)?;
-    let original = root.join(&item.relative);
-    if identities(&dirs)? != item.parents || !absent(&original) {
-        return Err("Original path occupied or its parent changed. Recovery copy kept.".into());
-    }
-    if p.direct {
-        if Some(digest(&root, None)?) != j.folder_check {
-            return Err("Folder changed after approval. Recovery copy kept.".into());
-        }
-    } else {
-        check_git(&p, &j, &root, &item.relative, true)?;
-        let name = git::path(&item.relative)?.replace('\\', "/");
-        git::run(&root, &["check-ignore", "-q", "--", &name])
-            .map_err(|_| "File is no longer ignored. Recovery copy kept.")?;
-        let e = crate::completion::inspect(&p, &j, &root)?;
-        if !j.evidence.as_ref().is_some_and(|old| old.same(&e)) {
-            return Err("The approved revision changed.".into());
-        }
-    }
     let saved = bin.join(token);
     let (file, stamp) = open_sealed(
         &saved,
@@ -184,7 +190,6 @@ fn reclaim(core: &Host, job: &str, token: &str, consent: Consent) -> Result<()> 
             || current_project.common != p.common
             || current_project.file_retention != p.file_retention
             || current_project.expire_builds != p.expire_builds
-            || !absent(&original)
         {
             return Err("Project, file or policy changed. Review again.".into());
         }
@@ -196,13 +201,11 @@ fn reclaim(core: &Host, job: &str, token: &str, consent: Consent) -> Result<()> 
         x.location = Location::Reclaiming;
         Ok(())
     })?;
-    // Delete only through the same exclusive handle whose identity, contents,
-    // link count and streams were checked above.
-    let result = if absent(&original) {
-        prism_disposition::mark(&file, true).map_err(err)
-    } else {
-        Err("Original path occupied.".into())
-    };
+    // Check after hashing and persisting intent. Keep the workspace parents
+    // pinned through disposition of the same exclusive, sealed handle.
+    let workspace = verify_workspace(&p, &j, &root, &item);
+    let attempted = workspace.is_ok();
+    let result = workspace.and_then(|_dirs| prism_disposition::mark(&file, true).map_err(err));
     drop(file);
     let result = result.and_then(|()| {
         if absent(&saved) {
@@ -216,8 +219,13 @@ fn reclaim(core: &Host, job: &str, token: &str, consent: Consent) -> Result<()> 
         let receipt = x.recovery.as_mut().ok_or("Missing recovery record.")?;
         receipt.automatic = None;
         if let Err(reason) = &result {
-            x.location = Location::Conflict;
-            receipt.problem = format!("Check both locations. {reason}");
+            if attempted {
+                x.location = Location::Conflict;
+                receipt.problem = format!("Check both locations. {reason}");
+            } else {
+                x.location = Location::Quarantined;
+                receipt.problem = reason.clone();
+            }
         } else {
             x.location = Location::Reclaimed;
             receipt.reclaimed = Some(now());

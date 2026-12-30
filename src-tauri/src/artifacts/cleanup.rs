@@ -227,12 +227,36 @@ fn digest(root: &Path, expected: Option<usize>) -> Result<String> {
     scan(root, expected, false, None).map(|(stamp, _, _)| stamp)
 }
 
+// A verified move may have removed the only file. The projected stamp
+// still binds the approved tree to the identities of its directories.
+fn digest_after_move(root: &Path) -> Result<String> {
+    let scan = scan_tree(root, None, false, None)?;
+    Ok(format!("{:x}", scan.hash.full.finalize()))
+}
+
 fn scan(
     root: &Path,
     expected: Option<usize>,
     lock: bool,
     selected: Option<PathBuf>,
 ) -> Result<(String, Option<retention::Handles>, Option<String>)> {
+    let scan = scan_tree(root, expected, lock, selected)?;
+    if scan.files == 0 || expected.is_some_and(|n| n != scan.files) {
+        return Err("File count changed or empty folder.".into());
+    }
+    Ok((
+        format!("{:x}", scan.hash.full.finalize()),
+        scan.locked,
+        scan.hash.without.map(|h| format!("{:x}", h.finalize())),
+    ))
+}
+
+fn scan_tree(
+    root: &Path,
+    expected: Option<usize>,
+    lock: bool,
+    selected: Option<PathBuf>,
+) -> Result<Scan> {
     let mut scan = Scan {
         locked: lock.then(retention::Handles::default),
         hash: FolderHash {
@@ -248,14 +272,7 @@ fn scan(
         private: expected.is_some(),
     };
     scan.visit(root, 0)?;
-    if scan.files == 0 || expected.is_some_and(|n| n != scan.files) {
-        return Err("File count changed or empty folder.".into());
-    }
-    Ok((
-        format!("{:x}", scan.hash.full.finalize()),
-        scan.locked,
-        scan.hash.without.map(|h| format!("{:x}", h.finalize())),
-    ))
+    Ok(scan)
 }
 
 pub(super) fn seal(root: &Path, expected: (u64, u64), count: usize) -> Result<String> {

@@ -6,7 +6,7 @@ use std::io::Write;
 const EDIT: &str = "probe.tmp.test.js";
 const BUILD: &str = "build/bundle.js";
 
-fn accepted(builds: bool) -> (Workspace, Host, String) {
+pub(super) fn accepted(builds: bool) -> (Workspace, Host, String) {
     let f = workspace();
     let c = host(f.home.clone());
     let mut j = Job {

@@ -2,6 +2,8 @@ use super::*;
 #[cfg(not(feature = "webview"))]
 mod automatic_tests;
 #[cfg(not(feature = "webview"))]
+mod expiry_tests;
+#[cfg(not(feature = "webview"))]
 mod ownership_tests;
 #[cfg(not(feature = "webview"))]
 mod source_tests;
@@ -502,6 +504,18 @@ fn sibling_worktree(expire: bool, automatic: bool) {
         expire_with_sibling(&c, &task, &key);
     } else {
         change(&c, &task, &key, true).unwrap();
+    }
+    if automatic {
+        c.change(|d| {
+            d.projects[0].file_retention = retention::Policy {
+                days: 7,
+                automatic: Some(id()),
+            };
+            Ok(())
+        })
+        .unwrap();
+        project::transfer_one(&c, &task, build, false).unwrap();
+        expiry_tests::expire_while_busy(&c, &task, build, b"build");
     }
     handle.write_all(b"active").unwrap();
     result.write_all(b"active").unwrap();
