@@ -593,7 +593,11 @@ pub fn synthesis(core: &Core, lead: &Job) -> Result<String> {
 fn scope(prompt: &str) -> Option<(bool, Vec<&str>)> {
     let (meta, body) = prompt.split_once("\n\n")?;
     let mut lines = meta.lines();
-    let safe = matches!(lines.next()?, "Severity: low" | "Severity: medium");
+    let safe = match lines.next()? {
+        "Severity: low" | "Severity: medium" => true,
+        "Severity: high" | "Severity: critical" => false,
+        _ => return None,
+    };
     let paths = lines
         .map(|l| l.strip_prefix("File: "))
         .collect::<Option<Vec<_>>>()?;

@@ -31,6 +31,12 @@ impl Sharing {
             "keep local",
             "keep this local",
             "keep it local",
+            "keep these changes local",
+            "keep the changes local",
+            "keep this offline",
+            "keep it offline",
+            "keep these changes offline",
+            "no upload",
             "no cloud",
         ]
         .iter()

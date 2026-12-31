@@ -783,22 +783,30 @@ mod tests {
             },
         )
         .unwrap();
-        let mut db = Db::open(dir.path()).unwrap();
+        let db = Db::open(dir.path()).unwrap();
         assert_eq!(db.jobs[0].sharing, Sharing::NeedsApproval);
         assert_eq!(db.jobs[1].sharing, Sharing::NeedsApproval);
         assert!(db.jobs[2..].iter().all(|j| j.sharing == Sharing::LocalOnly));
         let id = db.jobs[1].id.clone();
-        db.jobs[1].session = Some("qwen".into());
-        for text in ["OFFLINE-only", "Continue with the tests"] {
+        for instruction in [
+            "OFFLINE-only",
+            "Keep these changes local",
+            "Keep this offline",
+            "No uploads",
+        ] {
+            let mut db = db.clone();
+            db.jobs[1].session = Some("qwen".into());
+            for text in [instruction, "Continue with the tests"] {
+                db.update(&id, "Review", "").unwrap();
+                db.reply(&id, text.into()).unwrap();
+                db.update(&id, "Running", "").unwrap().followup = None;
+            }
             db.update(&id, "Review", "").unwrap();
-            db.reply(&id, text.into()).unwrap();
-            db.update(&id, "Running", "").unwrap().followup = None;
+            db.save(dir.path()).unwrap();
+            let saved = Db::open(dir.path()).unwrap();
+            let reloaded = saved.job(&id).unwrap();
+            assert_eq!(reloaded.sharing, Sharing::LocalOnly, "{instruction}");
         }
-        db.update(&id, "Review", "").unwrap();
-        db.save(dir.path()).unwrap();
-        let saved = Db::open(dir.path()).unwrap();
-        let reloaded = saved.job(&id).unwrap();
-        assert_eq!(reloaded.sharing, Sharing::LocalOnly);
     }
     #[test]
     fn deferred_updates_and_offline_checks_do_not_change_work() {

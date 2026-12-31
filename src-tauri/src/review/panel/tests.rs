@@ -327,6 +327,10 @@ fn integration_repairs(automatic: bool) -> (Db, String, Vec<String>) {
         let mut dependent = task("d.txt");
         dependent.after = vec![0];
         tasks.push(dependent);
+        let mut malformed = task("a.txt");
+        malformed.prompt =
+            "File: outside.txt\nFile: a.txt\n\nRemedies: fix:label\nEdit both.".into();
+        tasks.push(malformed);
         let selections = db
             .preview("fruit", Some(&id), &tasks, &vec![None; tasks.len()], None)
             .unwrap()
@@ -462,6 +466,7 @@ fn integration_scope_and_sharing_manual_approval_binds_edits_and_acceptance() {
     assert_eq!(scopes[0].paths, ["c.txt"]);
     assert_eq!(scopes[0].remedies, ["fix:other"]);
     assert!(scopes[0].manual);
+    assert!(db.job(&workers[5]).unwrap().repair.is_none());
     let mut changed = db.clone();
     changed
         .update(&workers[0], "Review", "")
@@ -503,6 +508,45 @@ fn integration_scope_and_sharing_manual_approval_binds_edits_and_acceptance() {
         .unwrap()
         .accepted_revision = Some("f".repeat(40));
     assert!(eligible(&db, &lead, &workers[..2]).is_err());
+}
+#[test]
+fn integration_scope_and_sharing_manual_approval_inherits_later_original_reply() {
+    use crate::integration::Sharing;
+    let items = vec![task("a.txt"), task("b.txt")];
+    let (mut db, lead) = dispatch(items.clone(), false);
+    let original = db.jobs[0].id.clone();
+    db.jobs[0].session = Some("author".into());
+    db.jobs[0].sharing = Sharing::NeedsApproval;
+    let plan = db.update(&lead, "Proposed", "").unwrap();
+    plan.sharing = Sharing::NeedsApproval;
+    plan.base = "a".repeat(40);
+    plan.round.as_mut().unwrap().checked_event = Some(0);
+    let selections = db
+        .preview("fruit", Some(&lead), &items, &[None, None], None)
+        .unwrap()
+        .into_iter()
+        .map(|expected| Selection {
+            choice: None,
+            expected,
+        })
+        .collect();
+    db.revision += 1;
+    db.reply(&original, "Do not publish".into()).unwrap();
+    db.update(&original, "Running", "").unwrap().followup = None;
+    db.update(&original, "Review", "").unwrap().evidence = Some(crate::completion::Evidence {
+        head: "a".repeat(40),
+        committed: true,
+        files: vec!["a.txt".into(), "b.txt".into()],
+        snapshot: "patch".into(),
+        ..Default::default()
+    });
+    let first = db.jobs.len();
+    db.approve_routes(&lead, items, selections, false).unwrap();
+    assert_eq!(db.jobs.len(), first + 2);
+    assert!(db.jobs[first..]
+        .iter()
+        .all(|j| j.sharing == Sharing::LocalOnly));
+    assert_eq!(db.job(&lead).unwrap().sharing, Sharing::LocalOnly);
 }
 fn assert_held(db: &Db, id: &str, expected: &[Item]) {
     let lead = db.job(id).unwrap();

@@ -520,14 +520,21 @@ impl Db {
             }
             actual.route.validate(false, false)?;
         }
+        // The author can receive another reply after the panel's commit check.
+        let sharing = if p.round.is_some() {
+            p.sharing.max(self.job(&p.parent)?.sharing)
+        } else {
+            p.sharing
+        };
         let original = self.update(parent, "Dispatched", "Batch approved")?;
+        original.sharing = sharing;
         original.approved = true;
         original.plan.as_mut().unwrap().tasks = plan.tasks.clone();
         let ids: Vec<_> = decisions.iter().map(|_| crate::state::id()).collect();
         for (i, (item, d)) in plan.tasks.into_iter().zip(decisions).enumerate() {
             self.jobs.push(Job {
                 id: ids[i].clone(),
-                sharing: p.sharing.restrict(&item.title).restrict(&item.prompt),
+                sharing: sharing.restrict(&item.title).restrict(&item.prompt),
                 parent: parent.into(),
                 project: p.project.clone(),
                 route: d.route.clone(),
