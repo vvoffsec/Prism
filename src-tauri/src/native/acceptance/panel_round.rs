@@ -181,6 +181,18 @@ fn prose_cannot_substitute_for_the_reviewers_ballot() {
     );
 }
 
+fn check_corrections(model: &str, answer: &str) {
+    for (file, typo, word) in FILES {
+        let correction = format!("{file}:1 replace {typo} with {word}");
+        assert!(
+            answer
+                .lines()
+                .any(|line| line.trim().ends_with(&correction)),
+            "{model} missing {file} correction"
+        );
+    }
+}
+
 fn spelling_fix(task: &Item, file: &str, word: &str) -> bool {
     let header = format!("Severity: low\nFile: {file}\n\nRemedies: fix:spell-{word}\n");
     task.after.is_empty()
@@ -213,8 +225,7 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
     assert_eq!(round.paths(), paths);
     assert_eq!(round.ballots.len(), round.members.len());
     let mut sessions = HashSet::new();
-    let recovery = std::env::var("PRISM_PANEL_LIVE").as_deref() == Ok("recovery")
-        || std::env::var_os("PRISM_QA_SAVED_PANEL").is_some();
+    let saved_fixture = std::env::var_os("PRISM_QA_SAVED_PANEL").is_some();
     let mut invalid = false;
     let opposed = criteria == stress::criteria(true);
     for (id, model) in round
@@ -252,7 +263,7 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
             .collect::<Vec<_>>()
             .join("\n");
         println!("{model}: {}", answer.chars().take(280).collect::<String>());
-        let answer = if recovery && round.ballots[id].is_empty() {
+        let answer = if saved_fixture && round.ballots[id].is_empty() {
             // A complete reply can still fail the strict ballot grammar.
             // Preserve it exactly, and require manual approval for every file.
             assert_eq!(chat.verified_review(j).unwrap(), answer);
@@ -266,15 +277,7 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
             stress::check_answer(&answer, opposed);
             continue;
         }
-        for (file, typo, word) in FILES {
-            let correction = format!("{file}:1 replace {typo} with {word}");
-            assert!(
-                answer
-                    .lines()
-                    .any(|line| line.trim().ends_with(&correction)),
-                "{model} missing {file} correction"
-            );
-        }
+        check_corrections(model, &answer);
     }
     let synthesis = panel::synthesis(&w.core, lead).unwrap();
     assert!(!synthesis.contains(PRIVATE));
@@ -439,7 +442,7 @@ pub(super) fn run() {
     let mode = std::env::var("PRISM_PANEL_LIVE");
     let recovery = mode.as_deref() == Ok("recovery");
     let stress = match mode.as_deref() {
-        Ok("1" | "recovery") => false,
+        Ok("1" | "recovery" | "local") => false,
         Ok("stress" | "opposed") => true,
         _ => panic!("Use the opt-in live panel driver"),
     };
@@ -492,10 +495,46 @@ pub(super) fn run() {
     w.core
         .change(|d| {
             d.projects[0].routing.current.rows.clear();
+            if mode.as_deref() == Ok("local") {
+                d.projects[0].reviews.enabled = true;
+            }
             d.jobs.push(author.clone());
             Ok(())
         })
         .unwrap();
+    if mode.as_deref() == Ok("local") {
+        // One local reader only. Hold the planner behind a hard send budget.
+        recovery::test_budget(1);
+        let snapshot = crate::review::diff::snapshot(&w.core, &author.id).unwrap();
+        let batch = panel::preview(
+            &w.db(),
+            &author,
+            &snapshot,
+            &[0, 1].into(),
+            CRITERIA,
+            &[local.fingerprint.clone().unwrap()],
+        )
+        .unwrap();
+        assert_eq!(batch.readers.len(), 1);
+        let reader = &batch.readers[0];
+        assert!(reader.route.local && reader.route == local);
+        let lead = panel::start(&w.core, &batch).unwrap();
+        w.core.pump().unwrap();
+        w.finish();
+        let db = w.db();
+        assert_eq!(recovery::test_sends(), [reader.id.clone()]);
+        assert_eq!(db.job(&lead).unwrap().state, "Queued");
+        let reply = commands::read_chat(&w.core, &reader.id)
+            .unwrap()
+            .verified_review(db.job(&reader.id).unwrap())
+            .unwrap();
+        println!("{reply}");
+        let ballot = &db.job(&lead).unwrap().round.as_ref().unwrap().ballots[&reader.id];
+        let body = review_body(&reply, ballot);
+        assert_eq!(ballot, &["fix:spell-apple", "fix:spell-banana"]);
+        check_corrections(&local.model, &body.to_lowercase());
+        return;
+    }
     if recovery {
         recovery::test_budget(1);
     }

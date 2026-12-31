@@ -66,6 +66,7 @@ if (uiOnly) {
 const hosted = process.argv[3] === "--hosted";
 const observation = ["--observation", "--cleanup", "--retention", "--project_files", "--ownership", "--sources", "--toolchains", "--auto_files", "--file_expiry"].includes(process.argv[3]);
 const panel = process.argv[3] === "--panel_live";
+const recovery = process.argv[3] === "--recovery";
 if (panel) {
   assert.equal(header[11], "repairs");
   assert(samples.some((x) => x.engine && x.workers), "No local engine observed");
@@ -100,7 +101,7 @@ const workloads = uiOnly
   ? []
   : (panel || hosted || observation
       ? [1, 2, 3, 4].filter((n) => samples.some((x) => x.workers === n))
-      : process.argv[3] === "--local" || verification
+      : process.argv[3] === "--local" || recovery || verification
         ? [1]
         : [1, 2, 4]
     ).map((count) =>
@@ -109,7 +110,7 @@ const workloads = uiOnly
         samples.filter((x) => x.workers === count),
       ),
     );
-if (process.argv[3] === "--local") {
+if (process.argv[3] === "--local" || recovery) {
   assert(
     samples.some((x) => x.engine > 0 && x.workers === 1),
     "No local engine observed",
@@ -123,6 +124,13 @@ for (const [i, sample] of samples.entries()) {
     "Invalid process sample",
   );
   if (i) assert(sample.time > samples[i - 1].time, "Out-of-order samples");
+  if (recovery && i)
+    assert(sample.time - samples[i - 1].time <= 3000, "Gap in recovery sampling");
+}
+if (recovery) {
+  const peak = Math.max(...samples.map((s) => s.app));
+  console.log(`Recovery app peak including restarts: ${peak.toFixed(1)} MiB`);
+  assert(peak < 200, "Recovery app reached 200 MiB. Inspect the per-process trace.");
 }
 const end = samples.findLastIndex(
   (x) => x.running || x.workers || x.cli || x.engine,

@@ -17,7 +17,7 @@ function check(t, profile, uiOnly = false, mode = "", engine = 0, overlap = 2) {
     const active = uiOnly
       ? 0
       : ((mode === "--hosted" ? [1, 2, 3] : [1, 2, 4])[i + 3] ?? 0);
-    const app = i < 15 ? 300 : profile(i);
+    const app = i < 15 && mode !== "--recovery" ? 300 : profile(i);
     if (app === null) continue;
     rows.push(
       [
@@ -60,6 +60,20 @@ test("a 200 MiB spike still fails a passing mean", (t) => {
   const r = check(t, (i) => (i === 15 ? 200 : 60));
   assert.equal(r.status, 1);
   assert.match(r.stderr, /reached 200/);
+});
+test("recovery checks app peaks between workers without counting local weights", (t) => {
+  const recovery = (f) => check(t, f, false, "--recovery", 5300);
+  const pass = recovery(() => 64);
+  assert.equal(pass.status, 0, pass.stderr);
+  assert.match(pass.stdout, /Recovery app peak/);
+  const spike = recovery((i) => (i === 2 ? 2038 : 64));
+  assert.equal(spike.status, 1);
+  assert.match(spike.stderr, /Recovery app reached 200/);
+  assert.match(
+    recovery((i) => (i > 0 && i < 6 ? null : 64)).stderr,
+    /Gap in recovery sampling/,
+  );
+  assert.match(recovery(() => 101).stderr, /averaged over 100/);
 });
 test("missing idle samples cannot hide a spike", (t) => {
   const r = check(t, (i) => (i > 22 && i < 31 ? null : 60));
