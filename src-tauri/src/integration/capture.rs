@@ -159,7 +159,7 @@ fn check_names<'a>(paths: impl Iterator<Item = &'a String>) -> Result<()> {
     Ok(())
 }
 
-fn check_attrs(g: Git, paths: &BTreeSet<&String>) -> Result<()> {
+pub(super) fn check_attrs(g: Git, paths: &BTreeSet<&String>, tree: Option<&str>) -> Result<()> {
     // check-attr prints these exact words for both absent attributes and
     // literal driver names. Resolve that ambiguity before any filtered read.
     match g.raw(
@@ -181,11 +181,14 @@ fn check_attrs(g: Git, paths: &BTreeSet<&String>) -> Result<()> {
         input.push(0);
     }
     let attrs = ["filter", "working-tree-encoding", "ident"];
-    let data = g.bytes(
-        &["check-attr", "-z", "--stdin", attrs[0], attrs[1], attrs[2]],
-        &input,
-        12 * 1024 * 1024,
-    )?;
+    let source;
+    let mut args = vec!["check-attr", "-z", "--stdin"];
+    if let Some(tree) = tree {
+        source = format!("--source={}", object_id(tree)?);
+        args.push(&source);
+    }
+    args.extend(attrs);
+    let data = g.bytes(&args, &input, 12 * 1024 * 1024)?;
     let data = std::str::from_utf8(&data).map_err(err)?;
     let mut records = data.split('\0');
     for path in paths {
@@ -299,7 +302,7 @@ fn checkout(g: Git, c: &Candidate, job: &str, base: &Tree) -> Result<Checkout> {
         .chain(&untracked)
         .collect::<BTreeSet<_>>();
     check_names(paths.iter().copied())?;
-    check_attrs(g, &paths)?;
+    check_attrs(g, &paths, None)?;
     let mut present = Vec::new();
     let mut names = String::new();
     for path in paths {
@@ -1165,7 +1168,10 @@ pub(crate) mod integration_capture {
             )
             .unwrap();
             git::run(&f.repo, &["config", &format!("filter.{name}.clean"), "cat"])?;
-            assert!(check_attrs(g, &BTreeSet::from([&path])).is_err(), "{name}");
+            assert!(
+                check_attrs(g, &BTreeSet::from([&path]), None).is_err(),
+                "{name}"
+            );
             git::run(
                 &f.repo,
                 &["config", "--unset", &format!("filter.{name}.clean")],

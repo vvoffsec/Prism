@@ -295,13 +295,17 @@ pub fn status(wt: &Path, base: &str) -> Result<String> {
 pub fn remove(repo: &Path, wt: &Path, branch: &str) -> Result<()> {
     verify(repo, wt, branch)?;
     let stop = AtomicBool::new(false);
-    Git::new(wt, &stop).remove_clean(repo)
+    Git::new(wt, &stop).remove_clean(repo, || verify(repo, wt, branch))
 }
 
 impl Git<'_> {
-    // The caller has verified ownership. Include ignored files immediately
-    // before invoking Git's own non-forced worktree removal.
-    pub(crate) fn remove_clean(&self, repo: &Path) -> Result<()> {
+    // The ignored-file scan can be slow. Recheck the expected owner after
+    // that scan, immediately before Git's own non-forced worktree removal.
+    pub(crate) fn remove_clean(
+        &self,
+        repo: &Path,
+        verify_owner: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         if !self
             .text(&[
                 "status",
@@ -318,6 +322,7 @@ impl Git<'_> {
                     .into(),
             );
         }
+        verify_owner()?;
         Git::new(repo, self.stop).text(&["worktree", "remove", path(self.dir)?])?;
         Ok(())
     }

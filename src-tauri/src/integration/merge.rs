@@ -271,6 +271,9 @@ fn snapshot(
     files: &mut BTreeMap<String, Contribution>,
 ) -> Result<Snapshot> {
     let changes = capture::tree(g, tree)?;
+    // A rule in one repair can apply to a path from another. Check the
+    // merged attributes before worktree add can run a smudge filter.
+    capture::check_attrs(g, &changes.keys().collect(), Some(tree))?;
     let mut hash = Sha256::new();
     hash.update(&c.base);
     hash.update(tree);
@@ -541,6 +544,7 @@ pub fn inspect_with(core: &Core, c: &Candidate, stop: &AtomicBool) -> Result<Sna
             ])?
             .is_empty()
         || g.text(&["rev-parse", "--verify", "HEAD"])? != o.commit
+        || g.text(&["symbolic-ref", "HEAD"])? != format!("refs/heads/{}", o.branch)
         || Some(directory(&o.path)?) != o.directory
     {
         return Err("Combined checkout or patch changed.".into());
@@ -560,9 +564,20 @@ pub fn remove_checkout(core: &Core, c: &Candidate) -> Result<()> {
         .stop
         .clone();
     inspect_with(core, c, &stop)?;
-    let o = c.checkout.as_ref().unwrap();
-    let g = Git::new(&o.path, &stop);
-    g.remove_clean(&c.root)
+    remove_inspected(c, &stop)
+}
+
+fn remove_inspected(c: &Candidate, stop: &AtomicBool) -> Result<()> {
+    let o = c.checkout.as_ref().ok_or("Missing candidate checkout.")?;
+    let g = Git::new(&o.path, stop);
+    g.remove_clean(&c.root, || {
+        if Some(directory(&o.path)?) != o.directory
+            || g.text(&["rev-parse", "--verify", "HEAD"])? != o.commit
+        {
+            return Err("Candidate checkout changed before removal.".into());
+        }
+        g.verify(&c.root, &c.common, &o.branch)
+    })
 }
 
 #[cfg(test)]
@@ -614,6 +629,59 @@ pub(crate) mod integration_merge {
         let c = start(&f.core, &current(&f.core, c), Operation::Remove)?;
         let result = remove_checkout(&f.core, &c);
         operations::finish(&f.core, &c.id, c.intent.as_ref().unwrap(), result)
+    }
+
+    #[test]
+    fn integration_merge_cross_worker_conversion_stops_before_checkout() -> Result<()> {
+        let f = Fixture::new(&[&[".gitattributes"], &["new.txt"]])?;
+        git::run(
+            &f.repo,
+            &[
+                "config",
+                "filter.cross.smudge",
+                "echo invoked > smudged; cat",
+            ],
+        )?;
+        f.write(
+            0,
+            ".gitattributes",
+            "*.txt text eol=lf\nnew.txt filter=cross\n",
+        );
+        f.write(1, "new.txt", "new\n");
+        let mut p = f.preview()?;
+        p.include(1, "new.txt", true)?;
+        let c = f.capture(&p)?;
+        let result = combine(&f, &c);
+        let wt = f.core.wt(&c.id)?;
+        assert!(
+            !wt.join("smudged").exists(),
+            "Git invoked the smudge filter"
+        );
+        assert!(!wt.exists(), "checkout was materialized");
+        assert!(result
+            .err()
+            .unwrap()
+            .contains("Unsupported Git conversion at new.txt"));
+        Ok(())
+    }
+
+    #[test]
+    fn integration_merge_same_commit_switch_after_inspection_blocks_removal() -> Result<()> {
+        let (f, c) = pair()?;
+        let c = start(&f.core, &c, Operation::Remove)?;
+        let o = c.checkout.as_ref().unwrap();
+        inspect(&f.core, &c)?;
+        git::run(&o.path, &["switch", "-c", "foreign"])?;
+        assert_eq!(git::head(&o.path)?, o.commit);
+        let result = remove_inspected(&c, &NEVER_STOP);
+        let saved = operations::finish(&f.core, &c.id, c.intent.as_ref().unwrap(), result);
+        assert!(saved.is_err());
+        assert_eq!(
+            git::run(&o.path, &["symbolic-ref", "--short", "HEAD"])?,
+            "foreign"
+        );
+        assert_eq!(fs::read(o.path.join("a.txt")).unwrap(), b"first\n");
+        Ok(())
     }
 
     #[test]
