@@ -1,0 +1,177 @@
+//! Keep review evidence tied to the reader job and the original path order.
+use super::Round;
+
+pub(super) fn request(paths: &[String]) -> String {
+    let paths = serde_json::to_string(paths).expect("string paths serialize as JSON");
+    format!(
+        "\n\nEnd of patch. On the first nonblank line write exactly BALLOT followed by one space \
+         and a single JSON array of strings. Give one decision per path in this order {paths}.\n\
+         Use \"keep\" for no change, \"hold\" whenever uncertain, or \"fix:<key>\" for one specific remedy. \
+         Choose the key independently to describe the proposed change. Use at most 48 characters, \
+         lowercase ASCII letters and digits with single hyphens between words. Use identical keys only for the same remedy. \
+         On the following lines give your normal review in the requested format. Do not repeat the marker. \
+         Malformed or incomplete replies require manual approval."
+    )
+}
+
+fn valid(decision: &str) -> bool {
+    matches!(decision, "keep" | "hold")
+        || decision.strip_prefix("fix:").is_some_and(|key| {
+            key.len() <= 48
+                && key.split('-').all(|word| {
+                    !word.is_empty()
+                        && word
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                })
+        })
+}
+
+fn parse(reply: &str, count: usize) -> Option<Vec<String>> {
+    let mut lines = reply.lines().filter(|line| !line.trim().is_empty());
+    let array = lines.next()?.strip_prefix("BALLOT ")?;
+    if !array.starts_with('[') || lines.next().is_none() || reply.matches("BALLOT").count() != 1 {
+        return None;
+    }
+    let ballot: Vec<String> = serde_json::from_str(array).ok()?;
+    (ballot.len() == count && ballot.iter().all(|d| valid(d))).then_some(ballot)
+}
+
+impl Round {
+    pub fn paths(&self) -> &[String] {
+        &self.paths
+    }
+
+    pub fn record(&mut self, id: &str, reply: &str) {
+        if self.members.iter().any(|member| member == id) {
+            self.ballots.insert(
+                id.to_owned(),
+                parse(reply, self.paths.len()).unwrap_or_default(),
+            );
+        }
+    }
+
+    // Recheck persisted evidence too. Older rounds have no ballots.
+    fn complete(&self) -> bool {
+        !self.members.is_empty()
+            && self.ballots.len() == self.members.len()
+            && self.members.iter().enumerate().all(|(i, id)| {
+                !self.members[..i].contains(id)
+                    && self.ballots.get(id).is_some_and(|votes| {
+                        votes.len() == self.paths.len() && votes.iter().all(|d| valid(d))
+                    })
+            })
+    }
+
+    fn unanimous(&self, index: usize) -> Option<&str> {
+        let mut ballots = self.ballots.values();
+        let first = &ballots.next()?[index];
+        (first != "hold" && ballots.all(|b| b[index] == *first)).then_some(first)
+    }
+
+    pub fn consensus(&self, path: &str) -> Option<&str> {
+        let index = self.paths.iter().position(|p| p == path)?;
+        if !self.complete() {
+            return None;
+        }
+        self.unanimous(index)
+    }
+
+    pub fn conflicted(&self) -> bool {
+        self.paths.is_empty()
+            || !self.complete()
+            || (0..self.paths.len()).any(|i| self.unanimous(i).is_none())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn legacy_round() -> Round {
+        serde_json::from_value(serde_json::json!({
+            "members": ["one", "two"], "paths": ["z", "a"],
+            "automatic": true, "ai": false, "snapshot": "patch", "content": "content",
+            "revision": 1, "settings": {}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn request_preserves_path_order_and_escapes_names() {
+        let prompt = request(&["z,\"".into(), "a".into()]);
+        assert!(prompt.contains(r#"["z,\"","a"]"#));
+        assert!(prompt.contains("BALLOT"));
+    }
+
+    #[test]
+    fn only_distinct_members_can_agree_on_the_original_paths() {
+        let mut round = legacy_round();
+        let reply = "\r\nBALLOT [\"fix:check-utf8\", \"keep\"]\r\nCheck decoding.";
+        assert!(round.conflicted());
+        round.record("one", reply);
+        round.record("unknown", reply);
+        assert_eq!(round.ballots.len(), 1);
+        assert_eq!(round.consensus("z"), None);
+        round.record("two", reply);
+        assert!(!round.conflicted());
+        assert_eq!(round.consensus("z"), Some("fix:check-utf8"));
+        assert_eq!(round.consensus("a"), Some("keep"));
+        assert_eq!(round.consensus("Z"), None);
+        round.members[1] = "one".into();
+        assert_eq!(round.consensus("z"), None);
+        round.members.clear();
+        round.ballots.clear();
+        assert!(round.conflicted());
+        assert_eq!(round.consensus("z"), None);
+    }
+
+    #[test]
+    fn disagreement_or_hold_prevents_consensus_on_that_path() {
+        let mut round = legacy_round();
+        round.record("one", "BALLOT [\"fix:trim\",\"keep\"]\nTrim whitespace.");
+        for other in ["fix:preserve", "hold", "keep"] {
+            round.record("two", &format!("BALLOT [\"{other}\",\"keep\"]\nReview."));
+            assert!(round.conflicted());
+            assert_eq!(round.consensus("z"), None);
+            assert_eq!(round.consensus("a"), Some("keep"));
+        }
+        round.record("one", "BALLOT [\"hold\",\"keep\"]\nUnsure.");
+        round.record("two", "BALLOT [\"hold\",\"keep\"]\nUnsure.");
+        assert_eq!(round.consensus("z"), None);
+        round.record("two", "Prose only.");
+        assert!(round.ballots["two"].is_empty());
+        assert_eq!(round.consensus("a"), None);
+    }
+
+    #[test]
+    fn require_one_complete_marker_then_a_review() {
+        for reply in [
+            "Intro\nBALLOT [\"keep\"]\nOk.",
+            "BALLOT [\"keep\"]\n \n",
+            "BALLOT [\"keep\"]\nOk.\n BALLOT [\"hold\"]",
+            "BALLOT [\"keep\"]\nBALLOT  [\"hold\"]",
+            "BALLOT [\"keep\"] more\nOk.",
+            "BALLOT [\"keep\", \"keep\"]\nOk.",
+            "BALLOT []\nOk.",
+            "BALLOT [null]\nOk.",
+            "BALLOT [\"Keep\"]\nOk.",
+        ] {
+            assert_eq!(parse(reply, 1), None, "{reply}");
+        }
+        for key in [
+            "",
+            "-bad",
+            "bad-",
+            "two--words",
+            "space here",
+            "Bad",
+            "résumé",
+            "a_b",
+        ] {
+            assert!(!valid(&format!("fix:{key}")), "{key}");
+        }
+        assert!(valid(&format!("fix:{}", "a".repeat(48))));
+        assert!(!valid(&format!("fix:{}", "a".repeat(49))));
+    }
+}
