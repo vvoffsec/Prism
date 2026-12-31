@@ -2,11 +2,13 @@
 
 A Windows desktop workspace for coordinating coding tasks in local folders or isolated Git worktrees. Blood renders the native Vellum interface in light or dark mode. Rust owns scheduling, Git, provider subprocesses and saved state. The two executables communicate through private standard I/O pipes.
 
-**Phase 4L preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
+**Phase 4M preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
 
 The [native desktop](desktop/) is the default. The [earlier prototype](experiments/blood-live/README.md) and the optional Tauri reference build remain available for comparisons.
 
 In a finished worker chat, expand a filename to preview its first change. **Review changes** opens the selected file in the full review. Expand **Worktree** for the full branch and checkout details. See the [Vellum chat design](CHAT-DESIGN.md) and [Prism interface language](NAMING.md).
+
+Choose **Project settings → Chat detail** to control how much tool activity you see. **Standard** groups consecutive successful calls. **Summary** also folds single successes. **Detailed** lists every entry. Expand a group to inspect the original output. Edits, failures, approvals and unfinished work stay visible. Claude's separate tool requests and results also stay visible so a failed result cannot disappear inside a group. Theme and update controls are in **View**.
 
 ## How workers and reviewers collaborate
 
@@ -20,6 +22,10 @@ When you request a blind review, a separate reviewer receives your selected patc
 2. On a finished task choose **Multi-model review…**. Check the files, criteria, eligible models and skipped destinations. **Preview patch and recipients** shows the outgoing packet and the planner. **Send for review** starts separate readers. A fresh reviewer from the author's provider can give a second opinion. Only a known independent publisher can count toward independent approval.
 3. **Review findings** waits for every selected reply. A fresh session on the planner's route receives the selected patch and numbered replies, including any local replies. It groups duplicates, cites disagreements, ranks severity and proposes fixes. Your private notes and dispositions stay out of this request. A failed or incomplete review can prevent synthesis. Cancel the combined review to keep reading individual results.
 4. Approve proposed fixes yourself, or separately enable **Set up automatic fixes…** in project settings. Prism can combine findings before you commit. Commit the reviewed changes in the original task checkout. While Prism is open, automatic mode checks for the commit. Use **Check commit** after restarting or when working manually. A changed patch needs a new review.
+
+**After an interruption**, open **Review findings**. For rounds approved in Phase 4M, the native app checks local CLI output saved by Prism against the reviewer, session, patch and original request. Verified answers count once. Approved requests that never reached the send step can resume after the usual route, checkout and capacity checks. A paused request stays paused. Changed settings, an altered patch or a modified reviewer checkout can block recovery.
+
+If a request may have reached a model and Prism has no verified answer, **Retry … once** asks you to confirm that single request. It may use more allowance. Prism rechecks the saved result before starting a new session. **Keep paused** spends nothing. No remote history lookup is needed. A recovered planner response with fixes waits for **Check commit**. Saved replies can still require manual approval if the reviewer did not provide a valid decision for every file.
 
 **Reviewer decisions by file** shows the decisions saved from each original reply. Open a numbered reviewer to read their reasoning. Each file can be kept, held for a human, or assigned a proposed remedy such as `fix:wrap-minutes`. Prism binds decisions to the actual reviewer jobs in the round. The planner's summary cannot override those records. When decisions conflict or are incomplete, the summary stays collapsed behind **Show interpretation**. The proposed tasks remain editable.
 

@@ -35,7 +35,16 @@ impl Window {
         }
         let lock = crate::profile_lock(&dir).unwrap();
         let source = dir.join("Fruit");
-        let db = if resume {
+        let db = if resume && std::env::var_os("PRISM_QA_SAVED_PANEL").is_some() {
+            let db = Db::open(&dir).unwrap();
+            assert_eq!(db.projects.len(), 1);
+            assert_eq!(db.projects[0].root, source);
+            assert_eq!(db.jobs.len(), 6);
+            assert_eq!(db.jobs[0].title, "Fruit labels");
+            assert_eq!(db.jobs[5].state, "Awaiting commit");
+            assert!(db.jobs[1..5].iter().all(|j| j.state == "Answered"));
+            db
+        } else if resume {
             let db = Db::open(&dir).unwrap();
             assert!(
                 db.projects.len() == 1
@@ -610,6 +619,13 @@ mod panel_round;
 #[ignore = "Four real reviewers, Luna synthesis and optional Luna repairs. Consumes provider allowance."]
 fn panel_live() {
     panel_round::run();
+}
+
+#[cfg(feature = "economy-tests")]
+#[test]
+#[ignore = "Recheck saved recovery evidence in a disposable QA profile with no provider calls"]
+fn panel_saved() {
+    panel_round::saved();
 }
 
 fn run_panel(measure: bool) {

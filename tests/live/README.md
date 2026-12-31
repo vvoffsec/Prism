@@ -1,5 +1,18 @@
 # Opt-in desktop validation
 
+## Phase 4M interrupted review
+
+Use the qualified engine, weights and evidence paths described below. The first command spends allowance. It permits one reviewer at a time, then one GPT-6 Luna synthesis. It does not commit the patch or run fixes.
+
+```powershell
+./tests/live/acceptance.ps1 -Case panel_live -Live -Recovery -Engine $engine -Weights $weights -Evidence $evidence
+./tests/live/acceptance.ps1 -Case panel_saved -SavedPanel $runId
+```
+
+After each real reviewer finishes, the driver drops the Blood window and scheduler and restores the previous database revision in the disposable profile. This simulates losing the final state write after the CLI transcript has been saved. It recreates the host in the same Rust test process, checks original sessions, unchanged transcript bytes and reviewer decisions, then reopens once more before synthesis. A test-only gate rejects duplicate or over-budget sends. A malformed ballot must remain unresolved.
+
+For the second command, use the 32-character run ID printed by the first. This checks the completed fixture at **Awaiting commit** with a zero-send budget and samples idle memory after reopening. It cannot finish a missing model call. For interrupted sends without receipts, changed approvals, shutdown races and planner checkpoints, run the offline Rust tests matching `review::panel::recovery`.
+
 ## Phase 4L multi-model review
 
 Run the Windows fixtures without `-Live`.

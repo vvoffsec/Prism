@@ -1,7 +1,7 @@
 #requires -Version 7
 param(
-    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui','completion_ui','verification','cleanup_ui','cleanup','retention_ui','retention','project_files_ui','project_files','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui','panel_idle','panel_live','ownership','sources','toolchains','auto_files','file_expiry')][string]$Case,
-    [switch]$Live, [ValidatePattern('^[a-f0-9]{32}$')][string]$ContinueHosted,
+    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui','completion_ui','verification','cleanup_ui','cleanup','retention_ui','retention','project_files_ui','project_files','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui','panel_idle','panel_saved','panel_live','ownership','sources','toolchains','auto_files','file_expiry')][string]$Case,
+    [switch]$Live, [ValidatePattern('^[a-f0-9]{32}$')][string]$ContinueHosted, [ValidatePattern('^[a-f0-9]{32}$')][string]$SavedPanel,
     [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev, [string]$Evidence, [switch]$Stress, [switch]$Opposed, [switch]$Recovery
 )
 $ErrorActionPreference='Stop'
@@ -26,6 +26,8 @@ try{
         if($Case -ne 'hosted'){throw 'Only a hosted fixture can continue.'}
         $run=$ContinueHosted
     }
+    if(($Case -eq 'panel_saved') -ne [bool]$SavedPanel){throw 'Use -Case panel_saved -SavedPanel <recovery run id>.'}
+    if($SavedPanel){$run=$SavedPanel}
     $dir="$env:LOCALAPPDATA/PrismHybridQA/$run"
     Write-Host "Run $run"
     $s=[Diagnostics.ProcessStartInfo]::new('cargo')
@@ -48,11 +50,13 @@ try{
         $s.Environment['PRISM_PANEL_LIVE']=if($Recovery){'recovery'}elseif($Opposed){'opposed'}elseif($Stress){'stress'}else{'1'}
     }
     $old=0
-    if($ContinueHosted){
+    $null=$s.Environment.Remove('PRISM_QA_SAVED_PANEL')
+    if($SavedPanel){$s.Environment['PRISM_QA_SAVED_PANEL']='1'}
+    if($ContinueHosted -or $SavedPanel){
         $s.Environment['PRISM_QA_CONTINUE']='1'
         $old=(Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json).pid
     }else{$null=$s.Environment.Remove("PRISM_QA_CONTINUE")}
-    $features=if($Case -in 'hosted','blind_review','verification','sources','panel_live'){'--features economy-tests'}else{''}
+    $features=if($Case -in 'hosted','blind_review','verification','sources','panel_live','panel_saved'){'--features economy-tests'}else{''}
     $s.Arguments="test --offline --locked --release $features --manifest-path src-tauri/Cargo.toml --bin prism native::acceptance::$Case -- --ignored --exact --nocapture"
     $p=[Diagnostics.Process]::Start($s)
     if ($Case -in 'artifact_ui','completion_ui','cleanup_ui','retention_ui','project_files_ui','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui') {
@@ -72,7 +76,7 @@ try{
     $driver=Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json
     if($Case -ne 'routing'){
         # Recovery runs one request at a time through local inference and synthesis, with no repairs.
-        $mode=if($Recovery -or $Case -in 'profiles','capability_check','local_review'){'--local'}elseif($Case -in 'memory','phase3','panel_idle'){'--ui-only'}elseif($Case -eq 'blind_review'){'--hosted'}else{"--$Case"}
+        $mode=if($Recovery -or $Case -in 'profiles','capability_check','local_review'){'--local'}elseif($Case -in 'memory','phase3','panel_idle','panel_saved'){'--ui-only'}elseif($Case -eq 'blind_review'){'--hosted'}else{"--$Case"}
         node tests/live/report.mjs "$dir/load-$($driver.pid).csv" $mode
         if(!$failed -and $LASTEXITCODE){throw 'Memory gate failed.'}
     }

@@ -213,6 +213,9 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
     assert_eq!(round.paths(), paths);
     assert_eq!(round.ballots.len(), round.members.len());
     let mut sessions = HashSet::new();
+    let recovery = std::env::var("PRISM_PANEL_LIVE").as_deref() == Ok("recovery")
+        || std::env::var_os("PRISM_QA_SAVED_PANEL").is_some();
+    let mut invalid = false;
     let opposed = criteria == stress::criteria(true);
     for (id, model) in round
         .members
@@ -249,7 +252,16 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
             .collect::<Vec<_>>()
             .join("\n");
         println!("{model}: {}", answer.chars().take(280).collect::<String>());
-        let answer = review_body(&answer, &round.ballots[id]).to_lowercase();
+        let answer = if recovery && round.ballots[id].is_empty() {
+            // A complete reply can still fail the strict ballot grammar.
+            // Preserve it exactly, and require manual approval for every file.
+            assert_eq!(chat.verified_review(j).unwrap(), answer);
+            assert!(answer.starts_with("BALLOT\n[") || answer.starts_with("BALLOT\r\n["));
+            invalid = true;
+            answer.to_lowercase()
+        } else {
+            review_body(&answer, &round.ballots[id]).to_lowercase()
+        };
         if criteria != CRITERIA {
             stress::check_answer(&answer, opposed);
             continue;
@@ -302,12 +314,18 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
         }
         return;
     }
-    assert_eq!(packet["requires_approval"], serde_json::json!([]));
+    if invalid {
+        assert!(round.conflicted());
+        assert_eq!(packet["requires_approval"], serde_json::json!(paths));
+        println!("Malformed ballot preserved. All reviewed files require approval.");
+    } else {
+        assert_eq!(packet["requires_approval"], serde_json::json!([]));
+    }
     assert_eq!(plan.tasks.len(), 2);
     for (file, _, word) in FILES {
         assert_eq!(
             round.consensus(file),
-            Some(format!("fix:spell-{word}").as_str())
+            (!invalid).then_some(format!("fix:spell-{word}").as_str())
         );
         assert!(
             plan.tasks.iter().any(|t| spelling_fix(t, file, word)),
@@ -400,6 +418,23 @@ fn recover_reviews(mut w: Window) -> Window {
     w
 }
 
+pub(super) fn saved() {
+    assert!(std::env::var_os("PRISM_QA_SAVED_PANEL").is_some());
+    assert!(std::env::var_os("PRISM_QA_CONTINUE").is_some());
+    recovery::test_budget(0);
+    let mut w = reopen(Window::new(), None, 0);
+    let db = w.db();
+    assert!(db.jobs[1..]
+        .iter()
+        .all(|j| j.attempt.as_ref().unwrap().sent));
+    let paths = FILES.iter().map(|x| x.0).collect::<Vec<_>>();
+    check_reviews(&w, &db.jobs[0], &db.selected(), &db, &paths, CRITERIA);
+    assert!(w.frame().buttons.contains("review-check-commit"));
+    w.idle();
+    assert!(recovery::test_sends().is_empty());
+    assert_eq!(w.db().jobs.len(), 6);
+}
+
 pub(super) fn run() {
     let mode = std::env::var("PRISM_PANEL_LIVE");
     let recovery = mode.as_deref() == Ok("recovery");
@@ -469,16 +504,18 @@ pub(super) fn run() {
         w = recover_reviews(w);
     }
     let reviewed = wait(&mut w, false);
-    check_reviews(&w, &author, &local, &reviewed, &paths, &criteria);
-    assert!(w.frame().buttons.contains("review-check-commit"));
     if recovery {
         recovery::test_budget(0);
         let lead = &reviewed.jobs[5];
         let mut expected = lead.round.as_ref().unwrap().members.clone();
         expected.push(lead.id.clone());
         assert_eq!(recovery::test_sends(), expected);
+    }
+    check_reviews(&w, &author, &local, &reviewed, &paths, &criteria);
+    assert!(w.frame().buttons.contains("review-check-commit"));
+    if recovery {
         w.idle();
-        assert_eq!(recovery::test_sends(), expected);
+        assert_eq!(recovery::test_sends().len(), 5);
         assert_eq!(w.db().jobs.len(), 6);
         println!("Four reviews and one synthesis verified across five restarts");
         return;
