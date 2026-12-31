@@ -47,7 +47,7 @@ fn binding(j: &Job) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
-fn consent(j: &Job) -> Result<&Attempt> {
+pub(super) fn consent(j: &Job) -> Result<&Attempt> {
     let a = j
         .attempt
         .as_ref()
@@ -90,7 +90,11 @@ fn same_patch(core: &Core, lead: &Job) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn before_send(core: &Core, job: &Job) -> Result<()> {
+pub(crate) fn before_send(
+    core: &Core,
+    job: &Job,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
     let lead = {
         let db = core.db.lock().map_err(err)?;
         lead_for(&db, db.job(&job.id)?)?.clone()
@@ -103,6 +107,9 @@ pub(crate) fn before_send(core: &Core, job: &Job) -> Result<()> {
         same_patch(core, &lead)?;
     }
     core.change(|db| {
+        if db.closing || stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Stopped before sending.".into());
+        }
         validate_dispatch(db, job)?;
         let current = db.job(&job.id)?;
         if consent(current)?.sent || (job.review.is_some() && current.prompt != job.prompt) {
@@ -168,11 +175,23 @@ fn reconcile(core: &Core, job: &Job, repeat: bool) -> Result<()> {
             saved.check()?;
             plan = Some(saved.clone());
         }
-    } else if attempt.sent {
+    } else {
         // Only the terminal output saved by the official adapter can complete
         // an attempt. Never launch a CLI conversation just to discover status.
         let chat = Chat::load(&core.chat_path(&job.id)?)?;
         reply = chat.verified_review(job).ok();
+        // A restored database may predate the final transcript. Never replace
+        // a saved answer, even if the older state still says "unsent".
+        if !attempt.sent
+            && reply.is_none()
+            && (chat.cut
+                || chat
+                    .entries
+                    .iter()
+                    .any(|e| e.kind != "user" || e.text != job.prompt))
+        {
+            return Err("Saved output does not match the original request. Review it before starting a new round.".into());
+        }
     }
     if attempt.sent && reply.is_none() && plan.is_none() && !repeat {
         return Err("No verified final reply. A retry may use your allowance again.".into());
@@ -187,7 +206,11 @@ fn reconcile(core: &Core, job: &Job, repeat: bool) -> Result<()> {
         }
         lead_for(db, current)?;
         if let Some(reply) = reply {
-            db.update(&job.id, "Answered", "Restored saved review")?;
+            db.update(&job.id, "Answered", "Restored saved review")?
+                .attempt
+                .as_mut()
+                .unwrap()
+                .sent = true;
             return answered(db, job, &reply);
         }
         if let Some(plan) = plan {
@@ -262,13 +285,13 @@ pub(crate) fn restart(core: &Host) -> Result<()> {
 pub(crate) fn retry(core: &Host, lead: &str, member: &str) -> Result<()> {
     {
         let _queue = core.queue.lock().map_err(err)?;
+        if core.active.lock().map_err(err)?.contains_key(member) {
+            return Err("Wait for the previous review to finish closing.".into());
+        }
         let j = {
             let db = core.db.lock().map_err(err)?;
             let j = db.job(member)?;
-            if !uncertain(j)
-                || lead_for(&db, j)?.id != lead
-                || core.active.lock().map_err(err)?.contains_key(member)
-            {
+            if db.closing || !uncertain(j) || lead_for(&db, j)?.id != lead {
                 return Err("This review is no longer awaiting a retry.".into());
             }
             j.clone()

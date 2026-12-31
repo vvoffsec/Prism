@@ -343,6 +343,9 @@ fn serve(core: &Host, child: &mut std::process::Child) -> Result<()> {
 fn close(core: &Host) -> Result<()> {
     {
         let _guard = core.queue.lock().map_err(err)?;
+        // The last exiting worker pumps again. Preserve eligible queued
+        // reviews for restart, but do not let that pump spend allowance.
+        core.db.lock().map_err(err)?.closing = true;
         if core
             .db
             .lock()
@@ -416,7 +419,7 @@ pub fn run() -> Result<()> {
             && rfd::MessageDialog::new()
                 .set_title("Quit Prism?")
                 .set_description(
-                    "Stop active tasks and pause queued work? Choose No to reopen the window.",
+                    "Stop active tasks? Unsent approved reviews can resume next time. Other queued work will pause. Choose No to reopen the window.",
                 )
                 .set_buttons(rfd::MessageButtons::YesNo)
                 .show()

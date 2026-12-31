@@ -681,15 +681,23 @@ fn run_panel(measure: bool) {
             "fix:labels"
         };
         let text = format!("BALLOT [\"{first}\",\"fix:labels\"]\n{text}");
-        let json = serde_json::json!({"entries":[{"id":id(),"kind":"assistant","text":text,"status":"completed","at":now(),"detail":""}],"cut":false});
-        fs::write(w.core.chat_path(key).unwrap(), json.to_string()).unwrap();
+        let mut saved = reader.clone();
+        saved.session = Some(id());
+        let mut chat:crate::chat::Chat=serde_json::from_value(serde_json::json!({"entries":[
+            {"id":id(),"kind":"user","text":reader.prompt,"status":"completed","at":now(),"detail":""},
+            {"id":id(),"kind":"assistant","text":text,"status":"completed","at":now(),"detail":""}],"cut":false})).unwrap();
+        chat.mark_test_review(&saved).unwrap();
+        fs::write(
+            w.core.chat_path(key).unwrap(),
+            serde_json::to_vec(&chat).unwrap(),
+        )
+        .unwrap();
         w.core
             .change(|d| {
-                d.update(key, "Answered", "Fixture reply")?
-                    .review
-                    .as_mut()
-                    .unwrap()
-                    .findings = "Private decision".into();
+                let current = d.update(key, "Answered", "Fixture reply")?;
+                current.session = saved.session;
+                current.attempt.as_mut().unwrap().sent = true;
+                current.review.as_mut().unwrap().findings = "Private decision".into();
                 panel::answered(d, reader, &text)
             })
             .unwrap();

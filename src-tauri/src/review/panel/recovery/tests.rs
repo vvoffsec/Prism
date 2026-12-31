@@ -136,8 +136,8 @@ impl Fixture {
     }
     fn send(&self, key: &str) -> Job {
         let j = self.begin(key);
-        before_send(&self.c, &j).unwrap();
-        assert!(before_send(&self.c, &j).is_err());
+        before_send(&self.c, &j, &Default::default()).unwrap();
+        assert!(before_send(&self.c, &j, &Default::default()).is_err());
         self.job(key)
     }
     fn output(&self, j: &Job, complete: bool) {
@@ -159,6 +159,44 @@ impl Fixture {
     }
 }
 
+#[test]
+fn newer_transcript_overrides_unsent_state_and_missing_consent_blocks_synthesis() {
+    let mut f = Fixture::new();
+    let j = f.begin(&f.reader);
+    let previous = f.c.db.lock().unwrap().clone();
+    before_send(&f.c, &j, &Default::default()).unwrap();
+    f.output(&f.job(&f.reader), true);
+    previous.save(&f.c.dir).unwrap();
+    f.reopen();
+    let restored = f.job(&f.reader);
+    assert_eq!(restored.state, "Answered");
+    assert!(restored.attempt.unwrap().sent);
+    let lead = f.job(&f.lead);
+    synthesis(&f.c, &lead).unwrap();
+    f.c.change(|db| {
+        db.jobs[1].attempt = None;
+        Ok(())
+    })
+    .unwrap();
+    assert!(synthesis(&f.c, &lead).is_err());
+}
+#[test]
+fn shutdown_stops_the_last_pump_and_does_not_consume_approval() {
+    let mut f = Fixture::new();
+    let mut db = f.c.db.lock().unwrap().clone();
+    db.projects[0].limit = 4;
+    assert_eq!(db.next().as_deref(), Some(f.reader.as_str()));
+    db.closing = true;
+    assert!(db.next().is_none());
+    let j = f.begin(&f.reader);
+    assert!(before_send(&f.c, &j, &std::sync::atomic::AtomicBool::new(true)).is_err());
+    f.c.db.lock().unwrap().closing = true;
+    assert!(before_send(&f.c, &j, &Default::default()).is_err());
+    assert!(!f.job(&f.reader).attempt.unwrap().sent);
+    f.reopen();
+    assert!(!f.c.db.lock().unwrap().closing);
+    assert_eq!(f.job(&f.reader).state, "Queued");
+}
 #[test]
 fn completed_cli_reply_and_planner_survive_lost_final_state_writes() {
     let mut f = Fixture::new();

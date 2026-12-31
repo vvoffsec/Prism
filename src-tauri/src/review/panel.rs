@@ -493,7 +493,10 @@ pub fn synthesis(core: &Core, lead: &Job) -> Result<String> {
     let mut replies = vec![];
     for (index, reader) in readers.iter().enumerate() {
         let chat = Chat::load(&core.chat_path(&reader.id)?)?;
-        let text = if reader.attempt.as_ref().is_some_and(|a| a.sent) {
+        let text = if lead.attempt.is_some() || reader.attempt.is_some() {
+            if !reader.approved || !recovery::consent(reader)?.sent {
+                return Err("Missing saved review approval or request.".into());
+            }
             chat.verified_review(reader)?
         } else {
             chat.review_reply()

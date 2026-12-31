@@ -141,7 +141,10 @@ impl Core {
             return Err("Stopped before sending.".into());
         }
         if job.round.is_some() || job.review.as_ref().is_some_and(|r| !r.round.is_empty()) {
-            crate::review::panel::recovery::before_send(self, job)?;
+            crate::review::panel::recovery::before_send(self, job, stop)?;
+            if stop.load(Ordering::Relaxed) {
+                return Err("Stopped before sending.".into());
+            }
         }
         Ok(())
     }

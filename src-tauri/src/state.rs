@@ -283,6 +283,8 @@ pub struct Release {
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Db {
+    #[serde(skip)]
+    pub closing: bool,
     #[serde(default)]
     pub updates: HashMap<String, crate::updates::Update>,
     #[serde(skip_deserializing)]
@@ -504,6 +506,9 @@ impl Db {
         Ok(())
     }
     pub fn next(&self) -> Option<String> {
+        if self.closing {
+            return None;
+        }
         #[cfg(all(test, feature = "economy-tests", not(feature = "webview")))]
         if !crate::review::panel::recovery::test_slot(self) {
             return None;
