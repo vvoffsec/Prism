@@ -81,6 +81,9 @@ pub struct Project {
     pub require_review: bool,
     #[serde(default)]
     pub suite: crate::completion::Suite,
+    // A restored setting still invalidates combined tests admitted before the edit.
+    #[serde(default)]
+    pub completion_policy_revision: u64,
     #[serde(default)]
     pub direct: bool,
     #[serde(default)]
@@ -362,6 +365,27 @@ impl Capacity {
     }
 }
 impl Db {
+    #[cfg(not(feature = "webview"))]
+    pub(crate) fn cycle_completion_policy(&mut self, id: &str, approval: bool) -> Result<()> {
+        use crate::completion::Suite;
+        let p = self
+            .projects
+            .iter_mut()
+            .find(|p| p.id == id && !p.direct)
+            .ok_or("Git project required.")?;
+        p.completion_policy_revision = self.revision;
+        if approval {
+            p.require_review = !p.require_review;
+        } else {
+            p.suite = match p.suite {
+                Suite::Off => Suite::Node,
+                Suite::Node => Suite::Cargo,
+                Suite::Cargo => Suite::Off,
+            };
+        }
+        Ok(())
+    }
+
     pub fn record_release(&mut self, mut info: Release) {
         if let Some(index) = self.releases.iter().position(|x| x.name == info.name) {
             let prev = &self.releases[index];

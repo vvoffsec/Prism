@@ -223,6 +223,13 @@ mod native {
                 )
             } else if let Err(reason) = c.validate_sources(db) {
                 (Phase::Stale, Err(reason))
+            } else if matches!(intent.op, Operation::Test(_))
+                && db.project(&c.project)?.completion_policy_revision >= intent.revision
+            {
+                (
+                    Phase::Stale,
+                    Err("Test policy changed. Inspect the checkout and run tests again.".into()),
+                )
             } else if result.is_err() {
                 (Phase::Failed, result)
             } else {

@@ -18,6 +18,8 @@ pub struct TestCommand {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckResult {
     pub command: TestCommand,
+    #[serde(default)]
+    pub admitted_revision: u64,
     pub started: u64,
     pub scratch: PathBuf,
     pub scratch_files: usize,
@@ -137,6 +139,11 @@ mod native {
                 return Err("Test reservation changed.".into());
             }
             c.validate_sources(db)?;
+            if !check.complete
+                && db.project(&c.project)?.completion_policy_revision >= intent.revision
+            {
+                return Err("Test policy changed before launch. Confirm again.".into());
+            }
             db.candidates.get_mut(&c.id).unwrap().check = Some(check.clone());
             Ok(())
         })
@@ -164,6 +171,7 @@ mod native {
         observation.report.cleanup.tests = true;
         let mut check = CheckResult {
             command: approved.clone(),
+            admitted_revision: c.revision,
             scratch: observation
                 .report
                 .scratch
@@ -230,6 +238,7 @@ mod native {
             || c.routing_revision != p.routing.revision
             || c.require_review != p.require_review
             || c.suite != p.suite
+            || check.admitted_revision <= p.completion_policy_revision
             || p.suite == Suite::Off
             || !check.complete
             || !check.verified
@@ -412,6 +421,85 @@ pub(crate) mod integration_checks {
         let stopped = current(&f, &c);
         assert_eq!(stopped.phase, Phase::Stopped);
         assert!(passed(&stopped, &project).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn restored_policy_cannot_revive_a_completed_check() -> Result<()> {
+        let (f, c) = passing()?;
+        let scratch = &c.check.as_ref().unwrap().scratch;
+        {
+            let db = f.core.db.lock().unwrap();
+            passed(&c, db.project(&c.project)?)?;
+        }
+        for _ in 0..2 {
+            f.core
+                .change(|db| db.cycle_completion_policy(&c.project, true))?;
+        }
+        let restored = Db::open(&f.core.dir)?;
+        let saved = &restored.candidates[&c.id];
+        let p = restored.project(&c.project)?;
+        assert_eq!(p.require_review, c.require_review);
+        assert!(passed(saved, p).is_err());
+        assert_eq!(&saved.check.as_ref().unwrap().scratch, scratch);
+        assert!(scratch.join("proof").is_file());
+        inspect(&f.core, saved, &AtomicBool::new(false))?;
+        Ok(())
+    }
+
+    #[test]
+    fn restored_policy_during_tests_invalidates_the_run_and_releases_its_slot() -> Result<()> {
+        let (f, c) = node_fixture(
+            r#"
+            const fs=require('node:fs'), path=require('node:path');
+            require('node:test')('wait for policy change',async()=>{
+                const file=name=>path.join(process.env.PRISM_SCRATCH,name);
+                fs.writeFileSync(file('ready'),'ready');
+                for(let i=0;i<600 && !fs.existsSync(file('continue'));i++)
+                    await new Promise(done=>setTimeout(done,50));
+                require('node:assert')(fs.existsSync(file('continue')));
+            });
+        "#,
+        )?;
+        let c = start(&f.core, &c, Operation::Test(preview(&c, None)?))?;
+        let stop = f.core.active.lock().unwrap()[&c.id].stop.clone();
+        let result = std::thread::scope(|threads| -> Result<CheckResult> {
+            let worker = threads.spawn(|| run(&f.core, &c, None, &stop));
+            while !worker.is_finished() {
+                if let Some(check) = current(&f, &c).check {
+                    if check.scratch.join("ready").exists() {
+                        for _ in 0..3 {
+                            f.core
+                                .change(|db| db.cycle_completion_policy(&c.project, false))?;
+                        }
+                        fs::write(check.scratch.join("continue"), "continue").unwrap();
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            worker.join().unwrap()
+        })?;
+        assert_eq!((result.exit, result.count), (Some(0), 1));
+        let finished = operations::finish(&f.core, &c.id, c.intent.as_ref().unwrap(), Ok(()));
+        assert!(finished.is_err());
+        assert!(!f.core.active.lock().unwrap().contains_key(&c.id));
+        assert!(!f.core.db.lock().unwrap().integrating.contains_key(&c.id));
+        let db = Db::open(&f.core.dir)?;
+        let saved = &db.candidates[&c.id];
+        assert_eq!(db.project(&c.project)?.suite, Suite::Node);
+        assert_eq!(saved.check.as_ref().unwrap().scratch, result.scratch);
+        assert!(saved.intent.is_none());
+        assert!(passed(saved, db.project(&c.project)?).is_err());
+        let inspecting = start(&f.core, saved, Operation::Inspect)?;
+        let result = inspect(&f.core, &inspecting, &AtomicBool::new(false));
+        operations::finish(
+            &f.core,
+            &c.id,
+            inspecting.intent.as_ref().unwrap(),
+            result.map(drop),
+        )?;
+        assert!(passed(&current(&f, &c), db.project(&c.project)?).is_err());
         Ok(())
     }
 

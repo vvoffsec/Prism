@@ -514,24 +514,9 @@ impl Desk {
                 self.patch = Default::default();
                 run(Action::CheckPatch { id })?;
             }
-            "approval-policy" | "suite-policy" => core.change(|db| {
-                let p = db
-                    .projects
-                    .iter_mut()
-                    .find(|p| p.id == pid && !p.direct)
-                    .ok_or("Git project required.")?;
-                if op == "approval-policy" {
-                    p.require_review = !p.require_review
-                } else {
-                    use crate::completion::Suite;
-                    p.suite = match p.suite {
-                        Suite::Off => Suite::Node,
-                        Suite::Node => Suite::Cargo,
-                        Suite::Cargo => Suite::Off,
-                    };
-                }
-                Ok(())
-            })?,
+            "approval-policy" | "suite-policy" => {
+                core.change(|db| db.cycle_completion_policy(&pid, op == "approval-policy"))?
+            }
             "test-patch" | "start-tests" => {
                 let p = db.project(&pid)?;
                 let evidence = db
