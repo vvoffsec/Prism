@@ -87,6 +87,27 @@ try {
   $frames.Enqueue(@(New-PerfRow 22 10 600 helper 5))
   & "$PSScriptRoot/sample.ps1" -Seconds 5
   Assert-Equal (Import-Csv "$profileDir/load-10.csv").Count 3 'missing root ends sampling'
+  # Windows process counter instance names are shared across the entire snapshot.
+  $counters=@{}
+  foreach($name in 'ID Process','Creating Process ID','Elapsed Time','Working Set - Private','Private Bytes','% Processor Time'){
+    $counters[$name]=@{}
+  }
+  foreach($row in @($root; New-PerfRow 20 10 300 'prism-ui#1' 5; New-PerfRow 30 20 200 browser 1900)){
+    $key=$row.Name
+    $counters['ID Process'][$key]=@{RawValue=$row.IDProcess}
+    $counters['Creating Process ID'][$key]=@{RawValue=$row.CreatingProcessID}
+    $counters['Elapsed Time'][$key]=@{RawValue=$row.ElapsedTime}
+    $counters['Working Set - Private'][$key]=@{RawValue=$row.WorkingSetPrivate}
+    $counters['Private Bytes'][$key]=@{RawValue=$row.PrivateBytes}
+    $counters['% Processor Time'][$key]=@{RawValue=0;Sample=@{TimeStamp100nSec=400}}
+  }
+  $source=[pscustomobject]@{ Data=$counters }
+  $source|Add-Member ScriptMethod ReadCategory { $snapshot=$this.Data; $this.Data=@{'ID Process'=@{}}; $snapshot }
+  & "$PSScriptRoot/sample.ps1" -Seconds 5 -ProcessCounter $source
+  $direct=Import-Csv "$profileDir/load-10.csv"
+  Assert-Equal $direct.Count 4 'one direct sample'
+  Assert-Equal $direct[-1].appMiB 65 'direct snapshot excludes stale child'
+  Assert-Equal $direct[-1].privateMiB 130 'direct snapshot private commit'
   Write-Host 'Sampler checks passed.'
 } finally {
   $env:LOCALAPPDATA=$original

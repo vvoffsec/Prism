@@ -1,4 +1,4 @@
-param([int] $Seconds = 600, [switch]$Blood, [switch]$Native,[string]$Acceptance,[switch]$Probe,[switch]$Cleanup,[switch]$Retention,[switch]$ProjectFiles,[switch]$FileExpiry,[switch]$Panel)
+param([int] $Seconds = 600, [switch]$Blood, [switch]$Native,[string]$Acceptance,[switch]$Probe,[switch]$Cleanup,[switch]$Retention,[switch]$ProjectFiles,[switch]$FileExpiry,[switch]$Panel,$ProcessCounter)
 $ErrorActionPreference='Stop'
 $profileName = if($Native){"dev.prism.nativebatch"}elseif($Blood){'dev.prism.bloodtest'}else{'dev.prism.phaseonetest'}
 $expected = if($Native){"prism"}elseif($Blood){'prism-fixture'}else{'phaseone'}
@@ -22,7 +22,24 @@ $previous=@{}
 $clock=[Diagnostics.Stopwatch]::StartNew()
 while($clock.Elapsed.TotalSeconds -lt $Seconds){
   # Raw PerfProc ElapsedTime is the process start FILETIME, not its age.
-  $tree=Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property Name,IDProcess,CreatingProcessID,ElapsedTime,WorkingSetPrivate,PrivateBytes,Timestamp_Sys100NS,PercentProcessorTime
+  if($ProcessCounter){
+    # Read all counters at once so instance suffixes refer to the same process.
+    $snapshot=$ProcessCounter.ReadCategory()
+    $tree=foreach($key in $snapshot['ID Process'].Keys){
+      $birth=$snapshot['Elapsed Time'][$key].RawValue
+      if($birth -lt $rootStart){continue}
+      $cpu=$snapshot['% Processor Time'][$key]
+      [pscustomobject]@{
+        Name=$key; IDProcess=$snapshot['ID Process'][$key].RawValue
+        CreatingProcessID=$snapshot['Creating Process ID'][$key].RawValue
+        ElapsedTime=$birth; WorkingSetPrivate=$snapshot['Working Set - Private'][$key].RawValue
+        PrivateBytes=$snapshot['Private Bytes'][$key].RawValue
+        Timestamp_Sys100NS=$cpu.Sample.TimeStamp100nSec; PercentProcessorTime=$cpu.RawValue
+      }
+    }
+  }else{
+    $tree=Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property Name,IDProcess,CreatingProcessID,ElapsedTime,WorkingSetPrivate,PrivateBytes,Timestamp_Sys100NS,PercentProcessorTime
+  }
   $byId=@{}
   foreach($proc in $tree){
     if($proc.IDProcess -le 0 -or $proc.IDProcess -gt [int]::MaxValue -or $proc.ElapsedTime -lt $rootStart){continue}

@@ -60,6 +60,20 @@ try{
     }else{$null=$s.Environment.Remove("PRISM_QA_CONTINUE")}
     $features=if($Case -in 'hosted','blind_review','verification','sources','panel_live','panel_saved'){'--features economy-tests'}else{''}
     $s.Arguments="test --offline --locked --release $features --manifest-path src-tauri/Cargo.toml --bin prism native::acceptance::$Case -- --ignored --exact --nocapture"
+    $counter=$null
+    if($Recovery -or $Case -eq 'panel_saved'){
+        # Warm up before starting Prism. Localized counters can use the CIM path.
+        try{
+            $counter=[Diagnostics.PerformanceCounterCategory]::new('Process')
+            $snapshot=$counter.ReadCategory()
+            foreach($name in 'ID Process','Creating Process ID','Elapsed Time','Working Set - Private','Private Bytes','% Processor Time'){
+                if(!$snapshot[$name]){throw "Missing $name"}
+            }
+        }catch{
+            Write-Warning 'Direct Windows process counters unavailable. Using CIM.'
+            $counter=$null
+        }
+    }
     $p=[Diagnostics.Process]::Start($s)
     if ($LocalBallot -or $Case -in 'artifact_ui','completion_ui','cleanup_ui','retention_ui','project_files_ui','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui') {
         $p.WaitForExit()
@@ -72,7 +86,7 @@ try{
     }
     if($p.HasExited -or !(Test-Path "$dir/driver.json")){throw 'The integration test did not start.'}
     $seconds=if($Case -eq 'panel_live'){2400}else{1500}
-    & "$PSScriptRoot/sample.ps1" -Acceptance $run -Seconds $seconds -Panel:($Case -eq 'panel_live') -Probe:($Case -eq 'capability_check') -Cleanup:($Case -eq 'cleanup') -Retention:($Case -eq 'retention') -ProjectFiles:($Case -in 'project_files','ownership','sources','toolchains','auto_files') -FileExpiry:($Case -eq 'file_expiry')
+    & "$PSScriptRoot/sample.ps1" -ProcessCounter $counter -Acceptance $run -Seconds $seconds -Panel:($Case -eq 'panel_live') -Probe:($Case -eq 'capability_check') -Cleanup:($Case -eq 'cleanup') -Retention:($Case -eq 'retention') -ProjectFiles:($Case -in 'project_files','ownership','sources','toolchains','auto_files') -FileExpiry:($Case -eq 'file_expiry')
     $p.WaitForExit()
     $failed=$p.ExitCode
     $driver=Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json
