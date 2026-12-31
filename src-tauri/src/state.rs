@@ -208,6 +208,10 @@ impl Plan {
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<Box<crate::integration::RepairScope>>,
+    #[serde(default)]
+    pub sharing: crate::integration::Sharing,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt: Option<crate::review::panel::recovery::Attempt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fix_paths: Vec<String>,
@@ -481,6 +485,7 @@ impl Db {
         let restricted = self.project(&j.project)?.routing.current.ai_project;
         j.route.validate(is_ai(&text) || restricted, false)?;
         let j = self.update(id, "Queued", "Follow-up queued")?;
+        j.sharing = j.sharing.restrict(&text);
         j.evidence = None;
         j.followup = Some(text);
         Ok(())
@@ -651,6 +656,149 @@ mod tests {
             },
             items,
         )
+    }
+    #[test]
+    fn integration_scope_and_sharing_ordinary_plans_inherit_restrictions_without_scope() {
+        use crate::integration::Sharing;
+        for (text, expected) in [
+            ("Use the local model", Sharing::NeedsApproval),
+            ("Offline only", Sharing::LocalOnly),
+            ("Do not send to the cloud", Sharing::LocalOnly),
+            ("Keep this local", Sharing::LocalOnly),
+        ] {
+            let (mut db, route, items) = fixture();
+            db.jobs[0].sharing = Sharing::NeedsApproval.restrict(text);
+            approve(&mut db, items, route).unwrap();
+            assert!(
+                db.jobs[1..]
+                    .iter()
+                    .all(|j| j.sharing == expected && j.repair.is_none()),
+                "{text}"
+            );
+        }
+    }
+    #[test]
+    fn integration_scope_and_sharing_legacy_history_stays_unknown() {
+        use crate::integration::{eligible, Sharing};
+        let (mut db, route, items) = fixture();
+        approve(&mut db, items, route).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut legacy = serde_json::to_value(&db).unwrap();
+        for j in legacy["jobs"].as_array_mut().unwrap() {
+            j.as_object_mut().unwrap().remove("sharing");
+            j.as_object_mut().unwrap().remove("repair");
+        }
+        fs::write(dir.path().join("state.json"), legacy.to_string()).unwrap();
+        let db = Db::open(dir.path()).unwrap();
+        assert_eq!(db.jobs[1].sharing, Sharing::Unknown);
+        assert!(db.jobs[1].repair.is_none());
+        assert!(eligible(&db, "plan", &[db.jobs[1].id.clone(), db.jobs[2].id.clone()]).is_err());
+    }
+
+    #[cfg(not(feature = "webview"))]
+    #[test]
+    fn integration_scope_and_sharing_notes_and_consumed_local_replies_survive_restart() {
+        use crate::{
+            commands::{apply, Action},
+            core::Core,
+            integration::Sharing,
+            routing::Selection,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Db::open(dir.path()).unwrap();
+        db.closing = true; // No scheduler launches.
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let route = Route {
+            model: "qwen3-4b".into(),
+            local: true,
+            fingerprint: Some("engine:qwen".into()),
+            engine: Some(root.join("llama-server.exe")),
+            weights: Some(root.join("qwen.gguf")),
+            ..Default::default()
+        };
+        fs::write(route.engine.as_ref().unwrap(), b"fixture").unwrap();
+        fs::write(route.weights.as_ref().unwrap(), b"fixture").unwrap();
+        db.profiles.push(crate::profiles::Profile {
+            name: "Qwen".into(),
+            route: route.clone(),
+        });
+        db.select_profile("Qwen".into()).unwrap();
+        let notes = "Offline only. Keep the examples here.";
+        db.projects.push(Project {
+            id: "a".into(),
+            direct: true,
+            root,
+            memory: notes.into(),
+            ..Default::default()
+        });
+        let core = std::sync::Arc::new(Core {
+            db: std::sync::Mutex::new(db),
+            dir: dir.path().into(),
+            app: Default::default(),
+            active: Default::default(),
+            queue: Default::default(),
+            git: Default::default(),
+            checking: Default::default(),
+        });
+        let plan = apply(
+            core.clone(),
+            Action::Plan {
+                id: "a".into(),
+                prompt: "Use my local model to fix labels".into(),
+                base: String::new(),
+                model: "local/gguf".into(),
+            },
+        )
+        .unwrap();
+        let mut items = vec![
+            Item {
+                title: "Label".into(),
+                prompt: "Fix a label".into(),
+                after: vec![]
+            };
+            4
+        ];
+        items[2].title = "Local-only edits".into();
+        items[3].prompt.push_str(". Never send to cloud.");
+        let selections = core
+            .db
+            .lock()
+            .unwrap()
+            .preview("a", Some(&plan), &items, &[None, None, None, None], None)
+            .unwrap()
+            .into_iter()
+            .map(|expected| Selection {
+                choice: None,
+                expected,
+            })
+            .collect();
+        apply(
+            core,
+            Action::Approve {
+                attachments: vec![(1, memory_stamp(notes, &route).unwrap())],
+                id: plan,
+                items,
+                selections,
+                confirm_risk: false,
+            },
+        )
+        .unwrap();
+        let mut db = Db::open(dir.path()).unwrap();
+        assert_eq!(db.jobs[0].sharing, Sharing::NeedsApproval);
+        assert_eq!(db.jobs[1].sharing, Sharing::NeedsApproval);
+        assert!(db.jobs[2..].iter().all(|j| j.sharing == Sharing::LocalOnly));
+        let id = db.jobs[1].id.clone();
+        db.jobs[1].session = Some("qwen".into());
+        for text in ["OFFLINE-only", "Continue with the tests"] {
+            db.update(&id, "Review", "").unwrap();
+            db.reply(&id, text.into()).unwrap();
+            db.update(&id, "Running", "").unwrap().followup = None;
+        }
+        db.update(&id, "Review", "").unwrap();
+        db.save(dir.path()).unwrap();
+        let saved = Db::open(dir.path()).unwrap();
+        let reloaded = saved.job(&id).unwrap();
+        assert_eq!(reloaded.sharing, Sharing::LocalOnly);
     }
     #[test]
     fn deferred_updates_and_offline_checks_do_not_change_work() {

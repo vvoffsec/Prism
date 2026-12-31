@@ -355,6 +355,7 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
                 }
                 d.jobs.push(Job {
                     id: key.clone(),
+                    sharing: crate::integration::Sharing::NeedsApproval.restrict(&prompt),
                     project,
                     plan: direct.then(|| crate::state::Plan {
                         reply: "Local task · no hosted planning call".into(),
@@ -405,6 +406,9 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
                     }
                     check_memory(memory, route)?;
                     d.jobs[first + index].memory = memory.clone();
+                }
+                for worker in &mut d.jobs[first..] {
+                    worker.sharing = worker.sharing.restrict(&worker.memory);
                 }
                 Ok(())
             })?

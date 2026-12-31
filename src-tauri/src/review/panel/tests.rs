@@ -282,6 +282,228 @@ fn pair(first: &str, second: &str) -> Item {
         after: vec![],
     }
 }
+fn integration_repairs(automatic: bool) -> (Db, String, Vec<String>) {
+    use crate::integration::Sharing;
+    let (mut db, mut original, snap) = setup();
+    db.revision = 8;
+    db.projects[0].reviews.auto_fixes = automatic;
+    let base = "a".repeat(40);
+    original.evidence = Some(crate::completion::Evidence {
+        snapshot: snap.id.clone(),
+        committed: true,
+        head: base.clone(),
+        files: vec!["a.txt".into(), "b.txt".into()],
+        ..Default::default()
+    });
+    original.sharing = Sharing::LocalOnly;
+    db.jobs[0] = original.clone();
+    let batch = round(&db, &original, &snap).unwrap();
+    let id = batch.enqueue(&mut db, &snap).unwrap();
+    for reader in batch.readers {
+        db.update(&reader.id, "Answered", "").unwrap();
+    }
+    let lead = db.update(&id, "Proposed", "").unwrap();
+    lead.base = base;
+    let round = lead.round.as_mut().unwrap();
+    round.checked_event = Some(original.event);
+    for member in &round.members {
+        round
+            .ballots
+            .insert(member.clone(), vec!["fix:label".into(); round.paths.len()]);
+    }
+    round.ballots.get_mut(&round.members[0]).unwrap()[2] = "fix:other".into();
+    let mut tasks = vec![task("a.txt"), task("b.txt"), task("c.txt")];
+    tasks[2].prompt = tasks[2].prompt.replace("fix:label", "hold");
+    lead.plan = Some(Plan {
+        tasks: tasks.clone(),
+        ..Default::default()
+    });
+    if automatic {
+        auto_queue(&mut db, &id).unwrap();
+    } else {
+        tasks[0] = tasks[2].clone();
+        tasks[0].prompt = tasks[0].prompt.replace("hold", "fix:other");
+        tasks.push(task("unreviewed.txt"));
+        let mut dependent = task("d.txt");
+        dependent.after = vec![0];
+        tasks.push(dependent);
+        let selections = db
+            .preview("fruit", Some(&id), &tasks, &vec![None; tasks.len()], None)
+            .unwrap()
+            .into_iter()
+            .map(|expected| Selection {
+                choice: None,
+                expected,
+            })
+            .collect();
+        db.approve_routes(&id, tasks, selections, true).unwrap();
+    }
+    let workers = db
+        .jobs
+        .iter_mut()
+        .filter(|j| j.parent == id)
+        .map(|j| {
+            j.state = "Review".into();
+            j.id.clone()
+        })
+        .collect();
+    (db, id, workers)
+}
+
+#[test]
+fn integration_scope_and_sharing_automatic_pair_with_an_unrelated_hold() {
+    use crate::integration::{eligible, Sharing};
+    let (db, lead, workers) = integration_repairs(true);
+    assert_eq!(db.job(&lead).unwrap().state, "Proposed");
+    let scopes = eligible(&db, &lead, &workers).unwrap();
+    assert_eq!(scopes.len(), 2);
+    assert_eq!(scopes[0].paths, ["a.txt"]);
+    assert_eq!(scopes[0].remedies, ["fix:label"]);
+    assert_eq!(scopes[0].revision, 8);
+    assert_eq!(scopes[1].paths, ["b.txt"]);
+    assert_eq!(
+        eligible(&db, &lead, &[workers[1].clone(), workers[0].clone()]).unwrap(),
+        scopes
+    );
+    assert_eq!(db.job(&workers[0]).unwrap().sharing, Sharing::LocalOnly);
+    assert!(eligible(&db, &lead, &workers[..1]).is_err());
+    assert!(eligible(&db, &lead, &[workers[0].clone(), workers[0].clone()]).is_err());
+    let reject = |edit: fn(&mut Job)| {
+        let mut changed = db.clone();
+        edit(changed.update(&workers[0], "Review", "").unwrap());
+        assert!(eligible(&changed, &lead, &workers).is_err());
+    };
+    reject(|j| j.base = "b".repeat(40));
+    reject(|j| j.repair = None);
+    reject(|j| j.archived = true);
+    reject(|j| j.removed = true);
+    reject(|j| j.project = "another".into());
+    reject(|j| j.state = "Running".into());
+    reject(|j| j.followup = Some("finish".into()));
+    reject(|j| j.after.push("dependency".into()));
+    reject(|j| j.fix_paths.clear());
+    reject(|j| j.repair.as_mut().unwrap().round = "older".into());
+    reject(|j| j.repair.as_mut().unwrap().paths[0] = "b.txt".into());
+    reject(|j| j.decision.as_mut().unwrap().revision += 1);
+    let stale = |edit: fn(&mut Db)| {
+        let mut changed = db.clone();
+        edit(&mut changed);
+        assert!(eligible(&changed, &lead, &workers).is_err());
+    };
+    stale(|db| db.projects[0].routing.revision += 1);
+    stale(|db| db.projects[0].reviews.generation += 1);
+    stale(|db| db.projects[0].direct = true);
+    stale(|db| db.jobs[0].evidence.as_mut().unwrap().head = "c".repeat(40));
+    stale(|db| db.jobs[0].archived = true);
+    stale(|db| db.jobs[0].state = "Queued".into());
+    stale(|db| db.jobs[1].removed = true);
+    stale(|db| db.jobs[1].state = "Running".into());
+    stale(|db| db.jobs[1].review = None);
+    stale(|db| {
+        db.jobs
+            .iter_mut()
+            .find_map(|j| j.round.as_mut())
+            .unwrap()
+            .checked_event = None
+    });
+    stale(|db| {
+        let mut newer = db.jobs.iter().find(|j| j.round.is_some()).unwrap().clone();
+        newer.id = id();
+        db.jobs.push(newer);
+    });
+    stale(|db| {
+        db.jobs[0].evidence = None;
+        db.jobs[0].event += 1;
+    });
+    stale(|db| {
+        db.jobs
+            .iter_mut()
+            .find_map(|j| j.round.as_mut())
+            .unwrap()
+            .ballots
+            .clear()
+    });
+}
+
+#[test]
+fn integration_scope_and_sharing_four_repairs_can_use_the_panel_commit_check() {
+    use crate::integration::eligible;
+    let (mut db, lead, mut workers) = integration_repairs(true);
+    db.jobs[0].evidence.as_mut().unwrap().committed = false;
+    let tasks = ["d.txt", "e.txt", "f.txt"].map(task);
+    let selections = db
+        .preview("fruit", Some(&lead), &tasks, &[None, None, None], None)
+        .unwrap()
+        .into_iter()
+        .map(|expected| Selection {
+            choice: None,
+            expected,
+        })
+        .collect();
+    db.approve_routes(&lead, tasks.into(), selections, true)
+        .unwrap();
+    for job in db.jobs.iter_mut().filter(|j| j.state == "Queued") {
+        job.state = "Review".into();
+        workers.push(job.id.clone());
+    }
+    assert_eq!(workers.len(), 5);
+    assert_eq!(eligible(&db, &lead, &workers[..4]).unwrap().len(), 4);
+    assert!(eligible(&db, &lead, &workers).is_err());
+}
+
+#[test]
+fn integration_scope_and_sharing_manual_approval_binds_edits_and_acceptance() {
+    use crate::integration::eligible;
+    let (db, lead, workers) = integration_repairs(false);
+    let mut db: Db = serde_json::from_slice(&serde_json::to_vec(&db).unwrap()).unwrap();
+    let manual = db.job(&workers[0]).unwrap();
+    assert!(manual.fix_paths.is_empty());
+    let scopes = eligible(&db, &lead, &workers[..2]).unwrap();
+    assert_eq!(scopes[0].paths, ["c.txt"]);
+    assert_eq!(scopes[0].remedies, ["fix:other"]);
+    assert!(scopes[0].manual);
+    let mut changed = db.clone();
+    changed
+        .update(&workers[0], "Review", "")
+        .unwrap()
+        .prompt
+        .push_str(" Use a different remedy.");
+    assert!(eligible(&changed, &lead, &workers[..2]).is_err());
+    let round = changed
+        .update(&lead, "Dispatched", "")
+        .unwrap()
+        .round
+        .as_mut()
+        .unwrap();
+    round.ballots.get_mut(&round.members[1]).unwrap()[2] = "keep".into();
+    changed
+        .update(&workers[0], "Review", "")
+        .unwrap()
+        .prompt
+        .clone_from(&manual.prompt);
+    assert!(eligible(&changed, &lead, &workers[..2]).is_err());
+    for worker in &workers[2..] {
+        assert!(eligible(&db, &lead, &[workers[0].clone(), worker.clone()]).is_err());
+    }
+    assert_eq!(
+        db.job(&workers[4]).unwrap().repair.as_ref().unwrap().after,
+        [workers[0].clone()]
+    );
+    let accepted = db.update(&workers[0], "Accepted", "").unwrap();
+    accepted.accepted_revision = Some("e".repeat(40));
+    accepted.evidence = Some(crate::completion::Evidence {
+        head: "e".repeat(40),
+        snapshot: "patch2".into(),
+        committed: true,
+        files: vec!["c.txt".into()],
+        ..Default::default()
+    });
+    assert!(eligible(&db, &lead, &workers[..2]).is_ok());
+    db.update(&workers[0], "Accepted", "")
+        .unwrap()
+        .accepted_revision = Some("f".repeat(40));
+    assert!(eligible(&db, &lead, &workers[..2]).is_err());
+}
 fn assert_held(db: &Db, id: &str, expected: &[Item]) {
     let lead = db.job(id).unwrap();
     assert_eq!(lead.state, "Proposed");

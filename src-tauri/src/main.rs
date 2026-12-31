@@ -5,6 +5,7 @@ mod chat;
 mod checks;
 mod completion;
 mod git;
+mod integration;
 mod kev;
 mod profiles;
 mod quota;

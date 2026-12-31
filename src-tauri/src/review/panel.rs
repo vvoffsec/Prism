@@ -5,6 +5,7 @@ use crate::{
     chat::Chat,
     core::{Core, Host},
     err, git,
+    integration::RepairScope,
     routing::{self, LocalWorkers, Selection},
     state::*,
     Result,
@@ -90,6 +91,8 @@ pub struct Round {
     #[serde(default)]
     pub ballots: std::collections::BTreeMap<String, Vec<String>>,
     pub automatic: bool,
+    #[serde(default)]
+    pub(crate) checked_event: Option<u64>,
     pub ai: bool,
     snapshot: String,
     content: String,
@@ -250,6 +253,7 @@ pub fn preview(
         };
         let reader = Job {
             id: id(),
+            sharing: author.sharing.restrict(criteria),
             parent: author.id.clone(),
             project: p.id.clone(),
             title: "Patch review".into(),
@@ -269,6 +273,7 @@ pub fn preview(
         members: readers.iter().map(|r| r.id.clone()).collect(),
         ballots: Default::default(),
         automatic: p.reviews.auto_fixes,
+        checked_event: None,
         ai: restricted(db, p, author, &prompt),
         snapshot: snapshot.id.clone(),
         content: snapshot.content.clone(),
@@ -278,6 +283,7 @@ pub fn preview(
     };
     let lead = Job {
         id: lead_id,
+        sharing: author.sharing.restrict(criteria),
         project: p.id.clone(),
         parent: author.id.clone(),
         route: leader(db, author, &prompt)?,
@@ -382,6 +388,37 @@ pub(super) fn source<'a>(db: &'a Db, lead: &Job) -> Result<(&'a Job, &'a Project
         return Err("Task, routing or review settings changed. Start a new review.".into());
     }
     Ok((a, p))
+}
+
+pub(crate) fn integration_source<'a>(db: &'a Db, lead: &Job) -> Result<(&'a Job, &'a Project)> {
+    let (author, project) = source(db, lead)?;
+    let round = lead.round.as_ref().ok_or("Missing review round.")?;
+    let latest = db
+        .jobs
+        .iter()
+        .rev()
+        .find(|j| j.parent == author.id && j.round.is_some());
+    if latest.is_none_or(|j| j.id != lead.id) || round.members.is_empty() {
+        return Err("Choose fixes from the current review round.".into());
+    }
+    for id in &round.members {
+        let reader = db.job(id)?;
+        if reader.state != "Answered"
+            || reader.archived
+            || reader.removed
+            || !reader.approved
+            || reader.parent != author.id
+            || reader.project != lead.project
+            || reader.review.as_ref().is_none_or(|record| {
+                record.round != lead.id
+                    || record.snapshot != round.snapshot
+                    || record.files != round.paths
+            })
+        {
+            return Err("An original review is missing or changed.".into());
+        }
+    }
+    Ok((author, project))
 }
 // Called inside the transaction that records the last successful reply.
 pub fn answered(db: &mut Db, reader: &Job, reply: &str) -> Result<()> {
@@ -562,26 +599,90 @@ fn scope(prompt: &str) -> Option<(bool, Vec<&str>)> {
         .collect::<Option<Vec<_>>>()?;
     (!paths.is_empty() && !body.trim().is_empty()).then_some((safe, paths))
 }
-fn agreed(round: &Round, paths: &[&str], prompt: &str) -> bool {
-    let Some((keys, body)) = prompt
+fn remedies(prompt: &str) -> Option<Vec<&str>> {
+    let (keys, body) = prompt
         .split_once("\n\n")
         .and_then(|(_, body)| body.strip_prefix("Remedies: "))
-        .and_then(|body| body.split_once('\n'))
-    else {
-        return false;
-    };
-    let mut keys = keys.split_ascii_whitespace();
-    !body.trim().is_empty()
-        && !body.lines().any(|line| {
+        .and_then(|body| body.split_once('\n'))?;
+    if body.trim().is_empty()
+        || body.lines().any(|line| {
             ["Remedies:", "File:", "Severity:"]
                 .iter()
                 .any(|prefix| line.trim_start().starts_with(prefix))
         })
-        && paths.iter().all(|path| {
-            keys.next()
-                .is_some_and(|key| key.starts_with("fix:") && round.consensus(path) == Some(key))
-        })
-        && keys.next().is_none()
+    {
+        return None;
+    }
+    Some(keys.split_ascii_whitespace().collect())
+}
+fn agreed(round: &Round, paths: &[&str], prompt: &str) -> bool {
+    remedies(prompt).is_some_and(|keys| {
+        keys.len() == paths.len()
+            && paths
+                .iter()
+                .zip(keys)
+                .all(|(path, key)| key.starts_with("fix:") && round.consensus(path) == Some(key))
+    })
+}
+
+// Manual approval covers the edited items, not the synthesis. A hold or free-form
+// instruction can still launch, but does not identify a resolution to combine.
+pub(crate) fn repair_scope(
+    lead: &Job,
+    job: &Job,
+    revision: u64,
+    manual: bool,
+    confirmed: bool,
+) -> Option<RepairScope> {
+    let round = lead.round.as_ref()?;
+    let (low, paths) = scope(&job.prompt)?;
+    let keys = remedies(&job.prompt)?;
+    if keys.len() != paths.len()
+        || (!manual
+            && (!round.automatic
+                || !low
+                || paths != job.fix_paths
+                || !agreed(round, &paths, &job.prompt)))
+        || (manual && !job.fix_paths.is_empty())
+    {
+        return None;
+    }
+    for (i, (&path, &key)) in paths.iter().zip(&keys).enumerate() {
+        let index = round.paths.iter().position(|p| p == path)?;
+        if paths[..i].contains(&path)
+            || round.paths[index + 1..].iter().any(|p| p == path)
+            || !key.starts_with("fix:")
+        {
+            return None;
+        }
+        if round.consensus(path) != Some(key)
+            && !(manual
+                && confirmed
+                && round.members.iter().any(|id| {
+                    round
+                        .ballots
+                        .get(id)
+                        .and_then(|votes| votes.get(index))
+                        .is_some_and(|v| v == key)
+                }))
+        {
+            return None;
+        }
+    }
+    let mut approved = RepairScope {
+        round: lead.id.clone(),
+        original: lead.parent.clone(),
+        base: lead.base.clone(),
+        worker: job.id.clone(),
+        paths: paths.into_iter().map(String::from).collect(),
+        remedies: keys.into_iter().map(String::from).collect(),
+        manual,
+        after: job.after.clone(),
+        revision,
+        approval: String::new(),
+    };
+    approved.approval = approved.stamp(round, job).ok()?;
+    Some(approved)
 }
 
 fn auto_queue(d: &mut Db, id: &str) -> Result<()> {
@@ -664,6 +765,7 @@ fn auto_queue(d: &mut Db, id: &str) -> Result<()> {
         let (_, paths) = scope(&job.prompt).ok_or("Missing fix scope.")?;
         job.fix_paths = paths.into_iter().map(String::from).collect();
         job.prompt.push_str("\nOnly edit the listed files. If any other change is necessary, stop and report it. Do not commit, merge, publish, install dependencies, or start other agents.");
+        job.repair = repair_scope(&lead, job, d.revision, false, false).map(Box::new);
     }
     if !hold.is_empty() {
         let j = d.update(
@@ -677,7 +779,7 @@ fn auto_queue(d: &mut Db, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn checked_head(core: &Core, lead: &Job) -> Result<Option<String>> {
+fn checked_head(core: &Core, lead: &Job) -> Result<Option<(String, u64)>> {
     let r = lead.round.as_ref().ok_or("Missing round.")?;
     let (a, p) = {
         let db = core.db.lock().map_err(err)?;
@@ -694,7 +796,7 @@ fn checked_head(core: &Core, lead: &Job) -> Result<Option<String>> {
     {
         return Err("Reviewed patch changed. Request a new review before fixes.".into());
     }
-    Ok(evidence.committed.then_some(evidence.head))
+    Ok(evidence.committed.then_some((evidence.head, a.event)))
 }
 pub fn verify_approval(core: &Core, id: &str) -> Result<()> {
     let lead = {
@@ -705,7 +807,7 @@ pub fn verify_approval(core: &Core, id: &str) -> Result<()> {
         }
         lead.clone()
     };
-    if checked_head(core, &lead)?.as_ref() != Some(&lead.base) {
+    if checked_head(core, &lead)?.is_none_or(|(head, _)| head != lead.base) {
         return Err("Review the current commit before dispatching fixes.".into());
     }
     Ok(())
@@ -732,7 +834,7 @@ pub fn verify_fix(core: &Core, job: &Job) -> Result<()> {
         }
         lead.clone()
     };
-    if checked_head(core, &lead)?.as_ref() != Some(&job.base) {
+    if checked_head(core, &lead)?.is_none_or(|(head, _)| head != job.base) {
         return Err("Reviewed commit changed before fix launch.".into());
     }
     // Git can take time. Check the round's original consent again after I/O.
@@ -746,14 +848,20 @@ pub fn check_commit(core: &Core, id: &str) -> Result<()> {
     if lead.state != "Awaiting commit" {
         return Err("No pending fix plan.".into());
     }
-    let head = checked_head(core, &lead)?
+    let (head, event) = checked_head(core, &lead)?
         .ok_or("Commit the reviewed changes in the original worktree first.")?;
     core.change(|d|{
-        source(d,&lead)?;
+        let (author, _) = source(d,&lead)?;
+        if author.event != event {
+            return Err("Original task changed during the commit check.".into());
+        }
+        let sharing = author.sharing;
         let j=d.job(id)?;
         if j.event!=lead.event||j.state!="Awaiting commit"{return Err("Review changed.".into())}
         let j=d.update(id,"Proposed","Review proposed fixes · Automatic launch requires independent, low or medium risk work")?;
         j.base=head;
+        j.sharing = j.sharing.max(sharing);
+        j.round.as_mut().unwrap().checked_event = Some(event);
         auto_queue(d,id)
     })
 }

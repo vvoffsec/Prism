@@ -183,7 +183,7 @@ pub fn rule_request(text: &str) -> bool {
     .iter()
     .any(|p| text.contains(p))
 }
-fn words(s: &str) -> String {
+pub(crate) fn words(s: &str) -> String {
     s.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|x| !x.is_empty())
@@ -468,7 +468,22 @@ impl Db {
                 "Review the disagreements and explicitly confirm the proposed fixes.".into(),
             );
         }
-        self.dispatch_routes(parent, items, selections, confirm_risk)
+        let first = self.jobs.len();
+        self.dispatch_routes(parent, items, selections, confirm_risk)?;
+        let (prior, workers) = self.jobs.split_at_mut(first);
+        if let Some(lead) = prior.iter().find(|j| j.id == parent && j.round.is_some()) {
+            for job in workers {
+                job.repair = crate::review::panel::repair_scope(
+                    lead,
+                    job,
+                    self.revision,
+                    true,
+                    confirm_risk,
+                )
+                .map(Box::new);
+            }
+        }
+        Ok(())
     }
 
     // Manual approval above, or the panel's file-by-file automatic eligibility check.
@@ -512,6 +527,7 @@ impl Db {
         for (i, (item, d)) in plan.tasks.into_iter().zip(decisions).enumerate() {
             self.jobs.push(Job {
                 id: ids[i].clone(),
+                sharing: p.sharing.restrict(&item.title).restrict(&item.prompt),
                 parent: parent.into(),
                 project: p.project.clone(),
                 route: d.route.clone(),

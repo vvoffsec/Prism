@@ -10,6 +10,7 @@ mod commands;
 mod completion;
 mod core;
 mod git;
+mod integration;
 mod kev;
 mod profiles;
 mod quota;

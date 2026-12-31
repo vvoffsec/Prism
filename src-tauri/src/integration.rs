@@ -1,0 +1,181 @@
+//! Durable repair approvals. Selecting fixes never authorizes sharing.
+use crate::{
+    review::panel,
+    state::{Db, Job},
+    Result,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+// Ordered from least to most restrictive. Missing history cannot acquire
+// permission from a later ordinary prompt or a model's response.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Sharing {
+    NeedsApproval,
+    #[default]
+    Unknown,
+    LocalOnly,
+}
+
+impl Sharing {
+    pub fn restrict(self, text: &str) -> Self {
+        if self == Self::LocalOnly || text.is_empty() {
+            return self;
+        }
+        let words = crate::routing::words(text);
+        if [
+            "local only",
+            "only locally",
+            "offline only",
+            "only offline",
+            "keep local",
+            "keep this local",
+            "keep it local",
+            "no cloud",
+        ]
+        .iter()
+        .any(|phrase| words.contains(phrase))
+            || ["do not ", "don t ", "never "].iter().any(|prefix| {
+                words.match_indices(prefix).any(|(pos, _)| {
+                    let rest = &words[pos + prefix.len()..];
+                    ["send", "share", "publish", "upload", "push"]
+                        .iter()
+                        .any(|action| rest.starts_with(action))
+                })
+            })
+        {
+            Self::LocalOnly
+        } else {
+            self
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepairScope {
+    pub round: String,
+    pub original: String,
+    pub base: String,
+    pub worker: String,
+    pub paths: Vec<String>,
+    pub remedies: Vec<String>,
+    pub manual: bool,
+    pub after: Vec<String>,
+    pub revision: u64,
+    pub(crate) approval: String,
+}
+
+impl RepairScope {
+    // Bind the approved instructions and ordered ballots without duplicating either.
+    // The host can validate a saved scope without inferring approval from prose.
+    pub(crate) fn stamp(&self, round: &panel::Round, job: &Job) -> Result<String> {
+        let bytes = serde_json::to_vec(&(
+            round,
+            &job.project,
+            &job.title,
+            &job.prompt,
+            &job.fix_paths,
+            &job.route,
+            &self.paths,
+            &self.remedies,
+            self.manual,
+            self.revision,
+        ))
+        .map_err(crate::err)?;
+        Ok(format!("{:x}", Sha256::digest(bytes)))
+    }
+}
+
+fn committed(job: &Job, head: &str) -> bool {
+    job.evidence.as_ref().is_some_and(|e| {
+        e.committed
+            && e.problem.is_empty()
+            && !e.snapshot.is_empty()
+            && !e.files.is_empty()
+            && matches!(head.len(), 40 | 64)
+            && head.bytes().all(|b| b.is_ascii_hexdigit())
+            && e.head == head
+    })
+}
+
+pub fn eligible(db: &Db, lead: &str, workers: &[String]) -> Result<Vec<RepairScope>> {
+    if !(2..=4).contains(&workers.len())
+        || workers
+            .iter()
+            .enumerate()
+            .any(|(i, id)| workers[..i].contains(id))
+    {
+        return Err("Choose two to four distinct repairs.".into());
+    }
+    let lead = db.job(lead)?;
+    let (author, project) = panel::integration_source(db, lead)?;
+    let round = lead.round.as_ref().ok_or("Missing review round.")?;
+    let checked = round
+        .checked_event
+        .ok_or("No saved commit check for this round.")?;
+    // The original may have been committed after its last automatic check.
+    // Keep the original evidence untouched. The panel verified that checkout
+    // when it set lead.base and captured the author's event.
+    if project.direct
+        || !lead.planner
+        || lead.removed
+        || lead.followup.is_some()
+        || !matches!(lead.state.as_str(), "Proposed" | "Dispatched")
+        || !matches!(lead.base.len(), 40 | 64)
+        || !lead.base.bytes().all(|b| b.is_ascii_hexdigit())
+        || (author.event != checked || author.evidence.as_ref().is_some_and(|e| e.committed))
+            && !committed(author, &lead.base)
+    {
+        return Err("Review the original task at the checked commit again.".into());
+    }
+    let mut scopes = Vec::with_capacity(workers.len());
+    for job in db.jobs.iter().filter(|job| workers.contains(&job.id)) {
+        if scopes.iter().any(|s: &RepairScope| s.worker == job.id) {
+            return Err("Duplicate repair record.".into());
+        }
+        let saved = job.repair.as_deref().ok_or("Missing repair approval.")?;
+        let complete = match job.state.as_str() {
+            "Review" => job.accepted_revision.is_none(),
+            "Accepted" => job
+                .accepted_revision
+                .as_deref()
+                .is_some_and(|head| committed(job, head)),
+            _ => false,
+        };
+        if !complete
+            || job.project != project.id
+            || job.parent != lead.id
+            || job.base != lead.base
+            || job.archived
+            || job.removed
+            || job.planner
+            || job.review.is_some()
+            || job.round.is_some()
+            || job.followup.is_some()
+            || !job.after.is_empty()
+            || saved.round != lead.id
+            || saved.original != author.id
+            || saved.worker != job.id
+            || saved.base != lead.base
+            || saved.after != job.after
+            || saved.revision == 0
+            || saved.revision > job.event
+            || saved.revision > db.revision
+            || job
+                .decision
+                .as_ref()
+                .is_none_or(|d| d.revision != project.routing.revision || d.route != job.route)
+            || saved.stamp(round, job)? != saved.approval
+        {
+            return Err(format!(
+                "{} needs a current, independent repair approval.",
+                job.title
+            ));
+        }
+        scopes.push(saved.clone());
+    }
+    if scopes.len() != workers.len() {
+        return Err("A selected repair is missing.".into());
+    }
+    Ok(scopes)
+}
