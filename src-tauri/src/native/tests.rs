@@ -397,6 +397,74 @@ mod integration_publication_view {
     use serde_json::json;
 
     #[test]
+    fn pending_reader_keeps_receipt_and_blocks_remote_check() -> Result<()> {
+        use crate::integration::{operations, publish, Phase};
+        let (_dir, core, mut d) = fixture();
+        let (mut db, lead, workers) = crate::review::panel::tests::integration_repairs(true);
+        db.version = 1;
+        d.open(&db.projects[0].id, &lead);
+        *core.db.lock().unwrap() = db;
+        let key = operations::select(&core, &lead, &workers)?;
+        let mut db = core.db.lock().unwrap().clone();
+        let c = db.candidates.get_mut(&key).unwrap();
+        c.phase = Phase::Interrupted;
+        c.publication = Some(
+            serde_json::from_value(json!({
+                "target":{"remote":"origin","branch":format!("prism/{}",c.original)},
+                "destination":{"account":"vvoffsec","account_id":"user","host":"github.com",
+                    "repository":"vvoffsec/Prism","repository_id":"repo","fetch":"","push":""},
+                "base_oid":c.base,"head":"new","head_oid":"a".repeat(40),
+                "step":"Push","outcome":"Unknown","shared":true,"created":false
+            }))
+            .unwrap(),
+        );
+        let before = c.revision;
+        let original = c.original.clone();
+        let reader = Job {
+            id: id(),
+            parent: lead,
+            project: c.project.clone(),
+            state: "Recovering".into(),
+            candidate: Some(
+                serde_json::from_value(json!({
+                    "id":key,"criteria":"Check","digest":"","authors":{},"publishers":{},
+                    "source":"","revision":before
+                }))
+                .unwrap(),
+            ),
+            attempt: Some(serde_json::from_value(json!({"consent":"","sent":true})).unwrap()),
+            ..Job::default()
+        };
+        *core.db.lock().unwrap() = db.clone();
+        click(&core, &mut d, "combine-open");
+        let old = render(&core, &d);
+        assert!(old.buttons.contains("combine-check"));
+        db.jobs.push(reader);
+        for state in [
+            "Recovering",
+            "Running",
+            "Held",
+            "Waiting",
+            "Queued",
+            "Stopped",
+        ] {
+            db.jobs.last_mut().unwrap().state = state.into();
+            let blocked = d.view(&core, &db)?;
+            assert!(blocked.data.contains("Branch shared"));
+            assert!(!blocked.buttons.contains("combine-check"), "{state}");
+        }
+        db.update(&original, "Review", "")?.evidence = None;
+        *core.db.lock().unwrap() = db;
+        assert!(!render(&core, &d).buttons.contains("combine-check"));
+        assert!(handle(&mut d, &old, &core, &event(&old, "combine-check", "", "")).is_err());
+        assert!(publish::reconcile(&core, &key).is_err());
+        assert_eq!(core.db.lock().unwrap().candidates[&key].revision, before);
+        core.db.lock().unwrap().jobs.last_mut().unwrap().state = "Answered".into();
+        assert!(render(&core, &d).buttons.contains("combine-check"));
+        Ok(())
+    }
+
+    #[test]
     fn gated_preview_separate_consent_and_recovery() -> Result<()> {
         let (f, c, target, _) = setup()?;
         let core = &f.core;
@@ -458,6 +526,13 @@ mod integration_publication_view {
             assert!(preview.data.contains(detail), "{detail}");
         }
         assert!(!preview.buttons.contains("combine-draft"));
+        let mut refresh = core.db.lock().unwrap().clone();
+        refresh.revision += 1;
+        let expired = d.view(core, &refresh)?;
+        // Blood preserves unsubmitted edits only while the input keys stay mounted.
+        assert_eq!(expired.inputs, preview.inputs);
+        assert!(!expired.buttons.contains("combine-push"));
+        assert!(expired.buttons.contains("combine-cancel"));
         click(core, &mut d, "combine-file:0");
         let file = render(core, &d);
         assert!(file.data.contains("module.exports"), "{}", file.data);

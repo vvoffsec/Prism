@@ -494,6 +494,9 @@ impl Desk {
         match op {
             "combine-cancel" => return Ok(()),
             "combine-check" => {
+                if publish::review_pending(db, &v.id) {
+                    return Err(CHANGED.into());
+                }
                 let id = v.id.clone();
                 v.report = None;
                 return self.publication_work(
@@ -806,14 +809,20 @@ impl Desk {
             .filter(|c| c.project == lead.project && c.lead == lead.id);
         if matches!(self.confirm.as_str(), "combine-push" | "combine-draft") {
             let consent = v.consent.as_ref().ok_or(CHANGED)?;
-            f.button("combine-cancel", "Cancel");
-            consent.validate(db, &self.confirm)?;
             let Approval::Publish(p) = &consent.action else {
                 return Err(CHANGED.into());
             };
-            if v.current(db)? != &p.candidate {
-                return Err(CHANGED.into());
+            if consent.validate(db, &self.confirm).is_err() || v.current(db) != Ok(&p.candidate) {
+                // Blood retains unsent edits across refreshes by field key.
+                f.text(
+                    "warn",
+                    "Preview expired. Return to changes and review publication again.",
+                );
+                f.draft_fields(self, &p.draft);
+                f.button("combine-cancel", "Back to changes");
+                return Ok(());
             }
+            f.button("combine-cancel", "Cancel");
             return f.publication(self, db, v, p);
         }
         let (original, base) = if let Some(c) = saved {
@@ -873,6 +882,18 @@ impl Desk {
         if let Some(c) = saved {
             if let Some(receipt) = c.publication.as_deref() {
                 f.receipt(receipt);
+                if publish::review_pending(db, &c.id) {
+                    f.text("warn", "Finish the pending review before checking GitHub.");
+                } else {
+                    f.button(
+                        "combine-check",
+                        if receipt.step == Step::Push {
+                            "Check remote branch"
+                        } else {
+                            "Check for existing PR"
+                        },
+                    );
+                }
             }
             if let Err(reason) = c.validate_sources(db) {
                 f.text("warn", reason);
@@ -984,15 +1005,8 @@ impl Desk {
                 .iter()
                 .filter(|j| j.candidate.as_ref().is_some_and(|r| r.id == c.id))
         };
-        let pending = readers().any(|j| {
-            j.live()
-                || panel::recovery::uncertain(j)
-                || matches!(
-                    j.state.as_str(),
-                    "Recovering" | "Queued" | "Waiting" | "Held"
-                )
-        });
-        if pending {
+        let pending = publish::review_pending(db, &c.id);
+        if pending && c.publication.is_none() {
             f.text(
                 "warn",
                 "Finish the pending review before changing this combination.",
@@ -1599,14 +1613,6 @@ impl Frame {
             }
             Outcome::Confirmed => self.text("note", "Manage this PR on GitHub."),
         }
-        self.button(
-            "combine-check",
-            if r.step == Step::Push {
-                "Check remote branch"
-            } else {
-                "Check for existing PR"
-            },
-        );
     }
 
     fn unverified(&mut self, c: &Candidate) {

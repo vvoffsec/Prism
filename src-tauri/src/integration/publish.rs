@@ -410,6 +410,20 @@ mod native {
         })
     }
 
+    // Receipt updates advance the revision needed to resume a sent or
+    // queued reader. Keep it stable until the review has finished.
+    pub(crate) fn review_pending(db: &state::Db, id: &str) -> bool {
+        db.jobs.iter().any(|j| {
+            j.candidate.as_ref().is_some_and(|r| r.id == id)
+                && (j.live()
+                    || crate::review::panel::recovery::uncertain(j)
+                    || matches!(
+                        j.state.as_str(),
+                        "Recovering" | "Queued" | "Waiting" | "Held"
+                    ))
+        })
+    }
+
     // Register with shutdown and the scheduler even for recovery. Reading
     // remote state remains possible after local edits or policy changes.
     fn reserved<T>(
@@ -425,6 +439,9 @@ mod native {
             let _git = core.git.lock().map_err(err)?;
             let mut active = core.active.lock().map_err(err)?;
             let mut db = core.db.lock().map_err(err)?;
+            if review_pending(&db, &c.id) {
+                return Err("Finish the pending review before checking GitHub.".into());
+            }
             if cancel.load(Ordering::Acquire)
                 || operations::available(&db, &active, &c.id, c.revision)? != c
             {
