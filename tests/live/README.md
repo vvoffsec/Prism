@@ -39,6 +39,8 @@ $LASTEXITCODE
 
 Expect `PRISM_OK` and exit code zero. Startup alone does not prove that file writes will work. A Codex request to retry a file edit outside the sandbox is a separate decision from Prism's approval of the proposed repair. The live driver stops on such a request. Check the failed command and checkout before retrying.
 
+On Windows, each writable Codex app server gets a temporary folder under the Prism profile for `TEMP`, `TMP` and `TMPDIR`. This is separate from `PRISM_SCRATCH`. Before opening or resuming a writable thread, Prism runs a fixed `cmd.exe /d /c exit 0` through the same server's sandboxed `command/exec`. Only this setup step runs one worker at a time within a Prism process. Reviewers skip it. A failed setup stops the turn before sending the task. Prism does not retry edits or approve requests automatically.
+
 ### Multi-file stress cases
 
 Append `-Stress` to the live review command above to seed a five-file CommonJS project. The reviewers get the same criteria covering carton arithmetic, overnight shifts and a high-severity hold on queue ordering. Add `-Opposed` to replace that hold with a low-severity disagreement. The controlled variant assigns opposite recommendations on queue ordering and requires both decisions from distinct real replies. It tests prescribed disagreement and uses common remedy names for the other two changes. It does not measure natural provider preferences. Each invocation uses a new profile and spends live allowance.

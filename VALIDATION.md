@@ -4,7 +4,34 @@ Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Pri
 
 ## Phase 4L reviewer decisions
 
-### Uninterrupted Windows rerun
+### Windows startup and cleanup follow-up
+
+The four-model release test passed in **298.12 seconds** with the new startup procedure at `707532e`. GPT-6 Luna, Gemini Helium Low and qualified local Qwen3 4B Q4_K_M returned FIFO in the controlled dispute. Claude Haiku 5.5 returned LIFO. The disputed change remained proposed and unapproved. After the matching commit, two Luna workers completed five commands and two edits across separate worktrees. There were no retries, approval prompts or failed actions. The sampler recorded 39 overlapping samples spanning 33.7 seconds. The original checkout and disputed file remained unchanged.
+
+After inspecting both two-file diffs, I ran the independent behavior checks. The seeded modules failed 52,913 checks. The repairs passed **119,242 of 119,242**. Peak process-tree memory including local inference was 5,562.0 MiB. The desktop averaged 65.7 MiB during parallel repairs. Without restarting, the process tree averaged and peaked at **65.3 MiB idle** across 74 samples in the measured minute after 15 seconds of settling.
+
+The later cancellation fix at `bb869cd` was tested offline. It keeps the startup lock until the app server is stopped on unconfirmed setup. The offline tests check both lock ownership during shutdown and release before opening a successful thread. The default Rust suite passed 170 tests (37 ignored), the economy suite passed 175 (41 ignored), and the seven report tests passed. The project refusal and open-reader tests also passed 80 paired runs across six processes during live review. The webview built successfully. Two Edge runs timed out on the first page load during release builds. All eight tests passed with the same 60-second timeout after the release compilers finished.
+
+The Windows release host built at `bb869cd`. The native approval fixture passed again, including cancellation and explicit confirmation. A separate native idle run on this revision averaged and peaked at **64.3 MiB** over 86 samples. The four-model test above predates the shutdown correction. No additional paid turns were used to test cancellation.
+
+#### Controlled diagnosis
+
+I reproduced Windows access denied (error 5) on 2 of 16 simultaneous first writes in disposable Git worktrees. Both creating a file and editing an existing one failed. Waiting 300 ms and repeating inside the same command still failed. All 10 sequential writes succeeded. A separate managed-profile run also reproduced the denial before a later pair timed out.
+
+I then tested the [official app-server command interface](https://developers.openai.com/codex/app-server/) without calling a model. Each worktree had its own app-server process. I checked both write operations and the original checkout after each pair.
+
+| Startup order | Temp directory | Successful workers |
+| --- | --- | ---: |
+| Concurrent first writes | Separate | 14 / 20 |
+| Ordered sandbox preparation, parallel writes | Shared | 16 / 16 |
+| Ordered sandbox preparation, parallel writes | Separate | 16 / 16 |
+| Four workers per batch, each free to write as soon as prepared | Separate | 32 / 32 |
+
+The shared-temp experiment exposed a second problem. A setup helper spent over 90 seconds in the step that grants sandbox access to the Windows temp directory. This occurred even with ordered startup. With per-process temp directories, the logs showed separate temporary write roots and the stall did not recur. These comparisons isolate a startup hazard on this machine with CLI 0.180.0. They do not identify the exact internal operation responsible for error 5.
+
+The original cleanup assertion depended on a scratch file created and discarded during project test setup. The project tests now create only the baseline they use. All 13 refusal cases remain. The original error was lost, and 8,000 instrumented fixture runs did not reproduce it spontaneously. Holding a reader open during completion reproduced an empty seal with Windows sharing violation 32, one file and no skipped paths. A new regression checks that even after the reader closes, Prism refuses to move that unverified file. Test builds now record the underlying sealing error. Production cleanup rules are unchanged.
+
+### Earlier uninterrupted Windows rerun
 
 The release desktop passed `panel_live -Live -Stress -Opposed` in **305.4 seconds** with one fresh profile. There were no retries, resumed sessions, manual edit approvals or restarts. The four reviewers were GPT-6 Luna, Claude Haiku 5.5, Gemini Helium Low and the qualified local Qwen3 4B Q4_K_M with llama.cpp b13810 Vulkan. The sampler observed up to three reviewers running at once.
 
