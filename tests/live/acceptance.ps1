@@ -2,12 +2,13 @@
 param(
     [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui','completion_ui','verification','cleanup_ui','cleanup','retention_ui','retention','project_files_ui','project_files','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui','panel_idle','panel_live','ownership','sources','toolchains','auto_files','file_expiry')][string]$Case,
     [switch]$Live, [ValidatePattern('^[a-f0-9]{32}$')][string]$ContinueHosted,
-    [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev, [string]$Evidence, [switch]$Stress, [switch]$Opposed
+    [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev, [string]$Evidence, [switch]$Stress, [switch]$Opposed, [switch]$Recovery
 )
 $ErrorActionPreference='Stop'
 if($Case -in 'hosted','blind_review','observation','verification','cleanup','retention','project_files','ownership','sources','toolchains','auto_files','file_expiry','panel_live' -and !$Live){throw 'The hosted run uses allowance. Pass -Live to opt in.'}
 if($Opposed -and !$Stress){throw '-Opposed requires -Stress.'}
 if($Stress -and $Case -ne 'panel_live'){throw '-Stress requires -Case panel_live -Live.'}
+if($Recovery -and ($Case -ne 'panel_live' -or $Stress)){throw '-Recovery requires -Case panel_live -Live without -Stress or -Opposed.'}
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
 Push-Location $root
 try{
@@ -44,7 +45,7 @@ try{
             Write-Host 'Starting the panel fixture without the parent Codex desktop registration.'
         }
         $s.Environment['PRISM_PANEL_EVIDENCE']=(Resolve-Path -LiteralPath $Evidence).Path
-        $s.Environment['PRISM_PANEL_LIVE']=if($Opposed){'opposed'}elseif($Stress){'stress'}else{'1'}
+        $s.Environment['PRISM_PANEL_LIVE']=if($Recovery){'recovery'}elseif($Opposed){'opposed'}elseif($Stress){'stress'}else{'1'}
     }
     $old=0
     if($ContinueHosted){
@@ -70,7 +71,8 @@ try{
     $failed=$p.ExitCode
     $driver=Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json
     if($Case -ne 'routing'){
-        $mode=if($Case -in 'profiles','capability_check','local_review'){'--local'}elseif($Case -in 'memory','phase3','panel_idle'){'--ui-only'}elseif($Case -eq 'blind_review'){'--hosted'}else{"--$Case"}
+        # Recovery runs one request at a time through local inference and synthesis, with no repairs.
+        $mode=if($Recovery -or $Case -in 'profiles','capability_check','local_review'){'--local'}elseif($Case -in 'memory','phase3','panel_idle'){'--ui-only'}elseif($Case -eq 'blind_review'){'--hosted'}else{"--$Case"}
         node tests/live/report.mjs "$dir/load-$($driver.pid).csv" $mode
         if(!$failed -and $LASTEXITCODE){throw 'Memory gate failed.'}
     }

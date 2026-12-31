@@ -95,6 +95,10 @@ impl Window {
             serde_json::json!({"pid":std::process::id()}).to_string(),
         )
         .unwrap();
+        Self::start(dir, db, lock)
+    }
+    fn start(dir: PathBuf, db: Db, lock: fs::File) -> Self {
+        let source = dir.join("Fruit");
         let ui = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/fixture/Prism-UI.exe");
         let mut child = crate::runner::Managed(
             crate::git::hidden(ui)
@@ -603,7 +607,7 @@ mod panel_round;
 
 #[cfg(feature = "economy-tests")]
 #[test]
-#[ignore = "Four real reviewers, Luna synthesis and two automatic Luna repairs. Consumes provider allowance."]
+#[ignore = "Four real reviewers, Luna synthesis and optional Luna repairs. Consumes provider allowance."]
 fn panel_live() {
     panel_round::run();
 }

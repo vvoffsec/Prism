@@ -1,6 +1,7 @@
-//! A seeded author patch. All four reviews, synthesis and both repairs run live.
+//! A seeded author patch. Four live reviews and synthesis, followed by repairs
+//! unless the fixture is exercising recovery.
 use super::*;
-use crate::review::panel;
+use crate::review::panel::{self, recovery};
 
 const LUNA: &str = "gpt-6-luna";
 const PRIVATE: &str = "Orchard memory M-4189";
@@ -315,10 +316,90 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
     }
 }
 
+fn reopen(w: Window, before_answer: Option<Db>, budget: usize) -> Window {
+    assert!(w.core.active.lock().unwrap().is_empty());
+    let saved = w.db();
+    let lead = &saved.jobs[5];
+    let round = lead.round.as_ref().unwrap();
+    let replies = round
+        .ballots
+        .keys()
+        .map(|id| (id, fs::read(w.core.chat_path(id).unwrap()).unwrap()))
+        .collect::<Vec<_>>();
+    let dir = w.core.dir.clone();
+    let old = Arc::downgrade(&w.core);
+    drop(w);
+    assert!(old.upgrade().is_none(), "Previous scheduler still active");
+    let lock = crate::profile_lock(&dir).unwrap();
+    if let Some(previous) = before_answer {
+        // Simulate loss of the last database write in this disposable profile.
+        // Leave the actual CLI transcript, receipt and checkout untouched.
+        previous.save(&dir).unwrap();
+    }
+    recovery::test_budget(budget);
+    let db = Db::open(&dir).unwrap();
+    db.save(&dir).unwrap();
+    let mut w = Window::start(dir, db, lock);
+    recovery::restart(&w.core).unwrap();
+    w.click(&format!("thread:{}", lead.id));
+    let db = w.db();
+    let restored = db.job(&lead.id).unwrap().round.as_ref().unwrap();
+    assert_eq!(restored.members, round.members);
+    for (id, bytes) in replies {
+        let reader = db.job(id).unwrap();
+        assert_eq!(reader.state, "Answered", "{}", reader.detail);
+        assert_eq!(reader.session, saved.job(id).unwrap().session);
+        assert!(fs::read(w.core.chat_path(id).unwrap()).unwrap() == bytes);
+        assert_eq!(restored.ballots[id], round.ballots[id]);
+    }
+    w
+}
+
+fn recover_reviews(mut w: Window) -> Window {
+    let initial = w.db();
+    let lead = &initial.jobs[5];
+    let members = &lead.round.as_ref().unwrap().members;
+    assert_eq!(members.len(), 4);
+    for (index, id) in members.iter().enumerate() {
+        w.finish();
+        let saved = w.db();
+        let reader = saved.job(id).unwrap();
+        assert_eq!(reader.state, "Answered", "{}", reader.detail);
+        assert!(reader.session.is_some());
+        assert_eq!(recovery::test_sends(), members[..=index]);
+        let ballots = &saved.job(&lead.id).unwrap().round.as_ref().unwrap().ballots;
+        assert_eq!(ballots.len(), index + 1);
+        assert!(ballots.contains_key(id));
+        let previous: Db =
+            serde_json::from_slice(&fs::read(w.core.dir.join("state.previous.json")).unwrap())
+                .unwrap();
+        assert_eq!(previous.revision + 1, saved.revision);
+        let running = previous.job(id).unwrap();
+        assert_eq!(running.state, "Running");
+        assert_eq!(running.session, reader.session);
+        let pending = previous.job(&lead.id).unwrap();
+        assert_eq!(pending.state, "Collecting");
+        assert!(!pending.round.as_ref().unwrap().ballots.contains_key(id));
+
+        // Allow just the next reviewer. After the fourth, pause synthesis so
+        // we can interrupt again with all answers already recorded.
+        w = reopen(w, Some(previous), usize::from(index + 1 < members.len()));
+        println!("Recovered {} from its saved CLI reply", reader.route.model);
+    }
+    let saved = w.db();
+    assert_eq!(saved.job(&lead.id).unwrap().state, "Queued");
+    assert_eq!(&recovery::test_sends(), members);
+    println!("Reopening with four saved replies and synthesis queued");
+    let w = reopen(w, None, 1);
+    assert_ne!(w.db().job(&lead.id).unwrap().state, "Queued");
+    w
+}
+
 pub(super) fn run() {
     let mode = std::env::var("PRISM_PANEL_LIVE");
+    let recovery = mode.as_deref() == Ok("recovery");
     let stress = match mode.as_deref() {
-        Ok("1") => false,
+        Ok("1" | "recovery") => false,
         Ok("stress" | "opposed") => true,
         _ => panic!("Use the opt-in live panel driver"),
     };
@@ -375,10 +456,28 @@ pub(super) fn run() {
             Ok(())
         })
         .unwrap();
+    if recovery {
+        recovery::test_budget(1);
+    }
     launch(&mut w, &author, &local, &paths, &criteria);
+    if recovery {
+        w = recover_reviews(w);
+    }
     let reviewed = wait(&mut w, false);
     check_reviews(&w, &author, &local, &reviewed, &paths, &criteria);
     assert!(w.frame().buttons.contains("review-check-commit"));
+    if recovery {
+        recovery::test_budget(0);
+        let lead = &reviewed.jobs[5];
+        let mut expected = lead.round.as_ref().unwrap().members.clone();
+        expected.push(lead.id.clone());
+        assert_eq!(recovery::test_sends(), expected);
+        w.idle();
+        assert_eq!(recovery::test_sends(), expected);
+        assert_eq!(w.db().jobs.len(), 6);
+        println!("Four reviews and one synthesis verified across five restarts");
+        return;
+    }
     git::run(&wt, &[&["add", "--"][..], &paths].concat()).unwrap();
     git::run(
         &wt,
