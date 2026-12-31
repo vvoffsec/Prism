@@ -8,7 +8,7 @@ use std::{
 };
 
 const MAX_FILE: u64 = 256 * 1024;
-const MAX_PATCH: usize = 96 * 1024;
+pub(super) const MAX_PATCH: usize = 96 * 1024;
 
 #[derive(Default)]
 pub struct Snapshot {

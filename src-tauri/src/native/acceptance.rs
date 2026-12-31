@@ -671,6 +671,12 @@ fn run_panel(measure: bool) {
         } else {
             "Check missing fruit.txt labels"
         };
+        let first = if !measure && n == 2 {
+            "keep"
+        } else {
+            "fix:labels"
+        };
+        let text = format!("BALLOT [\"{first}\",\"fix:labels\"]\n{text}");
         let json = serde_json::json!({"entries":[{"id":id(),"kind":"assistant","text":text,"status":"completed","at":now(),"detail":""}],"cut":false});
         fs::write(w.core.chat_path(key).unwrap(), json.to_string()).unwrap();
         w.core
@@ -680,7 +686,7 @@ fn run_panel(measure: bool) {
                     .as_mut()
                     .unwrap()
                     .findings = "Private decision".into();
-                panel::answered(d, reader)
+                panel::answered(d, reader, &text)
             })
             .unwrap();
         assert_eq!(
@@ -688,12 +694,41 @@ fn run_panel(measure: bool) {
             if n == 2 { "Queued" } else { "Collecting" }
         );
     }
-    let data = panel::synthesis(&w.core, lead).unwrap();
+    let updated = w.db();
+    let data = panel::synthesis(&w.core, updated.job(&lead.id).unwrap()).unwrap();
+    let packet: serde_json::Value = serde_json::from_str(data.lines().nth(1).unwrap()).unwrap();
+    assert!(!data.contains("BALLOT"));
+    let replies = packet["reviewer_replies"].as_array().unwrap();
+    assert_eq!(replies.len(), 3);
+    assert!(replies[0]["reply"]
+        .as_str()
+        .unwrap()
+        .contains("Check missing fruit.txt"));
+    for (index, row) in replies.iter().enumerate() {
+        assert_eq!(row["reviewer"], index + 1);
+        let first = if !measure && index == 0 {
+            "keep"
+        } else {
+            "fix:labels"
+        };
+        assert_eq!(row["decisions"], serde_json::json!([first, "fix:labels"]));
+    }
     assert_eq!(data.matches("list.txt has duplicate labels").count(), 2);
     assert!(data.contains("Check missing fruit.txt labels") && !data.contains("Private decision"));
+    let mut stale = updated.job(&lead.id).unwrap().clone();
+    stale
+        .round
+        .as_mut()
+        .unwrap()
+        .ballots
+        .get_mut(&members[0])
+        .unwrap()[0] = "hold".into();
+    assert!(panel::synthesis(&w.core, &stale)
+        .unwrap_err()
+        .contains("decisions changed"));
     let prompt = |file: &str| Item {
         title: format!("Fix {file}"),
-        prompt: format!("Severity: low\nFile: {file}\n\nCorrect labels and check the file."),
+        prompt: format!("Severity: low\nFile: {file}\n\nRemedies: fix:labels\nCheck labels."),
         after: vec![],
     };
     panel::finish(
@@ -734,6 +769,40 @@ fn run_panel(measure: bool) {
         }
     } else {
         w.click("review-check-commit");
+        let pending = w.db();
+        assert_eq!(pending.jobs.len(), 6);
+        assert_eq!(pending.job(&lead.id).unwrap().state, "Proposed");
+        let first = packet["reviewed_paths"][0].as_str().unwrap();
+        let second = packet["reviewed_paths"][1].as_str().unwrap();
+        assert_eq!(packet["requires_approval"], serde_json::json!([first]));
+        assert_eq!(pending.jobs[5].fix_paths, [second]);
+        let approve = |w: &mut Window| {
+            let frame = w.frame();
+            assert!(frame.data.contains(&format!("{first} · Unresolved")));
+            let key = frame
+                .buttons
+                .iter()
+                .find(|k| k.starts_with("approve:"))
+                .unwrap();
+            w.click(key);
+            assert!(w.frame().data.contains("Resolve conflicting"));
+            assert_eq!(w.db().jobs.len(), 6);
+        };
+        approve(&mut w);
+        w.click("dismiss");
+        approve(&mut w);
+        let frame = w.frame();
+        w.click(
+            frame
+                .buttons
+                .iter()
+                .find(|k| k.starts_with("risk:"))
+                .unwrap(),
+        );
+        let done = w.db();
+        assert_eq!(done.job(&lead.id).unwrap().state, "Dispatched");
+        assert!(done.jobs[6].fix_paths.is_empty());
+        assert_eq!(done.jobs[6].title, format!("Fix {first}"));
     }
     let db = w.db();
     let fixes = &db.jobs[5..];

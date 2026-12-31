@@ -266,7 +266,7 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
     let synthesis = panel::synthesis(&w.core, lead).unwrap();
     assert!(!synthesis.contains(PRIVATE));
     let packet: serde_json::Value =
-        serde_json::from_str(synthesis.lines().last().unwrap()).unwrap();
+        serde_json::from_str(synthesis.lines().nth(1).unwrap()).unwrap();
     let plan = lead.plan.as_ref().unwrap();
     println!("Combined review: {}", plan.reply);
     if criteria != CRITERIA {

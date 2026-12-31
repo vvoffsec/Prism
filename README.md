@@ -2,7 +2,7 @@
 
 A Windows desktop workspace for coordinating coding tasks in local folders or isolated Git worktrees. Blood renders the native Vellum interface in light or dark mode. Rust owns scheduling, Git, provider subprocesses and saved state. The two executables communicate through private standard I/O pipes.
 
-**Phase 4K preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
+**Phase 4L preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
 
 The [native desktop](desktop/) is the default. The [earlier prototype](experiments/blood-live/README.md) and the optional Tauri reference build remain available for comparisons.
 
@@ -21,7 +21,13 @@ When you request a blind review, a separate reviewer receives your selected patc
 3. **Review findings** waits for every selected reply. A fresh session on the planner's route receives the selected patch and numbered replies, including any local replies. It groups duplicates, cites disagreements, ranks severity and proposes fixes. Your private notes and dispositions stay out of this request. A failed or incomplete review can prevent synthesis. Cancel the combined review to keep reading individual results.
 4. Approve proposed fixes yourself, or separately enable **Set up automatic fixes…** in project settings. Prism can combine findings before you commit. Commit the reviewed changes in the original task checkout. While Prism is open, automatic mode checks for the commit. Use **Check commit** after restarting or when working manually. A changed patch needs a new review.
 
-Automatic mode queues up to four independent, low- or medium-risk fixes once per round, in separate checkouts from the matching commit. High risk, conflicting file lists, unreviewed files and dependencies require manual review. File lists and risk estimates depend on the planner and routing rules. Prism checks the declared scope before dispatch and blocks acceptance of out-of-scope changes. This does not prevent a worker from editing other files inside its checkout. Nothing merges or earns approval automatically.
+**Reviewer decisions by file** shows the decisions saved from each original reply. Open a numbered reviewer to read their reasoning. Each file can be kept, held for a human, or assigned a proposed remedy such as `fix:wrap-minutes`. Prism binds decisions to the actual reviewer jobs in the round. The planner's summary is an interpretation and cannot override those records.
+
+Automatic mode queues up to four independent, low- or medium-risk fixes once per round, in separate checkouts from the matching commit. Every reviewer must propose the same remedy key for every affected file, and the planner must repeat those keys in file order. Prism checks them again at launch. Different keys, a hold or incompatible decisions require human approval. Missing, malformed or legacy ballots prevent automatic repairs across the round. If a proposed plan omits a dispute, Prism holds the whole plan.
+
+To resolve a disagreement, read the original responses, edit the proposed instructions to reflect your decision, choose **Resolve reviews…** and confirm. Cancel to leave the changes pending. High risk, conflicting file lists, unreviewed files and dependencies also require manual review. Nothing merges or earns independent approval automatically.
+
+Keys are exact labels. Different wording for equivalent fixes can require manual review. Matching labels cannot guarantee that descriptions or generated code agree. Prism checks the declared scope and blocks acceptance of out-of-scope changes, but a worker can still edit other files inside its checkout.
 
 Multi-model review uses a hosted planner. For a task without an eligible parent planner, Prism proposes GPT-6 Luna. AI development requires a GPT planner and excludes Claude. Local authors and local-only work stay outside hosted review. Antigravity review requests plan mode, sandboxing and session-specific tool restrictions using [CLI settings](https://antigravity.google/docs/settings/?tab=cli) and [permissions](https://antigravity.google/docs/permissions/). The [live desktop test](VALIDATION.md#live-desktop-check) used lower-cost hosted models and one qualified local profile. Verify provider versions and permissions before using sensitive material.
 

@@ -321,7 +321,7 @@ impl Core {
                     "Answered",
                     "Review complete. Record findings before sharing.",
                 )?;
-                crate::review::panel::answered(db, &job)
+                crate::review::panel::answered(db, &job, &log.review_reply())
             });
         }
         if job.planner {

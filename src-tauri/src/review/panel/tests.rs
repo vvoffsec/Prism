@@ -68,7 +68,9 @@ fn round(db: &Db, j: &Job, s: &diff::Snapshot) -> Result<Batch> {
 fn task(path: &str) -> Item {
     Item {
         title: format!("Fix {path}"),
-        prompt: format!("Severity: low\nFile: {path}\n\nFix the label and test it."),
+        prompt: format!(
+            "Severity: low\nFile: {path}\n\nRemedies: fix:label\nFix the label and test it."
+        ),
         after: vec![],
     }
 }
@@ -107,7 +109,7 @@ fn same_provider_never_counts_as_independent_and_failed_reviews_never_queue_synt
         r.decided = Some(now());
         r.disposition = "Approved".into();
         if i == 0 {
-            answered(&mut db, reader).unwrap()
+            answered(&mut db, reader, "No decisions.").unwrap()
         }
     }
     let e = crate::completion::Evidence {
@@ -249,11 +251,21 @@ fn only_qualified_selected_local_profiles_can_join_hosted_work() {
     assert!(round(&d, &j, &s).is_err());
 }
 fn dispatch(tasks: Vec<Item>, enabled: bool) -> (Db, String) {
+    dispatch_with(tasks, enabled, |_| {})
+}
+fn dispatch_with(tasks: Vec<Item>, enabled: bool, edit: impl FnOnce(&mut Round)) -> (Db, String) {
     let (mut d, j, s) = setup();
     d.projects[0].reviews.auto_fixes = enabled;
     let b = round(&d, &j, &s).unwrap();
     let id = b.enqueue(&mut d, &s).unwrap();
     let lead = d.update(&id, "Proposed", "").unwrap();
+    let round = lead.round.as_mut().unwrap();
+    for member in round.members.clone() {
+        round
+            .ballots
+            .insert(member, vec!["fix:label".into(); round.paths.len()]);
+    }
+    edit(round);
     lead.plan = Some(Plan {
         reply: "Grouped results".into(),
         tasks,
@@ -265,7 +277,7 @@ fn pair(first: &str, second: &str) -> Item {
     Item {
         title: format!("Align {first} and {second}"),
         prompt: format!(
-            "Severity: low\nFile: {first}\nFile: {second}\n\nAlign the labels and test both files."
+            "Severity: low\nFile: {first}\nFile: {second}\n\nRemedies: fix:label fix:label\nAlign the labels and test both files."
         ),
         after: vec![],
     }
@@ -279,6 +291,126 @@ fn assert_held(db: &Db, id: &str, expected: &[Item]) {
         serde_json::json!(expected)
     );
 }
+
+#[test]
+fn conflicting_positions_survive_save_and_require_confirmed_approval() {
+    for vote in ["keep", "hold", "fix:alternative"] {
+        let disputed = pair("a.txt", "b.txt");
+        let (db, id) = dispatch_with(vec![disputed.clone(), task("c.txt")], true, |r| {
+            r.ballots.get_mut(&r.members[0]).unwrap()[1] = vote.into();
+        });
+        let mut db: Db = serde_json::from_slice(&serde_json::to_vec(&db).unwrap()).unwrap();
+        assert_held(&db, &id, std::slice::from_ref(&disputed));
+        let queued = db
+            .jobs
+            .iter()
+            .filter(|j| j.parent == id)
+            .collect::<Vec<_>>();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].fix_paths, ["c.txt"]);
+        let approve = |db: &mut Db, confirm| {
+            let items = vec![disputed.clone()];
+            let expected = db
+                .preview("fruit", Some(&id), &items, &[None], None)?
+                .remove(0);
+            db.approve_routes(
+                &id,
+                items,
+                vec![Selection {
+                    choice: None,
+                    expected,
+                }],
+                confirm,
+            )
+        };
+        assert!(approve(&mut db, false)
+            .unwrap_err()
+            .contains("disagreements"));
+        assert_held(&db, &id, std::slice::from_ref(&disputed));
+        approve(&mut db, true).unwrap();
+        assert_eq!(db.jobs.iter().filter(|j| j.parent == id).count(), 2);
+        assert!(approve(&mut db, true).is_err());
+    }
+}
+
+#[test]
+fn missing_or_invalid_evidence_and_unanimous_keep_never_authorize_a_fix() {
+    for case in 0..4 {
+        let (db, id) = dispatch_with(vec![task("a.txt")], true, |r| match case {
+            0 => r.ballots.clear(),
+            1 => r.record(&r.members[0].clone(), "I agree with reviewer two."),
+            2 => r
+                .ballots
+                .values_mut()
+                .for_each(|votes| votes[0] = "keep".into()),
+            _ => r
+                .ballots
+                .values_mut()
+                .for_each(|votes| votes[0] = "hold".into()),
+        });
+        assert!(db.jobs.iter().all(|job| job.parent != id));
+        assert_held(&db, &id, &[task("a.txt")]);
+    }
+}
+
+#[test]
+fn no_automatic_repairs_for_invented_or_incomplete_remedies() {
+    let mut duplicate = task("a.txt");
+    duplicate.prompt.push_str("\nRemedies: hold");
+    let (db, id) = dispatch(vec![duplicate.clone()], true);
+    assert_held(&db, &id, &[duplicate]);
+    for keys in [
+        "",
+        "fix:label",
+        "fix:wrong fix:label",
+        "fix:label fix:label fix:label",
+    ] {
+        let mut item = pair("a.txt", "b.txt");
+        item.prompt = item.prompt.replace(
+            "Remedies: fix:label fix:label\n",
+            &if keys.is_empty() {
+                String::new()
+            } else {
+                format!("Remedies: {keys}\n")
+            },
+        );
+        let (db, id) = dispatch(vec![item.clone()], true);
+        assert!(db.jobs.iter().all(|job| job.parent != id));
+        assert_held(&db, &id, &[item]);
+    }
+    let (db, id) = dispatch_with(vec![task("a.txt")], true, |r| {
+        r.ballots.get_mut(&r.members[1]).unwrap()[2] = "hold".into();
+    });
+    assert!(db.jobs.iter().all(|job| job.parent != id));
+    assert_held(&db, &id, &[task("a.txt")]);
+}
+
+#[test]
+fn queued_fix_rechecks_original_agreement_before_launch() {
+    let (mut db, id) = dispatch(vec![task("a.txt")], true);
+    let fix = db.jobs.last().unwrap().clone();
+    let round = db
+        .update(&id, "Dispatched", "")
+        .unwrap()
+        .round
+        .as_mut()
+        .unwrap();
+    for votes in round.ballots.values_mut() {
+        votes[0] = "fix:other".into();
+    }
+    let core = Core {
+        db: std::sync::Mutex::new(db),
+        dir: Default::default(),
+        app: Default::default(),
+        active: Default::default(),
+        queue: Default::default(),
+        git: Default::default(),
+        checking: Default::default(),
+    };
+    assert!(verify_fix(&core, &fix)
+        .unwrap_err()
+        .contains("did not agree"));
+}
 #[test]
 fn overlapping_repairs_stay_held_in_every_chain_order() {
     let chain = [
@@ -288,12 +420,14 @@ fn overlapping_repairs_stay_held_in_every_chain_order() {
     ];
     let mut high = pair("e.txt", "f.txt");
     high.prompt = high.prompt.replace("low", "high");
-    let rename = |label: &str| Item {
+    let rename = |label: &str| {
+        Item {
         title: format!("Use {label}"),
         prompt: format!(
-            "Severity: medium\nFile: h.txt\n\nChange the label to {label} and test it."
+            "Severity: medium\nFile: h.txt\n\nRemedies: fix:label\nChange the label to {label} and test it."
         ),
         after: vec![],
+    }
     };
     for [a, b, c] in [
         [0, 1, 2],

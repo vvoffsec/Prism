@@ -65,6 +65,15 @@ pub struct Chat {
     pub(crate) cut: bool,
 }
 impl Chat {
+    pub fn review_reply(&self) -> String {
+        self.entries
+            .iter()
+            .filter(|x| x.kind == "assistant" && x.status == "completed")
+            .map(|x| x.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     pub fn load(file: &Path) -> Result<Self> {
         if !file.try_exists().map_err(err)? {
             return Ok(Self::default());

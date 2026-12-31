@@ -1,6 +1,6 @@
 # Opt-in desktop validation
 
-## Phase 4K multi-model review
+## Phase 4L multi-model review
 
 Run the Windows fixtures without `-Live`.
 
@@ -10,7 +10,7 @@ Run the Windows fixtures without `-Live`.
 ./tests/live/acceptance.ps1 -Case panel_idle
 ```
 
-Both exercise the real desktop, a temporary worktree and a real commit. They inject three review replies and a planner response with worker capacity set to zero. The first clicks **Check commit**. The second exercises automatic detection and samples idle private working set against 100 MiB. No CLI review calls or actual repair workers run.
+Both exercise the real desktop, a temporary worktree and a real commit. They inject three replies in reverse order and a planner response with worker capacity set to zero. The first clicks **Check commit** and verifies an unresolved file stays held through cancellation until explicit confirmation. The second exercises unanimous automatic dispatch and samples idle private working set against 100 MiB. No CLI review calls or actual repair workers run.
 
 ### Live review and parallel repairs
 
@@ -28,9 +28,9 @@ The Rust driver checks overlapping repair jobs. The sampler also requires two ru
 
 ### Multi-file stress cases
 
-Append `-Stress` to the live review command above to seed a five-file CommonJS project. The reviewers get the same acceptance criteria covering carton arithmetic, overnight shifts and a high-severity disagreement about serving the oldest or newest request. Add `-Opposed` as well to assign opposing positions on the last question. This controlled variant requires both votes from distinct real replies. It tests handling of prescribed disagreement. It does not measure natural provider preferences. Each invocation uses a new profile and spends live allowance.
+Append `-Stress` to the live review command above to seed a five-file CommonJS project. The reviewers get the same criteria covering carton arithmetic, overnight shifts and a high-severity hold on queue ordering. Add `-Opposed` to replace that hold with a low-severity disagreement. The controlled variant assigns opposite recommendations on queue ordering and requires both decisions from distinct real replies. It tests prescribed disagreement and uses common remedy names for the other two changes. It does not measure natural provider preferences. Each invocation uses a new profile and spends live allowance.
 
-The fixture checks the two repair scopes before commit. It verifies separate branches and simultaneous sessions, unchanged unrelated files, and that no worker edits the disputed file. The planner can retain that issue for approval or explain it without proposing an edit. The sampler and idle thresholds are the same as for the label case. The separate offline Rust tests in `review::panel::tests` exercise competing proposals for the same files, including indirect overlaps.
+The fixture compares saved decisions with each original response. Only the queue policy should require approval in the synthesis packet. The planner must retain that proposal unchanged for approval while the two agreed repairs run in parallel in separate worktrees. The disputed file must stay untouched. The sampler and idle thresholds are the same as for the label case. The offline Rust tests in `review::panel::tests` also exercise competing proposals for the same files, including indirect overlaps.
 
 For an independent behavioral check, inspect the generated code first. Identify the three worktrees in the printed run's `state.json`. Use the paths under `wt` corresponding to the author and to the jobs with `carton.cjs` and `clock.cjs` in `fix_paths`. Only run this command on a trusted, inspected fixture. It loads the generated modules.
 

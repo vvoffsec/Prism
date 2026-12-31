@@ -7,7 +7,7 @@ pub(super) fn request(paths: &[String]) -> String {
         "\n\nEnd of patch. On the first nonblank line write exactly BALLOT followed by one space \
          and a single JSON array of strings. Give one decision per path in this order {paths}.\n\
          Use \"keep\" for no change, \"hold\" whenever uncertain, or \"fix:<key>\" for one specific remedy. \
-         Choose the key independently to describe the proposed change. Use at most 48 characters, \
+         Use the key named in the criteria if you agree with that remedy. Otherwise choose a key describing your proposed change. Use at most 48 characters, \
          lowercase ASCII letters and digits with single hyphens between words. Use identical keys only for the same remedy. \
          On the following lines give your normal review in the requested format. Do not repeat the marker. \
          Malformed or incomplete replies require manual approval."
@@ -27,7 +27,7 @@ fn valid(decision: &str) -> bool {
         })
 }
 
-fn parse(reply: &str, count: usize) -> Option<Vec<String>> {
+pub(super) fn parse(reply: &str, count: usize) -> Option<Vec<String>> {
     let mut lines = reply.lines().filter(|line| !line.trim().is_empty());
     let array = lines.next()?.strip_prefix("BALLOT ")?;
     if !array.starts_with('[') || lines.next().is_none() || reply.matches("BALLOT").count() != 1 {

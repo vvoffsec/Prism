@@ -457,6 +457,28 @@ impl Db {
         selections: Vec<Selection>,
         confirm_risk: bool,
     ) -> Result<()> {
+        if !confirm_risk
+            && self
+                .job(parent)?
+                .round
+                .as_ref()
+                .is_some_and(|r| r.conflicted())
+        {
+            return Err(
+                "Review the disagreements and explicitly confirm the proposed fixes.".into(),
+            );
+        }
+        self.dispatch_routes(parent, items, selections, confirm_risk)
+    }
+
+    // Manual approval above, or the panel's file-by-file automatic eligibility check.
+    pub(crate) fn dispatch_routes(
+        &mut self,
+        parent: &str,
+        items: Vec<Item>,
+        selections: Vec<Selection>,
+        confirm_risk: bool,
+    ) -> Result<()> {
         let p = self.job(parent)?.clone();
         if p.state != "Proposed" || p.approved || p.archived || p.plan.is_none() {
             return Err("This plan is no longer available.".into());
