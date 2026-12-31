@@ -2,6 +2,160 @@ use super::*;
 use crate::state::{Db, Route};
 
 #[test]
+fn codex_worker_temp_is_private_and_preserves_scratch() {
+    let home = tempfile::tempdir().unwrap();
+    let scratch = home.path().join("scratch");
+    let mut job = Job {
+        observations: vec![crate::artifacts::Report {
+            scratch: Some(scratch.clone()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut cmd = std::process::Command::new("unused");
+    let a = app_server_environment(&mut cmd, &job, home.path())
+        .unwrap()
+        .unwrap();
+    let b = app_server_environment(&mut cmd, &job, home.path())
+        .unwrap()
+        .unwrap();
+    assert_ne!(a.path(), b.path());
+    assert_eq!(b.path().parent(), Some(home.path()));
+    let vars: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+    for key in ["TEMP", "TMP", "TMPDIR"] {
+        assert_eq!(vars[std::ffi::OsStr::new(key)], Some(b.path().as_os_str()));
+    }
+    assert_eq!(
+        vars[std::ffi::OsStr::new("PRISM_SCRATCH")],
+        Some(scratch.as_os_str())
+    );
+    let path = b.path().to_owned();
+    drop(b);
+    assert!(!path.exists() && a.path().is_dir());
+    job.review = Some(Default::default());
+    let mut reviewer = std::process::Command::new("unused");
+    assert!(app_server_environment(&mut reviewer, &job, home.path())
+        .unwrap()
+        .is_none());
+    assert!(reviewer.get_envs().all(|(k, _)| k == "PRISM_SCRATCH"));
+}
+
+#[test]
+fn codex_setup_precedes_writable_threads_and_excludes_reviewers() {
+    let dir = Path::new(r"C:\Test project");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let stop = AtomicBool::new(false);
+    let cmd =
+        std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+    assert!(cmd.is_absolute());
+    let mut job = Job::default();
+    for local in [false, true] {
+        job.route.local = local;
+        for session in [None, Some(state::id())] {
+            job.session = session;
+            job.followup = job.session.as_ref().map(|_| "continue".into());
+            let (tx, rx) = mpsc::sync_channel(2);
+            tx.send(Ok(json!({"method":"account/updated"}))).unwrap();
+            tx.send(Ok(json!({"id":6,"result":{"exitCode":0}})))
+                .unwrap();
+            let mut sent = vec![];
+            open_thread(&job, dir, &stop, deadline, &rx, |msg| {
+                sent.push(msg);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                sent,
+                [
+                    json!({"id":6,"method":"command/exec","params":{
+                        "command":[cmd,"/d","/c","exit 0"],"cwd":dir,
+                        "sandboxPolicy":{"type":"workspaceWrite"},"timeoutMs":10000
+                    }}),
+                    thread_request(&job, dir)
+                ]
+            );
+        }
+    }
+    job.review = Some(Default::default());
+    let _busy = SANDBOX_SETUP.lock().unwrap();
+    let mut sent = vec![];
+    open_thread(&job, dir, &stop, deadline, &mpsc::channel().1, |msg| {
+        sent.push(msg);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(sent, [thread_request(&job, dir)]);
+}
+
+#[test]
+fn codex_setup_stops_before_thread_on_any_unconfirmed_exit() {
+    for response in [
+        json!({"id":6,"result":{"exitCode":1}}),
+        json!({"id":6,"result":{"exitCode":"0"}}),
+        json!({"id":6,"result":{}}),
+        json!({"id":6,"error":{"message":"failed"},"result":{"exitCode":0}}),
+        json!({"id":6,"method":"item/commandExecution/requestApproval"}),
+        json!({"id":2,"result":{"exitCode":0}}),
+    ] {
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(Ok(response)).unwrap();
+        drop(tx);
+        let mut sent = vec![];
+        let result = open_thread(
+            &Job::default(),
+            Path::new(r"C:\work"),
+            &AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(5),
+            &rx,
+            |msg| {
+                sent.push(msg["method"].clone());
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(sent, ["command/exec"]);
+    }
+}
+
+#[test]
+fn codex_setup_can_be_stopped_with_the_request_outstanding() {
+    let stop = AtomicBool::new(false);
+    let (_tx, rx) = mpsc::channel();
+    let result = open_thread(
+        &Job::default(),
+        Path::new(r"C:\work"),
+        &stop,
+        Instant::now() + Duration::from_secs(5),
+        &rx,
+        |msg| {
+            assert_eq!(msg["method"], "command/exec");
+            assert!(SANDBOX_SETUP.try_lock().is_err());
+            stop.store(true, Ordering::Relaxed);
+            Ok(())
+        },
+    );
+    assert!(result.unwrap_err().contains("Stopped"));
+}
+
+#[test]
+fn codex_setup_waiters_honor_stop_and_existing_deadline() {
+    let _busy = SANDBOX_SETUP.lock().unwrap();
+    for (cancel, delay) in [(true, 5000), (false, 10)] {
+        let result = open_thread(
+            &Job::default(),
+            Path::new(r"C:\work"),
+            &AtomicBool::new(cancel),
+            Instant::now() + Duration::from_millis(delay),
+            &mpsc::channel().1,
+            |_| panic!("setup overlapped another workspace"),
+        );
+        assert!(result
+            .unwrap_err()
+            .contains(if cancel { "Stopped" } else { "in time" }));
+    }
+}
+
+#[test]
 fn worker_prompt_scopes_implementation_and_preserves_blind_reviews() {
     let mut job = Job {
         prompt: "Fix the totals".into(),

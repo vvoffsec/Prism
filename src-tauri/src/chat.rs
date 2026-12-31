@@ -387,6 +387,87 @@ fn worker_prompt(job: &Job) -> std::borrow::Cow<'_, str> {
          Report changed files, check results, skipped checks and remaining risks unless the user specifies a response format.\n{text}"
     ).into()
 }
+
+fn app_server_environment(
+    cmd: &mut std::process::Command,
+    job: &Job,
+    home: &Path,
+) -> Result<Option<tempfile::TempDir>> {
+    crate::artifacts::environment(cmd, job);
+    if job.review.is_some() {
+        return Ok(None);
+    }
+    let temp = tempfile::tempdir_in(home).map_err(err)?;
+    for key in ["TEMP", "TMP", "TMPDIR"] {
+        cmd.env(key, temp.path());
+    }
+    Ok(Some(temp))
+}
+
+// Cold Windows sandbox provisioning races across app servers. Serialize just
+// the first no-op in each writable server, leaving thread and turn work parallel.
+static SANDBOX_SETUP: Mutex<()> = Mutex::new(());
+
+fn startup_wait(stop: &AtomicBool, deadline: Instant) -> Result<Duration> {
+    if stop.load(Ordering::Relaxed) {
+        return Err("Stopped before sending.".into());
+    }
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err("Codex did not start the turn in time.".into());
+    }
+    Ok(left.min(Duration::from_millis(80)))
+}
+
+fn open_thread(
+    job: &Job,
+    dir: &Path,
+    stop: &AtomicBool,
+    deadline: Instant,
+    rx: &mpsc::Receiver<Result<Value>>,
+    mut write: impl FnMut(Value) -> Result<()>,
+) -> Result<()> {
+    if job.review.is_none() {
+        let cmd = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .filter(|root| root.is_absolute())
+            .ok_or("Missing absolute Windows directory.")?
+            .join(r"System32\cmd.exe");
+        let _setup = loop {
+            let wait = startup_wait(stop, deadline)?;
+            match SANDBOX_SETUP.try_lock() {
+                Ok(guard) => break guard,
+                Err(std::sync::TryLockError::WouldBlock) => thread::sleep(wait),
+                Err(e) => return Err(err(e)),
+            }
+        };
+        write(json!({"method":"command/exec","id":6,"params":{
+            "command":[git::path(&cmd)?,"/d","/c","exit 0"],"cwd":dir,
+            "sandboxPolicy":{"type":"workspaceWrite"},"timeoutMs":10000
+        }}))?;
+        loop {
+            let msg = match rx.recv_timeout(startup_wait(stop, deadline)?) {
+                Ok(msg) => msg?,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => return Err("Codex disconnected during sandbox setup.".into()),
+            };
+            if msg["method"].is_string() && msg.get("id").is_none() {
+                continue;
+            }
+            if msg["id"] != 6
+                || msg.get("method").is_some()
+                || !msg["error"].is_null()
+                || msg["result"]["exitCode"].as_i64() != Some(0)
+            {
+                return Err("Codex could not prepare the Windows sandbox. No message sent.".into());
+            }
+            break;
+        }
+    }
+    startup_wait(stop, deadline)?;
+    write(thread_request(job, dir))
+}
+
 fn exchange(
     core: &Core,
     job: &Job,
@@ -396,7 +477,8 @@ fn exchange(
 ) -> Result<()> {
     let mut events = crate::artifacts::ownership::Events::default();
     let mut cmd = git::hidden(git::binary("codex")?);
-    crate::artifacts::environment(&mut cmd, job);
+    // Declared before Managed so the app server exits before its temp is removed.
+    let _temp = app_server_environment(&mut cmd, job, &core.dir)?;
     cmd.args(["app-server", "--stdio", "-c", "thread_unload_delay_secs=0"])
         .current_dir(dir);
     if job.review.is_some() {
@@ -438,7 +520,8 @@ fn exchange(
         json!({"method":"initialize","id":1,"params":{"clientInfo":{"name":"prism_desktop","title":"Prism","version":env!("CARGO_PKG_VERSION")}}}),
     )?;
     let (mut session, mut turn) = (String::new(), String::new());
-    let started = Instant::now();
+    let mut thread_requested = false;
+    let deadline = Instant::now() + Duration::from_secs(90);
     let mut dirty = false;
     let mut last = Instant::now();
     let notify = || {
@@ -477,9 +560,6 @@ fn exchange(
                 }
                 return Err("Turn stopped. Review files before continuing.".into());
             }
-            if turn.is_empty() && started.elapsed() > Duration::from_secs(90) {
-                return Err("Codex did not start the turn in time.".into());
-            }
             while let Ok((token, allow)) = pipes.rx.try_recv() {
                 let decision = pipes.chat.lock().map_err(err)?.answer(&token, allow);
                 if let Some(msg) = decision {
@@ -492,7 +572,12 @@ fn exchange(
                 last = Instant::now();
                 dirty = false;
             }
-            let msg = match rx.recv_timeout(Duration::from_millis(80)) {
+            let wait = if turn.is_empty() {
+                startup_wait(&pipes.stop, deadline)?
+            } else {
+                Duration::from_millis(80)
+            };
+            let msg = match rx.recv_timeout(wait) {
                 Ok(m) => m?,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => {
@@ -519,11 +604,14 @@ fn exchange(
                 }
                 let result = &msg["result"];
                 match msg["id"].as_u64() {
-                    Some(1) => {
+                    Some(1) if !thread_requested => {
                         send(&mut out, json!({"method":"initialized"}))?;
-                        send(&mut out, thread_request(job, dir))?;
+                        open_thread(job, dir, &pipes.stop, deadline, &rx, |msg| {
+                            send(&mut out, msg)
+                        })?;
+                        thread_requested = true;
                     }
-                    Some(2) if session.is_empty() => {
+                    Some(2) if thread_requested && session.is_empty() => {
                         session = validate(job, dir, result)?;
                         core.change(|d| {
                             let j = d.update(&job.id, "Running", "Working")?;
@@ -537,9 +625,10 @@ fn exchange(
                         }
                         let request = json!({"method":"turn/start","id":3,"params":params});
                         core.before_send(job, &pipes.stop)?;
+                        startup_wait(&pipes.stop, deadline)?;
                         send(&mut out, request)?;
                     }
-                    Some(3) => {
+                    Some(3) if !session.is_empty() => {
                         if let Some(text) = &job.followup {
                             let mut chat = pipes.chat.lock().map_err(err)?;
                             chat.put(&state::id(), "user", text, "", "completed");
