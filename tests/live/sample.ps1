@@ -66,7 +66,8 @@ while($clock.Elapsed.TotalSeconds -lt $Seconds){
     }
   } while($groups.Count -gt $n)
   $previousGroups=$groups
-  $sample=[ordered]@{time=[DateTime]::UtcNow.ToString('o');processes=$groups.Count;appMiB=0;cliMiB=0;engineMiB=0;privateMiB=0;cpu=0;gpuMiB=0;dedicatedMiB=0;workers=0;running=0}
+  $time=if($ProcessCounter){[DateTime]::FromFileTimeUtc([long]$byId[$rootId].Timestamp_Sys100NS)}else{[DateTime]::UtcNow}
+  $sample=[ordered]@{time=$time.ToString('o');processes=$groups.Count;appMiB=0;cliMiB=0;engineMiB=0;privateMiB=0;cpu=0;gpuMiB=0;dedicatedMiB=0;workers=0;running=0}
   $current=@{}
   $details=foreach($id in $groups.Keys){
     $proc=$byId[$id]

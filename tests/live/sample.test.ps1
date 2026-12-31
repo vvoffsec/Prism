@@ -101,11 +101,21 @@ try {
     $counters['Private Bytes'][$key]=@{RawValue=$row.PrivateBytes}
     $counters['% Processor Time'][$key]=@{RawValue=0;Sample=@{TimeStamp100nSec=400}}
   }
-  $source=[pscustomobject]@{ Data=$counters }
-  $source|Add-Member ScriptMethod ReadCategory { $snapshot=$this.Data; $this.Data=@{'ID Process'=@{}}; $snapshot }
+  $source=[pscustomobject]@{ Data=$counters; Calls=0 }
+  $source|Add-Member ScriptMethod ReadCategory {
+    $this.Calls++
+    if($this.Calls -gt 2){return @{'ID Process'=@{}}}
+    if($this.Calls -eq 2){
+      $this.Data['% Processor Time']['phaseone']=@{RawValue=5000000;Sample=@{TimeStamp100nSec=10000400}}
+    }
+    return $this.Data
+  }
   & "$PSScriptRoot/sample.ps1" -Seconds 5 -ProcessCounter $source
   $direct=Import-Csv "$profileDir/load-10.csv"
-  Assert-Equal $direct.Count 4 'one direct sample'
+  Assert-Equal $direct.Count 5 'two direct samples'
+  Assert-Equal $direct[-2].time ([datetime]::FromFileTimeUtc(400).ToString('o')) 'snapshot time'
+  Assert-Equal $direct[-1].time ([datetime]::FromFileTimeUtc(10000400).ToString('o')) 'second snapshot time'
+  Assert-Equal ([Math]::Round([double]$direct[-1].cpu * [Environment]::ProcessorCount, 5)) 50 'half core used'
   Assert-Equal $direct[-1].appMiB 65 'direct snapshot excludes stale child'
   Assert-Equal $direct[-1].privateMiB 130 'direct snapshot private commit'
   Write-Host 'Sampler checks passed.'
