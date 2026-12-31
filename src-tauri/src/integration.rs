@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 
 #[cfg(not(feature = "webview"))]
 pub mod capture;
+#[cfg(not(feature = "webview"))]
+pub mod merge;
 pub mod operations;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +24,31 @@ pub enum Phase {
     Stale,
     Stopped,
     Interrupted,
+    Removed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conflict {
+    pub workers: Vec<String>,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Contribution {
+    // Multiple workers require explicit inspection of the combined hunks.
+    pub workers: Vec<String>,
+    pub tests: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checkout {
+    pub branch: String,
+    pub path: std::path::PathBuf,
+    pub directory: Option<(u64, u64, u64)>,
+    pub commit: String,
+    pub tree: String,
+    pub snapshot: String,
+    pub files: std::collections::BTreeMap<String, Contribution>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +67,7 @@ pub struct Frozen {
     pub commit: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Candidate {
     pub id: String,
     pub project: String,
@@ -63,6 +90,10 @@ pub struct Candidate {
     pub author: Option<Author>,
     #[serde(default)]
     pub frozen: Vec<Frozen>,
+    #[serde(default)]
+    pub checkout: Option<Checkout>,
+    #[serde(default)]
+    pub conflict: Option<Conflict>,
     pub detail: String,
 }
 

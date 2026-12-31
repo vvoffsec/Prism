@@ -294,25 +294,33 @@ pub fn status(wt: &Path, base: &str) -> Result<String> {
 }
 pub fn remove(repo: &Path, wt: &Path, branch: &str) -> Result<()> {
     verify(repo, wt, branch)?;
-    if !run(
-        wt,
-        &[
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--ignored",
-            "--ignore-submodules=none",
-        ],
-    )?
-    .is_empty()
-    {
-        return Err(
-            "Checkout contains modified, untracked or ignored files. Preserve them first.".into(),
-        );
+    let stop = AtomicBool::new(false);
+    Git::new(wt, &stop).remove_clean(repo)
+}
+
+impl Git<'_> {
+    // The caller has verified ownership. Include ignored files immediately
+    // before invoking Git's own non-forced worktree removal.
+    pub(crate) fn remove_clean(&self, repo: &Path) -> Result<()> {
+        if !self
+            .text(&[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--ignored",
+                "--ignore-submodules=none",
+            ])?
+            .is_empty()
+        {
+            return Err(
+                "Checkout contains modified, untracked or ignored files. Preserve them first."
+                    .into(),
+            );
+        }
+        Git::new(repo, self.stop).text(&["worktree", "remove", path(self.dir)?])?;
+        Ok(())
     }
-    run(repo, &["worktree", "remove", path(wt)?])?;
-    Ok(())
 }
 #[cfg(test)]
 mod tests {

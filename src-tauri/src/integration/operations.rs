@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Operation {
     Capture,
+    Build,
+    Inspect,
+    Remove,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +88,8 @@ mod native {
                 intent: None,
                 author: None,
                 frozen: Vec::new(),
+                checkout: None,
+                conflict: None,
                 detail: String::new(),
             })
         }
@@ -148,6 +153,16 @@ mod native {
             }
             let phase = match (op, c.phase) {
                 (Operation::Capture, Phase::Selected) => Phase::Capturing,
+                (Operation::Build, Phase::Combining)
+                    if !c.frozen.is_empty() && c.checkout.is_none() && c.conflict.is_none() =>
+                {
+                    Phase::Combining
+                }
+                (Operation::Inspect | Operation::Remove, phase)
+                    if c.checkout.is_some() && phase != Phase::Removed =>
+                {
+                    phase
+                }
                 _ => return Err("Integration is not ready for this operation.".into()),
             };
             db.check_slot(db.project(&c.project)?)?;
@@ -199,13 +214,26 @@ mod native {
             } else if result.is_err() {
                 (Phase::Failed, result)
             } else {
-                (Phase::Combining, Ok(()))
+                match intent.op {
+                    Operation::Capture => (Phase::Combining, Ok(())),
+                    Operation::Build if c.conflict.is_some() => (Phase::Conflict, Ok(())),
+                    Operation::Build | Operation::Inspect if c.checkout.is_some() => {
+                        (Phase::Inspectable, Ok(()))
+                    }
+                    Operation::Remove => (Phase::Removed, Ok(())),
+                    _ => (Phase::Failed, Err("Missing combined checkout.".into())),
+                }
             };
             let c = db.candidates.get_mut(id).unwrap();
             c.phase = phase;
             c.intent = None;
             c.revision = db.revision;
-            c.detail = outcome.as_ref().err().cloned().unwrap_or_default();
+            c.detail = outcome
+                .as_ref()
+                .err()
+                .cloned()
+                .or_else(|| c.conflict.as_ref().map(|x| x.detail.clone()))
+                .unwrap_or_default();
             db.integrating.remove(id);
             Ok(outcome)
         });

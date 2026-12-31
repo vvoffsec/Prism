@@ -74,11 +74,11 @@ impl Preview {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
-struct Entry {
-    mode: String,
-    blob: String,
+pub(super) struct Entry {
+    pub(super) mode: String,
+    pub(super) blob: String,
 }
-type Tree = BTreeMap<String, Entry>;
+pub(super) type Tree = BTreeMap<String, Entry>;
 
 pub(super) fn object_id(s: &str) -> Result<&str> {
     if !matches!(s.len(), 40 | 64) || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -115,7 +115,7 @@ fn entries(records: &str, index: bool) -> Result<Tree> {
     Ok(out)
 }
 
-fn tree(g: Git, id: &str) -> Result<Tree> {
+pub(super) fn tree(g: Git, id: &str) -> Result<Tree> {
     entries(&g.text(&["ls-tree", "-r", "-z", object_id(id)?])?, false)
 }
 
@@ -352,14 +352,14 @@ pub(super) fn clean(g: Git, c: &Candidate, job: &str, commit: &str) -> Result<()
     Ok(())
 }
 
-fn changed<'a>(a: &'a Tree, b: &'a Tree) -> BTreeSet<&'a String> {
+pub(super) fn changed<'a>(a: &'a Tree, b: &'a Tree) -> BTreeSet<&'a String> {
     a.keys()
         .chain(b.keys())
         .filter(|p| a.get(*p) != b.get(*p))
         .collect()
 }
 
-fn validate_text(bytes: &[u8]) -> Result<&str> {
+pub(super) fn validate_text(bytes: &[u8]) -> Result<&str> {
     if bytes.len() > FILE_LIMIT || bytes.contains(&0) {
         return Err("Binary or over 256 KiB.".into());
     }
@@ -390,7 +390,7 @@ fn content(g: Git, path: &str, entry: &Entry) -> Result<(Vec<u8>, bool)> {
     Ok((normalized.into_bytes(), true))
 }
 
-fn patch(g: Git, from: &str, to: Option<&str>, path: &str) -> Result<String> {
+pub(super) fn patch(g: Git, from: &str, to: Option<&str>, path: &str) -> Result<String> {
     let mut args = vec![
         "diff",
         "--no-ext-diff",
@@ -896,7 +896,7 @@ pub fn freeze(core: &Core, p: &Preview, stop: &AtomicBool) -> Result<Vec<Frozen>
     Ok(frozen)
 }
 
-fn verify_pins(g: Git, c: &Candidate, frozen: &[Frozen]) -> Result<()> {
+pub(super) fn verify_pins(g: Git, c: &Candidate, frozen: &[Frozen]) -> Result<()> {
     for (n, input) in frozen.iter().enumerate() {
         let id = g.text(&["rev-parse", "--verify", &pin(c, n)])?;
         if id != input.commit
