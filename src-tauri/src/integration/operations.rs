@@ -12,6 +12,8 @@ pub enum Operation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Intent {
     pub id: String,
+    #[serde(default)]
+    pub selected: u64,
     pub revision: u64,
     pub op: Operation,
 }
@@ -81,6 +83,8 @@ mod native {
                 phase: Phase::Selected,
                 revision: db.revision,
                 intent: None,
+                author: None,
+                frozen: Vec::new(),
                 detail: String::new(),
             })
         }
@@ -161,6 +165,7 @@ mod native {
             c.phase = phase;
             c.intent = Some(Intent {
                 id: token,
+                selected: expected,
                 revision: c.revision,
                 op,
             });

@@ -7,7 +7,7 @@ use std::{
     path::{Component, Path},
 };
 
-const MAX_FILE: u64 = 256 * 1024;
+pub(crate) const MAX_FILE: u64 = 256 * 1024;
 pub(super) const MAX_PATCH: usize = 96 * 1024;
 
 #[derive(Default)]
@@ -87,7 +87,7 @@ fn checkout(core: &crate::core::Core, id: &str, limit: usize) -> Result<(Snapsho
         return Err("Project changed.".into());
     }
     git::verify(&p.root, &wt, &j.branch())?;
-    read_limit(&wt, &j.base, limit, false)
+    read_limit(&wt, &j.base, limit, false, None)
 }
 fn safe_path(path: &str) -> bool {
     !path.is_empty()
@@ -97,38 +97,52 @@ fn safe_path(path: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_)))
 }
 pub(crate) fn checked(wt: &Path, base: &str) -> Result<Snapshot> {
-    read_limit(wt, base, usize::MAX, true).map(|(s, _)| s)
+    read_limit(wt, base, usize::MAX, true, None).map(|(s, _)| s)
+}
+#[cfg(not(feature = "webview"))]
+pub(crate) fn checked_git(g: git::Git<'_>, base: &str) -> Result<Snapshot> {
+    read_limit(g.dir, base, usize::MAX, true, Some(g)).map(|(s, _)| s)
 }
 #[cfg(test)]
 fn read(wt: &Path, base: &str) -> Result<Snapshot> {
-    read_limit(wt, base, usize::MAX, false).map(|(s, _)| s)
+    read_limit(wt, base, usize::MAX, false, None).map(|(s, _)| s)
 }
-fn read_limit(wt: &Path, base: &str, limit: usize, check: bool) -> Result<(Snapshot, usize)> {
+fn read_limit(
+    wt: &Path,
+    base: &str,
+    limit: usize,
+    check: bool,
+    bounded: Option<git::Git<'_>>,
+) -> Result<(Snapshot, usize)> {
+    let run = |args: &[&str]| match bounded {
+        Some(g) => g.text(args),
+        None => git::run(wt, args),
+    };
     if !matches!(base.len(), 40 | 64) || !base.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Invalid base commit.".into());
     }
     let mut hash = Sha256::new();
     let mut contents = std::collections::BTreeMap::new();
     hash.update(base);
-    let status = git::run(
-        wt,
-        &[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--name-status",
-            "-z",
-            "--find-renames",
-            base,
-            "--",
-        ],
-    )?;
-    let others = git::run(wt, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let status = run(&[
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--name-status",
+        "-z",
+        "--find-renames",
+        base,
+        "--",
+    ])?;
+    let others = run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
     hash.update(status.as_bytes());
     hash.update(others.as_bytes());
     let mut paths = vec![];
     let mut it = status.split_terminator('\0');
     while let Some(kind) = it.next() {
+        if bounded.is_some() && !matches!(kind, "D" | "A" | "M") && !kind.starts_with('R') {
+            return Err("Unsupported Git change.".into());
+        }
         let first = it.next().ok_or("Incomplete Git status.")?;
         let path = if kind.starts_with('R') {
             it.next().ok_or("Missing rename destination.")?
@@ -213,7 +227,7 @@ fn read_limit(wt: &Path, base: &str, limit: usize, check: bool) -> Result<(Snaps
             }
         }
         if !new && kind != "A" && file.omitted.is_empty() {
-            let size = git::run(wt, &["cat-file", "-s", &format!("{base}:{old}")])?
+            let size = run(&["cat-file", "-s", &format!("{base}:{old}")])?
                 .parse::<u64>()
                 .map_err(err)?;
             if size > MAX_FILE {
@@ -255,7 +269,7 @@ fn read_limit(wt: &Path, base: &str, limit: usize, check: bool) -> Result<(Snaps
                 if old != path {
                     args.push(old)
                 }
-                match git::run(wt, &args) {
+                match run(&args) {
                     Ok(s) => format!("{s}\n"),
                     Err(e) if e.contains("utf-8") => {
                         file.omitted = "Non-UTF-8 base".into();

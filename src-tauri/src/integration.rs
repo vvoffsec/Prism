@@ -7,6 +7,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(not(feature = "webview"))]
+pub mod capture;
 pub mod operations;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +22,22 @@ pub enum Phase {
     Stale,
     Stopped,
     Interrupted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Author {
+    pub name: String,
+    pub email: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Frozen {
+    pub worker: String,
+    pub head: String,
+    pub snapshot: String,
+    pub tree: String,
+    pub commit: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -41,6 +59,10 @@ pub struct Candidate {
     pub phase: Phase,
     pub revision: u64,
     pub intent: Option<operations::Intent>,
+    #[serde(default)]
+    pub author: Option<Author>,
+    #[serde(default)]
+    pub frozen: Vec<Frozen>,
     pub detail: String,
 }
 
