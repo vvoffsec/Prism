@@ -2,6 +2,23 @@
 use super::Round;
 
 pub(super) fn request(paths: &[String]) -> String {
+    let example = serde_json::to_string(&vec!["<decision>"; paths.len()]).unwrap();
+    format!(
+        "{}\nFirst line format (replace each placeholder with your own decision, one per path):\n\
+         BALLOT {example}\n\
+         Use exactly one space after BALLOT. Keep the entire array on that same line. Start the review on the next line.",
+        legacy_request(paths)
+    )
+}
+
+pub(super) fn strip_request<'a>(packet: &'a str, paths: &[String]) -> &'a str {
+    packet
+        .strip_suffix(&request(paths))
+        .or_else(|| packet.strip_suffix(&legacy_request(paths)))
+        .unwrap_or(packet)
+}
+
+fn legacy_request(paths: &[String]) -> String {
     let paths = serde_json::to_string(paths).expect("string paths serialize as JSON");
     format!(
         "\n\nEnd of patch. On the first nonblank line write exactly BALLOT followed by one space \
@@ -101,7 +118,18 @@ mod tests {
     fn request_preserves_path_order_and_escapes_names() {
         let prompt = request(&["z,\"".into(), "a".into()]);
         assert!(prompt.contains(r#"["z,\"","a"]"#));
-        assert!(prompt.contains("BALLOT"));
+        assert!(prompt.contains("\nBALLOT [\"<decision>\",\"<decision>\"]\n"));
+        assert!(request(&["a".into()]).contains("\nBALLOT [\"<decision>\"]\n"));
+    }
+
+    #[test]
+    fn strip_only_complete_current_or_saved_reader_instructions() {
+        let paths = ["a".into()];
+        for suffix in [request(&paths), legacy_request(&paths)] {
+            let packet = format!("patch{suffix}");
+            assert_eq!(strip_request(&packet, &paths), "patch");
+            assert_eq!(strip_request(&packet, &["b".into()]), packet);
+        }
     }
 
     #[test]
@@ -147,6 +175,11 @@ mod tests {
     #[test]
     fn require_one_complete_marker_then_a_review() {
         for reply in [
+            "BALLOT\n[\"keep\"]\nOk.",
+            "BALLOT\r\n[\"keep\"]\r\nOk.",
+            "BALLOT [\n\"keep\"]\nOk.",
+            "BALLOT  [\"keep\"]\nOk.",
+            "BALLOT [\"<decision>\"]\nOk.",
             "Intro\nBALLOT [\"keep\"]\nOk.",
             "BALLOT [\"keep\"]\n \n",
             "BALLOT [\"keep\"]\nOk.\n BALLOT [\"hold\"]",

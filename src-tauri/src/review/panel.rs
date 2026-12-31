@@ -528,9 +528,7 @@ pub fn synthesis(core: &Core, lead: &Job) -> Result<String> {
         .filter(|path| round.consensus(path).is_none())
         .collect::<Vec<_>>();
     // Reader formatting instructions can make a planner respond as another reviewer.
-    let packet = packet
-        .strip_suffix(&evidence::request(&round.paths))
-        .unwrap_or(packet);
+    let packet = evidence::strip_request(packet, &round.paths);
     let input = serde_json::json!({
         "packet":packet, "reviewer_replies":replies, "reviewed_paths":round.paths,
         "requires_approval":unresolved
