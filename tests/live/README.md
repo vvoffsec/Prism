@@ -2,16 +2,23 @@
 
 ## Phase 4M interrupted review
 
-Use the qualified engine, weights and evidence paths described below. The first command spends allowance. It permits one reviewer at a time, then one GPT-6 Luna synthesis. It does not commit the patch or run fixes.
+Use the qualified engine, weights and evidence paths described below. The first command sends one review to the local model only and blocks synthesis. It checks the same strict ballot and correction lines used in the full test. The second command spends hosted allowance. It permits one reviewer at a time, then one GPT-6 Luna synthesis. It does not commit the patch or run fixes.
 
 ```powershell
+./tests/live/acceptance.ps1 -Case panel_live -Live -LocalBallot -Engine $engine -Weights $weights -Evidence $evidence
 ./tests/live/acceptance.ps1 -Case panel_live -Live -Recovery -Engine $engine -Weights $weights -Evidence $evidence
 ./tests/live/acceptance.ps1 -Case panel_saved -SavedPanel $runId
 ```
 
 After each real reviewer finishes, the driver drops the Blood window and scheduler and restores the previous database revision in the disposable profile. This simulates losing the final state write after the CLI transcript has been saved. It recreates the host in the same Rust test process, checks original sessions, unchanged transcript bytes and reviewer decisions, then reopens once more before synthesis. A test-only gate rejects duplicate or over-budget sends. A malformed ballot must remain unresolved.
 
-For the second command, use the 32-character run ID printed by the first. This checks the completed fixture at **Awaiting commit** with a zero-send budget and samples idle memory after reopening. It cannot finish a missing model call. For interrupted sends without receipts, changed approvals, shutdown races and planner checkpoints, run the offline Rust tests matching `review::panel::recovery`.
+For the third command, use the 32-character run ID printed by the second. This checks the completed fixture at **Awaiting commit** with a zero-send budget and samples idle memory after reopening. It cannot finish a missing model call. For interrupted sends without receipts, changed approvals, shutdown races and planner checkpoints, run the offline Rust tests matching `review::panel::recovery`.
+
+### Diagnosing Windows memory
+
+Each sample in `load-<pid>.csv` has a matching timestamp in `processes-<pid>.csv` in the disposable QA directory. The latter records process names, IDs, parent IDs, start times, memory counters and accounting group. Match both PID and start time. Sum `workingSetPrivateBytes` for the app group to reproduce the app measurement. The root and UI also report lifetime peak resident bytes when available. This counter includes shared pages. Never sum lifetime peaks as if they happened at the same time.
+
+The recovery report checks the app group against 200 MiB across the entire run, including restarts. It rejects sampling gaps over three seconds. The idle minute still checks all groups together against the 100 MiB mean and 200 MiB spike limits. Run `./tests/live/sample.test.ps1` for simulated Windows PID reuse and `node --test tests/live/report.test.mjs` for the gates.
 
 ## Phase 4L multi-model review
 
