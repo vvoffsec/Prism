@@ -1343,8 +1343,12 @@ impl Desk {
         let author = model_name(&j.route.model);
         let end = log.entries.len().saturating_sub(start);
         let first = end.saturating_sub(36);
+        // Claude saves requests and results as separate tool rows without a
+        // shared ID. A "completed" request may still have a failed result.
+        let separate_results = j.route.cli() == "claude";
         let completed = |e: &crate::chat::Entry| {
-            e.status == "completed" && matches!(e.kind.as_str(), "command" | "tool")
+            e.status == "completed"
+                && (e.kind == "command" || e.kind == "tool" && !separate_results)
         };
         let mut next = first;
         for group in log.entries[first..end].chunk_by(|a, b| completed(a) && completed(b)) {

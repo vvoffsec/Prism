@@ -242,6 +242,40 @@ fn transcript_groups_only_adjacent_successes_on_the_current_page() {
 }
 
 #[test]
+fn claude_tool_requests_and_results_stay_visible_without_double_counting() {
+    let (_dir, c, mut d) = fixture();
+    c.change(|db| {
+        let j = db.update(&d.thread, "Failed", "")?;
+        j.planner = false;
+        j.plan = None;
+        j.route.model = crate::quota::CLAUDE.into();
+        Ok(())
+    })
+    .unwrap();
+    let row = |text: &str, status: &str, detail: &str| {
+        serde_json::json!({"id":id(), "kind":"tool", "status":status,
+            "text":text, "detail":detail, "at":0})
+    };
+    let chat = serde_json::json!({"entries":[
+        row("Read", "completed", "fruit.txt"),
+        row("Output", "completed", "apple"),
+        row("Bash", "completed", "run checks"),
+        row("Output", "failed", "permission denied"),
+    ], "cut":false});
+    let path = c.chat_path(&d.thread).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, chat.to_string()).unwrap();
+    let frame = render(&c, &d);
+    assert!(!frame.data.contains("completed tool calls"));
+    assert!(frame.data.contains("Used\x1fRead") && frame.data.contains("Used\x1fBash"));
+    assert!(frame.data.contains("Failed\x1fOutput"));
+    click(&c, &mut d, "expand:entry-2");
+    click(&c, &mut d, "expand:entry-3");
+    let expanded = render(&c, &d);
+    assert!(expanded.data.contains("run checks") && expanded.data.contains("permission denied"));
+}
+
+#[test]
 fn review_settings_apply_per_git_project_without_an_open_task() {
     let (dir, c, mut d) = fixture();
     d.thread.clear();
