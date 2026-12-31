@@ -125,6 +125,11 @@ mod native {
             }
             Ok(())
         }
+
+        pub fn original_branch(&self, db: &Db) -> Result<String> {
+            self.validate_sources(db)?;
+            Ok(db.job(&self.original)?.branch())
+        }
     }
 
     pub fn select(core: &Host, lead: &str, workers: &[String]) -> Result<String> {

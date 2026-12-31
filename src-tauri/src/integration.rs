@@ -12,6 +12,8 @@ pub mod capture;
 pub mod checks;
 pub mod findings;
 #[cfg(not(feature = "webview"))]
+pub mod github;
+#[cfg(not(feature = "webview"))]
 pub mod merge;
 pub mod operations;
 

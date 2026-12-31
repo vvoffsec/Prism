@@ -95,63 +95,79 @@ impl<'a> Git<'a> {
         if let Some(index) = self.index {
             cmd.env("GIT_INDEX_FILE", index);
         }
-        let mut child = crate::runner::Managed(
-            cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
-                .envs(self.env.iter().copied())
-                .env("GIT_NO_LAZY_FETCH", "1")
-                .env("GIT_LITERAL_PATHSPECS", "1")
-                .env_remove("GIT_PREFIX")
-                .env_remove("GIT_EXTERNAL_DIFF")
-                .env_remove("GIT_DIFF_OPTS")
-                .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
-                .args([
-                    "-c",
-                    "core.splitIndex=false",
-                    "-c",
-                    "core.untrackedCache=false",
-                ])
-                .args(args)
-                .stdin(if input.is_empty() {
-                    Stdio::null()
-                } else {
-                    Stdio::piped()
-                })
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(err)?,
-        );
-        let write = child.0.stdin.take().map(|mut stdin| {
-            let input = input.to_vec();
-            thread::spawn(move || stdin.write_all(&input))
-        });
-        let out = pipe(child.0.stdout.take().unwrap(), cap);
-        let diag = pipe(child.0.stderr.take().unwrap(), 64 * 1024);
-        let start = Instant::now();
-        loop {
-            if self.stop.load(Ordering::Acquire) || start.elapsed() > Duration::from_secs(30) {
-                return Err("Git operation cancelled or timed out.".into());
-            }
-            if write.as_ref().is_none_or(thread::JoinHandle::is_finished)
-                && out.is_finished()
-                && diag.is_finished()
-            {
-                if let Some(status) = child.0.try_wait().map_err(err)? {
-                    let bytes = out.join().map_err(|_| "Git output failed.")??;
-                    diag.join().map_err(|_| "Git diagnostics failed.")??;
-                    if let Some(write) = write {
-                        write
-                            .join()
-                            .map_err(|_| "Git input failed.")?
-                            .map_err(err)?;
-                    }
-                    return Ok((status.code().ok_or("Git stopped unexpectedly.")?, bytes));
-                }
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
+        cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
+            .envs(self.env.iter().copied())
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .env_remove("GIT_PREFIX")
+            .env_remove("GIT_EXTERNAL_DIFF")
+            .env_remove("GIT_DIFF_OPTS")
+            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+            .args([
+                "-c",
+                "core.splitIndex=false",
+                "-c",
+                "core.untrackedCache=false",
+            ])
+            .args(args);
+        bounded(cmd, input, cap, self.stop)
     }
+}
 
+// Both Git and the installed GitHub CLI need cancellable, capped pipes.
+// Command construction stays separate. Only local reads override hooks.
+pub(crate) fn bounded(
+    mut cmd: Command,
+    input: &[u8],
+    cap: usize,
+    stop: &AtomicBool,
+) -> Result<(i32, Vec<u8>)> {
+    if stop.load(Ordering::Acquire) {
+        return Err("Operation cancelled.".into());
+    }
+    let mut child = crate::runner::Managed(
+        cmd.stdin(if input.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(err)?,
+    );
+    let write = child.0.stdin.take().map(|mut stdin| {
+        let input = input.to_vec();
+        thread::spawn(move || stdin.write_all(&input))
+    });
+    let out = pipe(child.0.stdout.take().unwrap(), cap);
+    let diag = pipe(child.0.stderr.take().unwrap(), 64 * 1024);
+    let start = Instant::now();
+    loop {
+        if stop.load(Ordering::Acquire) || start.elapsed() > Duration::from_secs(30) {
+            return Err("Git operation cancelled or timed out.".into());
+        }
+        if write.as_ref().is_none_or(thread::JoinHandle::is_finished)
+            && out.is_finished()
+            && diag.is_finished()
+        {
+            if let Some(status) = child.0.try_wait().map_err(err)? {
+                let bytes = out.join().map_err(|_| "Git output failed.")??;
+                diag.join().map_err(|_| "Git diagnostics failed.")??;
+                if let Some(write) = write {
+                    write
+                        .join()
+                        .map_err(|_| "Git input failed.")?
+                        .map_err(err)?;
+                }
+                return Ok((status.code().ok_or("Git stopped unexpectedly.")?, bytes));
+            }
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+impl Git<'_> {
     pub fn bytes(&self, args: &[&str], input: &[u8], cap: usize) -> Result<Vec<u8>> {
         let (status, bytes) = self.raw(args, input, cap)?;
         if status != 0 {

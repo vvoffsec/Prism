@@ -424,3 +424,13 @@ mod tests {
 
 #[cfg(not(feature = "webview"))]
 pub mod portable;
+
+#[cfg(not(feature = "webview"))]
+pub(crate) fn gh() -> Result<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("ProgramFiles").ok_or("Missing Program Files")?)
+        .join("GitHub CLI/gh.exe");
+    if !path.is_file() {
+        return Err("Install GitHub CLI to verify Prism releases.".into());
+    }
+    Ok(path)
+}
