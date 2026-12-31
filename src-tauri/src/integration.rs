@@ -7,6 +7,43 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub mod operations;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Phase {
+    Selected,
+    Capturing,
+    Combining,
+    Inspectable,
+    Conflict,
+    Failed,
+    Stale,
+    Stopped,
+    Interrupted,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Candidate {
+    pub id: String,
+    pub project: String,
+    pub root: std::path::PathBuf,
+    pub common: std::path::PathBuf,
+    pub lead: String,
+    pub original: String,
+    pub base: String,
+    // The approved scopes also carry the ordered worker IDs.
+    pub scopes: Vec<RepairScope>,
+    pub events: std::collections::BTreeMap<String, u64>,
+    pub sharing: Sharing,
+    pub routing_revision: u64,
+    pub require_review: bool,
+    pub suite: crate::completion::Suite,
+    pub phase: Phase,
+    pub revision: u64,
+    pub intent: Option<operations::Intent>,
+    pub detail: String,
+}
+
 // Ordered from least to most restrictive. Missing history cannot acquire
 // permission from a later ordinary prompt or a model's response.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

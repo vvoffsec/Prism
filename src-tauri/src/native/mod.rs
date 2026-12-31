@@ -297,7 +297,10 @@ fn serve(core: &Host, child: &mut std::process::Child) -> Result<()> {
         if scheduler && due <= Instant::now() {
             due = Instant::now() + Duration::from_secs(5);
             tick(core, now())?;
-            if expiry <= Instant::now() && desk.confirm.is_empty() {
+            if expiry <= Instant::now()
+                && desk.confirm.is_empty()
+                && core.db.lock().map_err(err)?.integrating.is_empty()
+            {
                 expiry = Instant::now() + Duration::from_secs(60);
                 if let Err(e) = crate::artifacts::cleanup::retention::maintain(core) {
                     let _ = core.app.emit("fault", e);
@@ -365,7 +368,7 @@ pub(crate) fn close(core: &Host) -> Result<()> {
             })?;
         }
         for c in core.active.lock().map_err(err)?.values() {
-            c.stop.store(true, Ordering::Relaxed)
+            c.stop.store(true, Ordering::Release)
         }
     }
     while !core.active.lock().map_err(err)?.is_empty()

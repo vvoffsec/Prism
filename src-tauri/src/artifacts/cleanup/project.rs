@@ -399,6 +399,7 @@ fn transfer_checked(
     }
     let (p, j, attempt, item, root) = {
         let db = core.db.lock().map_err(err)?;
+        db.ensure_source_free(job)?;
         let j = db.job(job)?;
         let p = db.project(&j.project)?;
         let root = if p.direct {

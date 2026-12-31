@@ -448,6 +448,7 @@ pub fn eligible(db: &Db, j: &Job, r: &Report) -> Result<()> {
     verified(db, j, r)
 }
 pub(crate) fn verified(db: &Db, j: &Job, r: &Report) -> Result<()> {
+    db.ensure_source_free(&j.id)?;
     if j.state != "Accepted"
         || j.removed
         || j.planner
@@ -504,6 +505,7 @@ fn unique(db: &Db, attempt: &str) -> bool {
 }
 
 fn report_mut<'a>(db: &'a mut Db, id: &str, attempt: &str) -> Result<&'a mut Report> {
+    db.ensure_source_free(id)?;
     db.jobs
         .iter_mut()
         .find(|j| j.id == id)
@@ -520,6 +522,7 @@ pub fn change(core: &Host, id: &str, attempt: &str, restore: bool) -> Result<()>
     }
     let (p, j, r) = {
         let db = core.db.lock().map_err(err)?;
+        db.ensure_source_free(id)?;
         let j = db.job(id)?;
         let r = j
             .observations

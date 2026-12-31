@@ -953,4 +953,4 @@ pub fn wake(core: &Host) -> Result<()> {
     Ok(())
 }
 #[cfg(all(test, not(feature = "webview")))]
-mod tests;
+pub(crate) mod tests;

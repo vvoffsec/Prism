@@ -282,7 +282,7 @@ fn pair(first: &str, second: &str) -> Item {
         after: vec![],
     }
 }
-fn integration_repairs(automatic: bool) -> (Db, String, Vec<String>) {
+pub(crate) fn integration_repairs(automatic: bool) -> (Db, String, Vec<String>) {
     use crate::integration::Sharing;
     let (mut db, mut original, snap) = setup();
     db.revision = 8;

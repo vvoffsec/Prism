@@ -391,19 +391,12 @@ pub fn start_suite(core: &Host, id: &str, suite: Suite, snapshot: &str, head: &s
     let (j, p) = {
         let db = core.db.lock().map_err(err)?;
         let j = db.job(id)?;
-        if j.state != "Review" || j.archived || db.jobs.iter().filter(|j| j.live()).count() >= 4 {
+        if j.state != "Review" || j.archived {
             return Err("Wait for an available slot and a finished patch.".into());
         }
         let p = db.project(&j.project)?;
-        if db
-            .jobs
-            .iter()
-            .filter(|x| x.project == j.project && x.live())
-            .count()
-            >= p.limit
-        {
-            return Err("Project is at its parallel task limit.".into());
-        }
+        db.ensure_source_free(id)?;
+        db.check_slot(p)?;
         (j.clone(), p.clone())
     };
     let wt = core.wt(id)?;
@@ -428,7 +421,8 @@ pub fn start_suite(core: &Host, id: &str, suite: Suite, snapshot: &str, head: &s
         return Err("Private test storage is unavailable.".into());
     }
     core.change(|d| {
-        if d.job(id)?.state != "Review" || d.project(&p.id)?.suite != suite {
+        d.check_slot(d.project(&p.id)?)?;
+        if d.job(id)?.state != "Review" || d.job(id)?.archived || d.project(&p.id)?.suite != suite {
             return Err("Test request changed.".into());
         }
         let task = d.update(id, "Testing", suite.label())?;

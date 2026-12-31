@@ -101,6 +101,12 @@ impl Core {
         })?;
         info
     }
+    // A scheduling fault belongs to the queue, not the result just saved.
+    pub(crate) fn resume_queue(self: &Arc<Self>) {
+        if let Err(e) = self.pump() {
+            let _ = self.app.emit("fault", e);
+        }
+    }
     pub fn pump(self: &Arc<Self>) -> Result<()> {
         let _guard = self.queue.lock().map_err(err)?;
         loop {
@@ -133,9 +139,7 @@ impl Core {
                     let _ = core.record_failure(&id, &c, &e);
                 }
                 core.active.lock().unwrap().remove(&id);
-                if let Err(e) = core.pump() {
-                    let _ = core.app.emit("fault", e);
-                }
+                core.resume_queue();
             });
         }
     }

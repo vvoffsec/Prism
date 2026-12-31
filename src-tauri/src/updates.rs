@@ -103,6 +103,9 @@ impl Db {
         }
         let mut choice = None;
         for name in TARGETS {
+            if name == "Prism" && !self.integrating.is_empty() {
+                continue;
+            }
             let Some(u) = self.updates.get_mut(name) else {
                 continue;
             };
@@ -183,9 +186,7 @@ impl Core {
                 }
                 let _ = core.app.emit("fault", e);
             }
-            if let Err(e) = core.pump() {
-                let _ = core.app.emit("fault", e);
-            }
+            core.resume_queue();
         });
         Ok(())
     }
@@ -392,6 +393,16 @@ mod tests {
         d.jobs[0].state = "Review".into();
         assert!(d.ready(at + QUIET + 1).is_none());
         assert_eq!(d.ready(at + 2 * QUIET).as_deref(), Some("Prism"));
+    }
+    #[test]
+    fn integration_operations_defer_even_an_immediate_replacement() {
+        let mut d = Db::default();
+        d.record_release(offer("Prism"));
+        d.queue_update("Prism", "1.1.0", true).unwrap();
+        d.integrating.insert("candidate".into(), "running".into());
+        assert_eq!(d.ready(now()), None);
+        d.integrating.clear();
+        assert_eq!(d.ready(now()).as_deref(), Some("Prism"));
     }
     #[test]
     fn never_install_unknown_preview_or_downgrade() {

@@ -289,6 +289,11 @@ pub struct Release {
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Db {
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub candidates: HashMap<String, crate::integration::Candidate>,
+    // Live candidate ID -> operation ID. A saved intent is never a live reservation.
+    #[serde(skip)]
+    pub integrating: HashMap<String, String>,
     #[serde(skip)]
     pub closing: bool,
     #[serde(default)]
@@ -386,6 +391,7 @@ impl Db {
         if db.version != 1 {
             return Err("Unsupported state version. Data left intact.".into());
         }
+        crate::integration::operations::recover(&mut db);
         for j in &mut db.jobs {
             for report in &mut j.observations {
                 crate::artifacts::ownership::interrupt(report);
@@ -454,6 +460,7 @@ impl Db {
             .ok_or("Task not found.".into())
     }
     pub fn update(&mut self, id: &str, state: &str, detail: &str) -> Result<&mut Job> {
+        self.ensure_source_free(id)?;
         let j = self
             .jobs
             .iter_mut()
@@ -516,6 +523,38 @@ impl Db {
         self.update(id, to, reason)?.reset = None;
         Ok(())
     }
+    fn integrations(&self) -> impl Iterator<Item = &crate::integration::Candidate> {
+        self.integrating
+            .keys()
+            .filter_map(|id| self.candidates.get(id))
+    }
+    pub fn ensure_source_free(&self, id: &str) -> Result<()> {
+        if self.integrations().any(|c| c.events.contains_key(id)) {
+            return Err("Wait for the integration to finish before changing this task.".into());
+        }
+        Ok(())
+    }
+    fn integrations_in(&self, project: &str) -> usize {
+        self.integrations().filter(|c| c.project == project).count()
+    }
+    pub fn check_slot(&self, project: &Project) -> Result<()> {
+        if self.closing
+            || self.jobs.iter().filter(|j| j.live()).count() + self.integrating.len() >= 4
+        {
+            return Err("Wait for an available task slot.".into());
+        }
+        if self
+            .jobs
+            .iter()
+            .filter(|j| j.live() && j.project == project.id)
+            .count()
+            + self.integrations_in(&project.id)
+            >= project.limit
+        {
+            return Err("Project is at its parallel task limit.".into());
+        }
+        Ok(())
+    }
     pub fn next(&self) -> Option<String> {
         if self.closing {
             return None;
@@ -525,7 +564,7 @@ impl Db {
             return None;
         }
         let live: Vec<_> = self.jobs.iter().filter(|j| j.live()).collect();
-        if live.len() >= 4 {
+        if live.len() + self.integrating.len() >= 4 {
             return None;
         }
         let done: HashSet<_> = self
@@ -544,7 +583,9 @@ impl Db {
                     && (!j.route.local
                         || (self.testing.is_none() && !live.iter().any(|x| x.route.local)))
                     && self.project(&j.project).is_ok_and(|p| {
-                        live.iter().filter(|x| x.project == j.project).count() < p.limit
+                        live.iter().filter(|x| x.project == j.project).count()
+                            + self.integrations_in(&j.project)
+                            < p.limit
                             && (!p.direct
                                 || !live.iter().any(|other| {
                                     self.project(&other.project).is_ok_and(|q| {

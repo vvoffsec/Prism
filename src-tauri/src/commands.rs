@@ -425,6 +425,7 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
             crate::artifacts::ownership::paths(&text)?;
             let redirect = {
                 let d = core.db.lock().map_err(err)?;
+                d.ensure_source_free(&id)?;
                 let j = d.job(&id)?;
                 if j.review.is_some() {
                     return Err("Reviewer sessions are read-only.".into());
@@ -476,11 +477,13 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
         }
         Retry { id } => core.change(|d| d.queue_hold(&id, false))?,
         Archive { id } => core.change(|d| {
+            d.ensure_source_free(&id)?;
             if d.job(&id)?.live() {
                 return Err("Stop this task first.".into());
             }
             let j = d.jobs.iter_mut().find(|j| j.id == id).unwrap();
             j.archived = !j.archived;
+            j.event = d.revision;
             if matches!(j.state.as_str(), "Queued" | "Waiting") {
                 j.reset = None;
                 j.state = "Held".into();
@@ -492,6 +495,7 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
             let _git = core.git.lock().map_err(err)?;
             let (j, p) = {
                 let d = core.db.lock().map_err(err)?;
+                d.ensure_source_free(id)?;
                 let j = d.job(id)?.clone();
                 let p = d.project(&j.project)?.clone();
                 (j, p)
