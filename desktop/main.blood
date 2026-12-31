@@ -15,6 +15,7 @@ enum Msg {
     Sidebar
     Menu(i32)
     Focus(ui.Id)
+    Page(f32)
     Choose
     Click(str)
     Edit(u64, str)
@@ -57,6 +58,7 @@ struct Desktop {
     collapsed: bool = false
     menu: i32 = 0
     nav_open: bool = false
+    page: f32 = 0.0
     testing: bool = false
 }
 fn field(kind: str) -> bool { kind == "field" || kind == "compose" }
@@ -126,6 +128,7 @@ fn on(mut s: Desktop, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
                 }
             }
             .Focus(id) => cmds.focus(id)
+            .Page(dy) => s.page = dy
             .Menu(n) => s.menu = n
             .Sidebar => s.collapsed = !s.collapsed
             .Navigation => s.nav_open = !s.nav_open
@@ -509,6 +512,11 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
     let key = s.rows[i+2]
     let value = s.rows[i+3]
     let area = s.rows[i]
+    if kind=="buttons" && (key=="combine-open" || key=="combine-close") && !s.nav_open && tag(s,"modal")==0 {
+        let step = v.height()*0.6
+        v.key(.PageDown,ui.Mods {},.Page(step))
+        v.key(.PageUp,ui.Mods {},.Page(0.0-step))
+    }
     if kind=="composer" || kind=="history" || kind=="modal" || kind=="child" || kind=="integration" {return}
     if kind=="date" || kind=="send" {return}
     if kind=="release" {
@@ -1014,6 +1022,13 @@ pub fn main() -> u8 {
             }
             // Optional desktop validation hooks are inserted only into a fixture build.
             // FIXTURE_DRIVER
+            if s.page!=0.0 {
+                let dy = s.page
+                s.page = 0.0
+                if scene.field_route(scene.focused()) is .None {
+                    scene.input_with(mut s,.Wheel {x:380.0,y:180.0,dy:dy},draw,on)
+                }
+            }
             if s.action != "" {
                 let bytes = request(s,s.action)
                 if !Wire.send(bytes.view_of()) { return 5 }

@@ -118,6 +118,31 @@ try {
   Assert-Equal ([Math]::Round([double]$direct[-1].cpu * [Environment]::ProcessorCount, 5)) 50 'half core used'
   Assert-Equal $direct[-1].appMiB 65 'direct snapshot excludes stale child'
   Assert-Equal $direct[-1].privateMiB 130 'direct snapshot private commit'
+  $ui=New-PerfRow 20 10 300 'prism-ui#1' 5
+  '{"jobs":[],"candidates":{"one":{"intent":null},"two":{"intent":null}}}' | Set-Content "$profileDir/state.json"
+  $git=New-PerfRow 40 10 500 git 12
+  $console=New-PerfRow 30 20 400 'conhost#7' 1
+  $frames.Enqueue(@($root,$ui,$git))
+  $frames.Enqueue(@($root,$git))
+  $frames.Enqueue(@($root,$ui))
+  $frames.Enqueue(@($root,$ui,$console))
+  & "$PSScriptRoot/sample.ps1" -Seconds 5 -Integration
+  $integration=Import-Csv "$profileDir/load-10.csv"
+  Assert-Equal $integration[-4].running 1 'Git child still active'
+  Assert-Equal $integration[-3].running 1 'missing window'
+  Assert-Equal $integration[-2].running 0 'host and window only'
+  Assert-Equal $integration[-1].running 0 'host, window and UI console only'
+  Assert-Equal $integration[-1].appMiB 66 'window console counts towards memory'
+  $frames.Enqueue(@($root,$ui,(New-PerfRow 61 10 450 codex 0)))
+  $frames.Enqueue(@($root,$ui,(New-PerfRow 62 10 475 llama-server 0)))
+  & "$PSScriptRoot/sample.ps1" -Seconds 5 -Integration
+  $provider=Import-Csv "$profileDir/load-10.csv"
+  Assert-Equal $provider[-2].workers 1 'CLI with zero resident pages'
+  Assert-Equal $provider[-1].workers 1 'engine with zero resident pages'
+  '{"jobs":[],"candidates":{"one":{"intent":{"op":"Capture"}}}}' | Set-Content "$profileDir/state.json"
+  $frames.Enqueue(@($root,$ui))
+  & "$PSScriptRoot/sample.ps1" -Seconds 5 -Integration
+  Assert-Equal (Import-Csv "$profileDir/load-10.csv")[-1].running 1 'active integration'
   Write-Host 'Sampler checks passed.'
 } finally {
   $env:LOCALAPPDATA=$original

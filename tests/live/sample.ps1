@@ -1,4 +1,4 @@
-param([int] $Seconds = 600, [switch]$Blood, [switch]$Native,[string]$Acceptance,[switch]$Probe,[switch]$Cleanup,[switch]$Retention,[switch]$ProjectFiles,[switch]$FileExpiry,[switch]$Panel,$ProcessCounter)
+param([int] $Seconds = 600, [switch]$Blood, [switch]$Native,[string]$Acceptance,[switch]$Probe,[switch]$Cleanup,[switch]$Retention,[switch]$ProjectFiles,[switch]$FileExpiry,[switch]$Panel,$ProcessCounter,[switch]$Integration)
 $ErrorActionPreference='Stop'
 $profileName = if($Native){"dev.prism.nativebatch"}elseif($Blood){'dev.prism.bloodtest'}else{'dev.prism.phaseonetest'}
 $expected = if($Native){"prism"}elseif($Blood){'prism-fixture'}else{'phaseone'}
@@ -12,8 +12,11 @@ $rootProcess=Get-Process -Id $rootId
 $rootStart=$rootProcess.StartTime.ToFileTimeUtc()
 if ($Acceptance){
   $hostPath=$rootProcess.Path
-  if((Split-Path $hostPath) -ne (Resolve-Path "$PSScriptRoot/../../src-tauri/target/release/deps").Path -or
-     (Split-Path $hostPath -Leaf) -notmatch '^prism-[0-9a-f]+\.exe$'){throw 'Release test binary required'}
+  $release=(Resolve-Path "$PSScriptRoot/../../src-tauri/target/release").Path
+  $relative=[IO.Path]::GetRelativePath($release,$hostPath)
+  # Cargo 1.101 places this test in build/prism/<hash>/out instead of deps.
+  if($relative -notmatch '^deps\\prism-[0-9a-f]+\.exe$' -and
+     $relative -notmatch '^build\\prism\\([0-9a-f]{16})\\out\\prism-\1\.exe$'){throw 'Release test binary required'}
 }elseif ($rootProcess.ProcessName -ne $expected) {throw 'Test build required'}
 if ($Native -and $rootProcess.Path -ne (Resolve-Path "$PSScriptRoot/../../src-tauri/target/fixture/prism.exe").Path){throw 'Native fixture required'}
 $path = Join-Path $dir "load-$rootId.csv"
@@ -106,6 +109,20 @@ while($clock.Elapsed.TotalSeconds -lt $Seconds){
   $db=Get-Content -LiteralPath (Join-Path $dir 'state.json') -Raw | ConvertFrom-Json
   $sample.running=@($db.jobs|Where-Object state -in 'Starting','Checking','Approval','Running','Testing').Count
   $sample.workers=@($db.jobs|Where-Object {$_.state -in 'Approval','Running' -and !$_.planner}).Count
+  if($Integration){
+    # Idle permits the release host, its window and the window's console.
+    # Git and project tests can still be running with no provider jobs.
+    $ui=@($details | Where-Object name -Match '^Prism-UI(?:#\d+)?$')
+    $pending=$db.candidates.PSObject.Properties.Value | Where-Object intent
+    $console=@($details | Where-Object {$_.name -match '^conhost(?:#\d+)?$' -and $_.parentPid -eq $ui[0].pid})
+    if($groups.Count -ne (2 + $console.Count) -or $ui.Count -ne 1 -or $pending){
+      $sample.running=[Math]::Max(1,$sample.running)
+    }
+    # A just-started CLI or engine may have zero resident pages.
+    if($details.group -contains 'cli' -or $details.group -contains 'engine'){
+      $sample.workers=[Math]::Max(1,$sample.workers)
+    }
+  }
   if($Panel){
     # Two concurrent reviewer processes alone do not establish parallel repairs.
     $fixes=@($db.jobs | Where-Object { $_.fix_paths -and $_.session -and $_.state -eq 'Running' })

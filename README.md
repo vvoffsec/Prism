@@ -2,7 +2,7 @@
 
 A Windows desktop workspace for coordinating coding tasks in local folders or isolated Git worktrees. Blood renders the native Vellum interface in light or dark mode. Rust owns scheduling, Git, provider subprocesses and saved state. The two executables communicate through private standard I/O pipes.
 
-**Phase 4M preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
+**Phase 4N preview · Windows x64.** Coordinate official Codex, Claude Code and Antigravity subprocesses. Review tasks before dispatch, route locally with rules or optional Kev 4B, and opt in to usage reset checks. This is an independent project. See [validation and memory measurements](VALIDATION.md).
 
 The [native desktop](desktop/) is the default. The [earlier prototype](experiments/blood-live/README.md) and the optional Tauri reference build remain available for comparisons.
 
@@ -36,6 +36,31 @@ To resolve a disagreement, read the original responses, edit the proposed instru
 Keys are exact labels. Different wording for equivalent fixes can require manual review. Matching labels cannot guarantee that descriptions or generated code agree. Prism checks the declared scope and blocks acceptance of out-of-scope changes, but a worker can still edit other files inside its checkout.
 
 Multi-model review uses a hosted planner. For a task without an eligible parent planner, Prism proposes GPT-6 Luna. AI development requires a GPT planner and excludes Claude. Local authors and local-only work stay outside hosted review. Antigravity review requests plan mode, sandboxing and session-specific tool restrictions using [CLI settings](https://antigravity.google/docs/settings/?tab=cli) and [permissions](https://antigravity.google/docs/permissions/). The [live desktop test](VALIDATION.md#live-desktop-check) used lower-cost hosted models and one qualified local profile. Verify provider versions and permissions before using sensitive material.
+
+### Combine fixes on the native desktop
+
+Open **Combined review → Choose fixes** to compare two to four independent repairs from one round against the same original commit. The original and workers must have registered Git worktrees and recorded scopes. Ordinary folders, dependent fixes and older jobs without that evidence stay on their existing paths. Local combination works without a remote, GitHub login or model call.
+
+Use **Page Up** and **Page Down** outside text fields to bring controls into view. **Tab** moves between visible controls and **Enter** activates the focused button.
+
+1. **Preview changes** compares each worker's final files with the original. If staged and working versions differ, the working file wins. Check both versions and opt in to each new file. Ignored files stay out.
+2. **Combine locally** freezes the selected inputs. A conflict stops the attempt. Correct the worker and preview again. A clean result gets a separate checkout and one commit whose only parent is the original. Source branches, files, indexes and worker approvals stay in place. Combining leaves dependents on hold.
+3. **Run tests** shows the command and directory before approval. Choose a configured Node or Cargo suite. For nested Cargo projects, give the tracked manifest relative to the combined checkout. Tests run with your Windows permissions. Publication requires a positive pass count, exit zero, unchanged policy and the same clean checkout. With no suite, you can still inspect locally. Prism retains each attempt's private test scratch under the profile's `scratch` directory.
+4. Open each changed file, read its combined patch and **Confirm remedy**. Check shared edits and changes to tests explicitly. Use **Exclude finding** only for an unrelated hold without shared scope, dependencies or required behavior. The result stays marked partial and the original finding stays open.
+
+**Choose files for review** previews a separate request with the selected current diff and your criteria. Sending needs confirmation. The original panel alone creates no requirement to ask again. Project rules, high risk, audit flags or outstanding review obligations can require fresh independent approval of every combined file. Resolve pending reviews and requested changes first. Advisory opinions and unknown publishers cannot provide independent coverage. Local authors, including Qwen, stay out of hosted review. A local model choice alone still permits separate GitHub consent. Explicit local-only instructions and missing sharing history block publication.
+
+Use a full, non-sparse Git checkout with regular UTF-8 text changes and Git supporting `merge-tree --write-tree`. Links, submodules, binary changes, ambiguous Windows paths, custom filters or merge drivers and unfinished Git operations can block combination. Split changes exceeding 512 paths, 256 KiB per file or patch, or 2 MiB of patches. Review packets are limited to 96 KiB and criteria to 4,000 bytes.
+
+### Share a fixes-only draft
+
+**Review publication** contacts GitHub to check the repository and branch names. The preview supports one non-fork repository on `github.com`, one direct HTTPS destination and a matching fetch URL. SSH, redirects, URL rewrites, credentials in URLs, mirrors and multiple destinations are unsupported. Install GitHub CLI under Program Files and sign in as `vvoffsec` with write access. Git authenticates separately and may use a different identity. The original task branch must already exist there at the exact reviewed commit. Prism never substitutes the default branch.
+
+Check both full commit IDs, the diff, omissions, author, message and draft text. **Push new branch** shares the commit and can start CI. **Open draft PR** separately shares the title and body and may notify others. Merge on GitHub. After edits, refresh the preview before approving.
+
+After stopping or restarting, reopen **Combined changes**. Reinspect the checkout and rerun interrupted tests. If a write is uncertain, choose **Check remote branch** or **Check for existing PR**. These checks read the saved destination, including closed and merged PRs. Prism never repeats an uncertain write automatically. An inconclusive check leaves publication paused. If the target moved, inspect any already shared branch on GitHub and start a new review at the updated commit. External changes can race these checks. Cancellation cannot retract shared data, CI or notifications.
+
+Escape returns to the review. Prism keeps the checkout by default. Before sharing, **Checkout and missing coverage → Remove checkout** asks separately and refuses changed, locked or ignored contents. Local branches, frozen worker snapshots and test scratch remain.
 
 ## Verified completion
 

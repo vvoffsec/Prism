@@ -207,7 +207,7 @@ impl Window {
         if !capture.is_empty() || action.starts_with('@') {
             println!("Driving {action}");
         }
-        data.push_str(&format!("drive\0{action}\0{capture}\0\0"));
+        data.push_str(&format!("drive\0{action}\0{capture}\0{key}\0"));
         if !field.is_empty() {
             assert!(f.inputs.contains_key(field));
             data.push_str(&format!("edit\0\0{field}\0{text}\0"));
@@ -609,6 +609,20 @@ fn panel_ui() {
 #[ignore = "Measure desktop idle after an offline review round"]
 fn panel_idle() {
     run_panel(true);
+}
+
+mod integration;
+
+#[test]
+#[ignore = "Offline combined fixes in the native window"]
+fn integration_ui() -> Result<()> {
+    integration::run(false)
+}
+
+#[test]
+#[ignore = "Measure desktop idle after combining and publishing to a disposable bare fixture"]
+fn integration_idle() -> Result<()> {
+    integration::run(true)
 }
 
 #[cfg(feature = "economy-tests")]

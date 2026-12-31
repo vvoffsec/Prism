@@ -1,8 +1,27 @@
 # Prism validation
 
-Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
+## Phase 4N offline combination
+
+The [Windows fixtures](tests/live/README.md#phase-4n-offline-combination) ran on 31 December 2026 with Prism 0.1.0, PowerShell 7.7.0, Git 2.48.1.windows.1, Rust and Cargo 1.101.0, Node 22.14.0 and Blood 0.0.27 (UI dependency `635fdfc3`). Both the release desktop and instrumented Blood window built. The four named tests (`panel_ui`, `panel_idle`, `integration_ui` and `integration_idle`) passed. Each used one release Rust test host and its own disposable profile. The integration cases enabled `economy-tests` with a zero-send budget. The fixtures ran locally without provider access, model inference or GitHub authentication.
+
+The two-fix case preserved a different staged version in the Qwen worker and took its working file into the combined commit. One real Node test passed. The held third finding stayed open and the result was partial. Explicit local-only policy hid publication even with the same passing evidence. With separate sharing approval, the fixture pushed one candidate branch to a local bare repository. It lost the response and forced a save failure. After reopening the saved database and window, a simulated target change blocked the draft. After restoring that target, the simulated GitHub CLI created a draft before cancellation. A second restart and two checks found that same draft. There was no duplicate push or draft request.
+
+The four-fix local-only case produced a clean merge but failed the Node contract with exit 1. The UI showed no publication action. It paged a 228,000-byte worker file in a frame smaller than 32 KiB. Closing the view cleared its owner and patch text before sampling. This checks view lifetime and subsequent process memory, without tracking individual allocations. Both cases compared source branches, HEADs, index entries, fixture files and saved jobs before and after.
+
+The final `integration_idle` run repeated the workflow with the same UI binary across both restarts. Vellum handled Tab and Enter on the chooser in both rounds. The driver then activated preview, **Combine locally** and **Cancel** by keyboard at 1160 × 720 in dark mode and 1000 × 660 in light mode. Escape returned to the review. In the first round, Page Down and Page Up exercised a scrolled review, with focus, scroll and unfinished text restored. Other actions, including final approvals, used scripted button messages. These checks do not cover physical keyboard mapping or a screen reader.
+
+| Offline case | Idle samples | Mean | Maximum | Largest idle gap | Largest trace gap | Whole-run peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `panel_idle` | 65 | 64.74 MiB | 67.67 MiB | 1.099 s | 1.311 s | 74.80 MiB |
+| `integration_idle` | 93 | 65.01 MiB | 65.03 MiB | 0.791 s | 2.691 s | 91.00 MiB |
+
+The integration host wrote a UTC marker after the last Git, test and simulated publication work. The 60-second gate began 15 seconds later. The private working set included the Rust host, Blood window and its console. Their means were 2.87, 61.16 and 0.98 MiB respectively. The combined mean was 0.81 MiB above the 64.2 MiB Phase 4M live reference, below the strict 100 MiB limit. Different workloads can vary. Every per-process sum matched its aggregate sample. The 91.00 MiB peak during project testing included two Node processes using 24.57 MiB together. No interpolation was used. Sampling can miss short-lived processes.
+
+The older panel gate still starts from the first sample without provider work and can include final Git activity. Its peak included Git and console processes. The integration gate rejects any observed extra child or pending operation from the marker onward, any observed provider or engine, a gap over three seconds or a 200 MiB idle sample.
 
 ## Phase 4M review recovery and Vellum
+
+Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
 ### Follow-up investigation
 

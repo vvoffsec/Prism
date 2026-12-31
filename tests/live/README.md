@@ -1,5 +1,33 @@
 # Opt-in desktop validation
 
+## Phase 4N offline combination
+
+Use PowerShell 7 on Windows x64 with the repository's Node dependencies, Git for Windows, cached Rust dependencies and Blood toolchain. Allow time for repeated Git checks. Run only the named cases.
+
+```powershell
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+node --test tests/live/report.test.mjs
+cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --features economy-tests
+./tests/live/sample.test.ps1
+npm run build
+./desktop/build.ps1 -Fixture -UIOnly
+./tests/live/acceptance.ps1 -Case panel_ui
+./tests/live/acceptance.ps1 -Case panel_idle
+./tests/live/acceptance.ps1 -Case integration_ui
+./tests/live/acceptance.ps1 -Case integration_idle
+```
+
+Both integration cases accept only `-Case`. The harness selects one exact ignored release test with a zero-send budget and requires a fresh driver receipt. Each run creates a separate directory under `%LOCALAPPDATA%\PrismHybridQA\<run>`. Review replies and worker edits are synthetic. The fixture checks final versus staged content, a two-fix partial result, a four-fix failure, keyboard operation, both themes and a large paged patch. It uses real worktrees and a Node suite. The only pushes target a disposable bare repository. A simulated GitHub CLI reports a moved target and an existing draft after interrupted writes. No real GitHub authentication, model inference or live allowance is needed.
+
+The idle case writes `integration-idle.txt` with UTC epoch milliseconds after final Git, suite and simulated transport checks. The host and Blood window stay open. The Windows sampler includes the UI's console in memory. Extra children, a missing UI or pending integration work count as activity. Any provider or engine sample, activity at or after the marker, gaps over three seconds or a short trace fail the report. After 15 seconds settling, the next 60 seconds need at least 30 samples, a mean below 100 MiB and every sample below 200 MiB. Review the matching `processes-<pid>.csv` for active peaks. To replay the report from the repository root with the printed run ID in `$run`, use
+
+```powershell
+$dir="$env:LOCALAPPDATA/PrismHybridQA/$run"
+$driver=Get-Content "$dir/driver.json" -Raw | ConvertFrom-Json
+node tests/live/report.mjs "$dir/load-$($driver.pid).csv" --integration (Get-Content "$dir/integration-idle.txt" -Raw).Trim()
+```
+
 ## Phase 4M interrupted review
 
 Use the qualified engine, weights and evidence paths described below. The first command sends one review to the local model only and blocks synthesis. It checks the same strict ballot and correction lines used in the full test. The second command spends hosted allowance. It permits one reviewer at a time, then one GPT-6 Luna synthesis. It does not commit the patch or run fixes.

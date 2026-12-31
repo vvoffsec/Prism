@@ -6,7 +6,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-function check(t, profile, uiOnly = false, mode = "", engine = 0, overlap = 2) {
+function check(
+  t, profile, uiOnly = false, mode = "", engine = 0, overlap = 2, trace = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), "prism-samples-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "test.csv");
@@ -14,27 +16,28 @@ function check(t, profile, uiOnly = false, mode = "", engine = 0, overlap = 2) {
     "time,processes,appMiB,cliMiB,engineMiB,privateMiB,cpu,gpuMiB,dedicatedMiB,workers,running,repairs",
   ];
   for (let i = uiOnly ? 0 : -3; i <= 75; i++) {
-    const active = uiOnly
-      ? 0
-      : ((mode === "--hosted" ? [1, 2, 3] : [1, 2, 4])[i + 3] ?? 0);
+    const active =
+      uiOnly || mode === "--integration"
+        ? 0
+        : ((mode === "--hosted" ? [1, 2, 3] : [1, 2, 4])[i + 3] ?? 0);
     const app = i < 15 && mode !== "--recovery" ? 300 : profile(i);
     if (app === null) continue;
-    rows.push(
-      [
-        new Date((i + 3) * 1000).toISOString(),
-        7,
-        app,
-        active * 100,
-        active ? engine : 0,
-        350,
-        0,
-        20,
-        0,
-        mode === "--hosted" ? Math.min(active, 2) : active,
-        active,
-        mode === "--panel_live" && active === 2 ? overlap : 0,
-      ].join(","),
-    );
+    const row = [
+      new Date((i + 3) * 1000).toISOString(),
+      7,
+      app,
+      active * 100,
+      active ? engine : 0,
+      350,
+      0,
+      20,
+      0,
+      mode === "--hosted" ? Math.min(active, 2) : active,
+      active,
+      mode === "--panel_live" && active === 2 ? overlap : 0,
+    ];
+    trace.edit?.(i, row);
+    rows.push(row.join(","));
   }
   writeFileSync(file, rows.join("\n"));
   return spawnSync(
@@ -43,10 +46,38 @@ function check(t, profile, uiOnly = false, mode = "", engine = 0, overlap = 2) {
       fileURLToPath(new URL("./report.mjs", import.meta.url)),
       file,
       ...(uiOnly ? ["--ui-only"] : mode ? [mode] : []),
+      ...(trace.marker === undefined ? [] : [String(trace.marker)]),
     ],
     { encoding: "utf8" },
   );
 }
+test("integration measures the minute after the marker and rejects late or provider activity", (t) => {
+  const run = (profile = () => 64.2, trace = {}) =>
+    check(t, profile, false, "--integration", 0, 0, { marker: 3000, ...trace });
+  const valid = run(undefined, {
+    edit(i, row) {
+      if (i < 0) row[10] = 1; // Git active until the completion marker.
+    },
+  });
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.match(valid.stdout, /64\.2/);
+  const atLimit = run(() => 100);
+  assert.notEqual(atLimit.status, 0);
+  assert.notEqual(run((i) => (i === 15 ? 200 : 50)).status, 0);
+  assert.notEqual(run((i) => (i === 75 ? 200 : 50)).status, 0);
+  assert.notEqual(run((i) => (i % 3 === 0 ? 64 : null)).status, 0);
+  assert.notEqual(run((i) => (i > 20 && i < 24 ? null : 55)).status, 0);
+  for (const marker of [undefined, "NaN", "3e3", 4000])
+    assert.notEqual(run(undefined, { marker }).status, 0);
+  for (const [when, column] of [[-1, 3], [-1, 4], [1, 9], [0, 10], [75, 10]]) {
+    const result = run(undefined, {
+      edit(i, row) {
+        if (i === when) row[column] = 1;
+      },
+    });
+    assert.notEqual(result.status, 0);
+  }
+});
 test("100 MiB mean allows short excursions and ignores warm-up and commit", (t) => {
   const r = check(t, (i) => (i % 2 ? 130 : 70));
   assert.equal(r.status, 0, r.stderr);

@@ -1,11 +1,14 @@
 #requires -Version 7
 param(
-    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui','completion_ui','verification','cleanup_ui','cleanup','retention_ui','retention','project_files_ui','project_files','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui','panel_idle','panel_saved','panel_live','ownership','sources','toolchains','auto_files','file_expiry')][string]$Case,
+    [Parameter(Mandatory)][ValidateSet('local','hosted','routing','profiles','capability_check','memory','phase3','local_review','blind_review','observation','artifact_ui','completion_ui','verification','cleanup_ui','cleanup','retention_ui','retention','project_files_ui','project_files','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui','panel_idle','integration_ui','integration_idle','panel_saved','panel_live','ownership','sources','toolchains','auto_files','file_expiry')][string]$Case,
     [switch]$Live, [ValidatePattern('^[a-f0-9]{32}$')][string]$ContinueHosted, [ValidatePattern('^[a-f0-9]{32}$')][string]$SavedPanel,
     [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev, [string]$Evidence, [switch]$Stress, [switch]$Opposed, [switch]$Recovery, [switch]$LocalBallot
 )
 $ErrorActionPreference='Stop'
 $Case=$Case.ToLowerInvariant()
+if($Case -in 'integration_ui','integration_idle' -and $PSBoundParameters.Count -gt 1){
+    throw 'Integration fixtures are offline. Supply only -Case.'
+}
 if($Case -in 'hosted','blind_review','observation','verification','cleanup','retention','project_files','ownership','sources','toolchains','auto_files','file_expiry','panel_live' -and !$Live){throw 'The hosted run uses allowance. Pass -Live to opt in.'}
 if($Opposed -and !$Stress){throw '-Opposed requires -Stress.'}
 if($LocalBallot -and ($Case -ne 'panel_live' -or $Stress -or $Recovery)){throw '-LocalBallot requires -Case panel_live -Live without other panel modes.'}
@@ -58,10 +61,10 @@ try{
         $s.Environment['PRISM_QA_CONTINUE']='1'
         $old=(Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json).pid
     }else{$null=$s.Environment.Remove("PRISM_QA_CONTINUE")}
-    $features=if($Case -in 'hosted','blind_review','verification','sources','panel_live','panel_saved'){'--features economy-tests'}else{''}
+    $features=if($Case -in 'hosted','blind_review','verification','sources','panel_live','panel_saved','integration_ui','integration_idle'){'--features economy-tests'}else{''}
     $s.Arguments="test --offline --locked --release $features --manifest-path src-tauri/Cargo.toml --bin prism native::acceptance::$Case -- --ignored --exact --nocapture"
     $counter=$null
-    if($Recovery -or $Case -eq 'panel_saved'){
+    if($Recovery -or $Case -in 'panel_saved','integration_idle'){
         # Warm up before starting Prism. Localized counters can use the CIM path.
         try{
             $counter=[Diagnostics.PerformanceCounterCategory]::new('Process')
@@ -75,7 +78,7 @@ try{
         }
     }
     $p=[Diagnostics.Process]::Start($s)
-    if ($LocalBallot -or $Case -in 'artifact_ui','completion_ui','cleanup_ui','retention_ui','project_files_ui','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui') {
+    if ($LocalBallot -or $Case -in 'artifact_ui','completion_ui','cleanup_ui','retention_ui','project_files_ui','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui','integration_ui') {
         $p.WaitForExit()
         if($p.ExitCode -or !(Test-Path -LiteralPath "$dir/driver.json")){throw "Desktop test failed or did not start, review $dir"}
         return
@@ -86,14 +89,19 @@ try{
     }
     if($p.HasExited -or !(Test-Path "$dir/driver.json")){throw 'The integration test did not start.'}
     $seconds=if($Case -eq 'panel_live'){2400}else{1500}
-    & "$PSScriptRoot/sample.ps1" -ProcessCounter $counter -Acceptance $run -Seconds $seconds -Panel:($Case -eq 'panel_live') -Probe:($Case -eq 'capability_check') -Cleanup:($Case -eq 'cleanup') -Retention:($Case -eq 'retention') -ProjectFiles:($Case -in 'project_files','ownership','sources','toolchains','auto_files') -FileExpiry:($Case -eq 'file_expiry')
+    & "$PSScriptRoot/sample.ps1" -ProcessCounter $counter -Acceptance $run -Seconds $seconds -Panel:($Case -eq 'panel_live') -Probe:($Case -eq 'capability_check') -Cleanup:($Case -eq 'cleanup') -Retention:($Case -eq 'retention') -ProjectFiles:($Case -in 'project_files','ownership','sources','toolchains','auto_files') -FileExpiry:($Case -eq 'file_expiry') -Integration:($Case -eq 'integration_idle')
     $p.WaitForExit()
     $failed=$p.ExitCode
     $driver=Get-Content "$dir/driver.json" -Raw|ConvertFrom-Json
     if($Case -ne 'routing'){
         # Recovery runs one request at a time through local inference and synthesis, with no repairs.
         $mode=if($Recovery){'--recovery'}elseif($Case -in 'profiles','capability_check','local_review'){'--local'}elseif($Case -in 'memory','phase3','panel_idle','panel_saved'){'--ui-only'}elseif($Case -eq 'blind_review'){'--hosted'}else{"--$Case"}
-        node tests/live/report.mjs "$dir/load-$($driver.pid).csv" $mode
+        if($Case -eq 'integration_idle'){
+            $marker=(Get-Content -LiteralPath "$dir/integration-idle.txt" -Raw).Trim()
+            node tests/live/report.mjs "$dir/load-$($driver.pid).csv" --integration $marker
+        }else{
+            node tests/live/report.mjs "$dir/load-$($driver.pid).csv" $mode
+        }
         if(!$failed -and $LASTEXITCODE){throw 'Memory gate failed.'}
     }
     if($failed){throw "Test failed, review $dir"}
