@@ -685,7 +685,12 @@ fn inspect(core: &Core, c: &Candidate, stop: &AtomicBool) -> Result<Preview> {
     })
 }
 
+#[cfg(test)]
 pub fn preview(core: &Core, id: &str) -> Result<Preview> {
+    preview_with(core, id, &AtomicBool::new(false))
+}
+
+pub fn preview_with(core: &Core, id: &str, stop: &AtomicBool) -> Result<Preview> {
     let c = core
         .db
         .lock()
@@ -697,7 +702,7 @@ pub fn preview(core: &Core, id: &str) -> Result<Preview> {
     if c.phase != Phase::Selected || c.id != id {
         return Err("Select a fresh candidate before previewing.".into());
     }
-    inspect(core, &c, &AtomicBool::new(false))
+    inspect(core, &c, stop)
 }
 
 fn pin(c: &Candidate, n: usize) -> String {

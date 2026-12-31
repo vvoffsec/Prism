@@ -21,6 +21,155 @@ mod integration_view {
     }
 
     #[test]
+    fn changed_original_hides_the_chooser() -> Result<()> {
+        let (_dir, core, mut d) = fixture();
+        let (mut db, lead, workers) = crate::review::panel::tests::integration_repairs(true);
+        d.open(&db.projects[0].id, &lead);
+        let author = db.job(&lead)?.parent.clone();
+        db.revision += 1;
+        db.update(&author, "Review", "")?.evidence = None;
+        assert!(crate::integration::eligible(&db, &lead, &workers).is_err());
+        assert!(!d.view(&core, &db)?.buttons.contains("combine-open"));
+        Ok(())
+    }
+
+    #[test]
+    fn rapid_navigation_bounds_abandoned_previews_and_discards_the_result() -> Result<()> {
+        let f = Fixture::pair()?;
+        let core = &f.core;
+        let mut d = desk(&f);
+        click(core, &mut d, "combine-open");
+        click(core, &mut d, "combine-preview");
+        // Defer the normal host result pump across repeated Escape and reopen.
+        for _ in 0..8 {
+            click(core, &mut d, "combine-close");
+            assert!(
+                d.combining.is_some(),
+                "lost the busy slot while the read could still be running"
+            );
+            click(core, &mut d, "combine-open");
+            assert!(!render(core, &d).buttons.contains("combine-preview"));
+        }
+        let frame = wait(core, &mut d);
+        assert!(frame.buttons.contains("combine-preview"));
+        assert!(!frame.buttons.contains("combine-local"));
+        Ok(())
+    }
+
+    fn sample_combination(contract: &str) -> Result<(Fixture, crate::integration::Candidate)> {
+        let f = Fixture::with_files(
+            &[&["a.txt"], &["b.txt"]],
+            &[("contract.test.cjs", contract)],
+        )?;
+        f.write(0, "a.txt", "first\n");
+        f.write(1, "b.txt", "second\n");
+        f.core.change(|db| {
+            db.projects[0].suite = crate::completion::Suite::Node;
+            let round = db.job(&f.lead)?.round.clone().unwrap();
+            for j in &mut db.jobs {
+                j.sharing = crate::integration::Sharing::NeedsApproval;
+                if let Some(mut s) = j.repair.take() {
+                    j.route.model = if j.id == f.workers[0] {
+                        "gpt-6-luna"
+                    } else {
+                        crate::quota::GEMINI
+                    }
+                    .into();
+                    j.decision.as_mut().unwrap().route = j.route.clone();
+                    s.approval = s.stamp(&round, j)?;
+                    j.repair = Some(s);
+                }
+            }
+            Ok(())
+        })?;
+        let c =
+            crate::integration::merge::integration_merge::combine(&f, &f.capture(&f.preview()?)?)?;
+        Ok((f, c))
+    }
+
+    #[test]
+    fn mixed_publishers_show_independent_and_advisory_paths() -> Result<()> {
+        let (f, _) = sample_combination("")?;
+        let core = &f.core;
+        let mut d = desk(&f);
+        click(core, &mut d, "combine-open");
+        wait(core, &mut d);
+        click(core, &mut d, "combine-review");
+        let frame = render(core, &d);
+        handle(
+            &mut d,
+            &frame,
+            core,
+            &event(&frame, "combine-reader:0", "combine-criteria", "Check both"),
+        )?;
+        let packet = render(core, &d);
+        assert!(packet
+            .data
+            .contains("1 of 2 files eligible for independent review"));
+        assert!(packet.data.contains("Advisory · a.txt"));
+        assert!(packet.data.contains("Independent · b.txt"));
+        assert!(core
+            .db
+            .lock()
+            .unwrap()
+            .jobs
+            .iter()
+            .all(|j| j.candidate.is_none()));
+        Ok(())
+    }
+
+    #[test]
+    fn untracked_suite_output_preserves_inspection_evidence_and_stale_history() -> Result<()> {
+        let (f,c)=sample_combination("require('node:test')('write',()=>require('node:fs').writeFileSync('new.txt','keep'))\n")?;
+        let core = &f.core;
+        let mut d = desk(&f);
+        click(core, &mut d, "combine-open");
+        wait(core, &mut d);
+        click(core, &mut d, "combine-tests");
+        wait(core, &mut d);
+        click(core, &mut d, "combine-yes");
+        click(core, &mut d, "combine-close");
+        wait(core, &mut d);
+        let path = &c.checkout.as_ref().unwrap().path;
+        assert_eq!(
+            fs::read_to_string(path.join("new.txt")).map_err(err)?,
+            "keep"
+        );
+        click(core, &mut d, "combine-open");
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while d.combining.is_some() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(25));
+            d.receive_integration(core);
+        }
+        d.message.clear();
+        let blocked = render(core, &d);
+        assert!(blocked.data.contains(path.to_str().unwrap()));
+        assert!(blocked.data.contains("node --test --test-reporter=tap"));
+        assert!(blocked.data.contains("Checkout verification failed"));
+        assert!(blocked.data.contains("Unverified"));
+        for key in [
+            "combine-tests",
+            "combine-review",
+            "combine-remove",
+            "combine-push",
+        ] {
+            assert!(!blocked.buttons.contains(key));
+        }
+        click(core, &mut d, "combine-close");
+        core.change(|db| {
+            db.update(&c.original, "Review", "")?.evidence = None;
+            Ok(())
+        })?;
+        click(core, &mut d, "combine-open");
+        let historical = render(core, &d);
+        assert!(historical.data.contains(path.to_str().unwrap()));
+        assert!(!historical.buttons.contains("combine-new"));
+        assert!(d.combining.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn choose_once_only_in_the_current_round_and_restore_the_review() -> Result<()> {
         let (_dir, core, mut d) = fixture();
         let (mut db, lead, _) = crate::review::panel::tests::integration_repairs(true);

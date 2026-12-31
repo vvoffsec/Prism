@@ -54,7 +54,15 @@ enum Approval {
 }
 pub(super) struct Pending {
     label: &'static str,
+    // This token belongs to transient reads. Approved operations use the
+    // separate, durable reservation and its explicit stop control.
+    left: Arc<AtomicBool>,
     rx: mpsc::Receiver<Result<Update>>,
+}
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.left.store(true, Ordering::Release);
+    }
 }
 enum Update {
     Preview(capture::Preview),
@@ -75,12 +83,7 @@ fn attempts<'a>(db: &'a Db, lead: &Job) -> Vec<&'a Candidate> {
     let mut saved: Vec<_> = db
         .candidates
         .values()
-        .filter(|c| {
-            c.lead == lead.id
-                && c.project == lead.project
-                && c.base == lead.base
-                && c.phase != Phase::Selected
-        })
+        .filter(|c| c.lead == lead.id && c.project == lead.project && c.phase != Phase::Selected)
         .collect();
     saved.sort_by_key(|c| std::cmp::Reverse(c.revision));
     saved
@@ -88,21 +91,15 @@ fn attempts<'a>(db: &'a Db, lead: &Job) -> Vec<&'a Candidate> {
 
 impl Frame {
     pub(super) fn integration_entry(&mut self, db: &Db, lead: &Job) {
-        if panel::integration_source(db, lead).is_err()
-            || lead.removed
-            || !matches!(lead.state.as_str(), "Proposed" | "Dispatched")
-            || lead.round.as_ref().and_then(|r| r.checked_event).is_none()
-        {
-            return;
-        }
         let saved = attempts(db, lead);
         if !saved.is_empty() {
             self.button("combine-open", "Combined changes");
-        } else if workers(db, lead)
-            .filter(|j| j.repair.is_some())
-            .take(2)
-            .count()
-            == 2
+        } else if local::source(db, lead).is_ok()
+            && workers(db, lead)
+                .filter(|j| j.repair.is_some())
+                .take(2)
+                .count()
+                == 2
         {
             self.button("combine-open", "Choose fixes");
         }
@@ -216,12 +213,17 @@ fn operate(
     saved(core, &c.id)
 }
 
-fn inspect(core: &Host, c: &Candidate) -> Result<Update> {
-    let stop = AtomicBool::new(false);
-    let (snapshot, problem) = match checks::inspect(core, c, &stop) {
+fn inspect(core: &Host, c: &Candidate, stop: &AtomicBool) -> Result<Update> {
+    if stop.load(Ordering::Acquire) {
+        return Ok(Update::Done);
+    }
+    let (snapshot, problem) = match checks::inspect(core, c, stop) {
         Ok(snap) => (snap, None),
-        Err(reason) => (merge::inspect(core, c)?, Some(reason)),
+        Err(reason) => (merge::inspect_with(core, c, stop)?, Some(reason)),
     };
+    if stop.load(Ordering::Acquire) {
+        return Ok(Update::Done);
+    }
     let db = core.db.lock().map_err(err)?.clone();
     let suggested = reader::suggest(&db, c, &snapshot, &BTreeSet::new());
     Ok(Update::Inspected(
@@ -237,7 +239,11 @@ fn inspect(core: &Host, c: &Candidate) -> Result<Update> {
 impl Desk {
     pub(super) fn close_integration(&mut self) {
         self.integration = None;
-        self.combining = None;
+        // Keep the slot until the worker exits, including when Escape races
+        // delivery. Reopening must not spawn a second set of Git processes.
+        if let Some(work) = &self.combining {
+            work.left.store(true, Ordering::Release);
+        }
         self.fields.retain(|k, _| !k.starts_with("combine-"));
         self.confirm.clear();
     }
@@ -246,22 +252,32 @@ impl Desk {
         &mut self,
         core: &Host,
         label: &'static str,
-        work: impl FnOnce(&Host) -> Result<Update> + Send + 'static,
+        work: impl FnOnce(&Host, &AtomicBool) -> Result<Update> + Send + 'static,
     ) -> Result<()> {
         if self.combining.is_some() {
             return Err("Please wait for this operation.".into());
         }
         let core = core.clone();
         let (tx, rx) = mpsc::channel();
+        let left = Arc::new(AtomicBool::new(false));
+        let read_stop = left.clone();
         thread::Builder::new()
             .name("combined-changes".into())
             .spawn(move || {
-                if tx.send(work(&core)).is_ok() {
+                let result = work(&core, &read_stop);
+                if tx
+                    .send(if read_stop.load(Ordering::Acquire) {
+                        Ok(Update::Done)
+                    } else {
+                        result
+                    })
+                    .is_ok()
+                {
                     core.app.dirty.store(true, Ordering::Release);
                 }
             })
             .map_err(err)?;
-        self.combining = Some(Pending { label, rx });
+        self.combining = Some(Pending { label, rx, left });
         Ok(())
     }
 
@@ -272,7 +288,11 @@ impl Desk {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(_) => Err("Operation interrupted. Inspect the checkout.".into()),
         };
+        let stale = work.left.load(Ordering::Acquire);
         self.combining = None;
+        if stale {
+            return;
+        }
         if let Err(reason) = self.apply_integration(core, result) {
             self.message = reason;
         }
@@ -337,7 +357,7 @@ impl Desk {
         let id = j.id.clone();
         let event = j.event;
         let disposition = disposition.to_owned();
-        self.background(core, "Checking the combined checkout…", move |core| {
+        self.background(core, "Checking the combined checkout…", move |core, _| {
             capture::recheck(core, &c)?;
             let snapshot = merge::inspect(core, &c)?;
             core.change(|db| {
@@ -375,10 +395,9 @@ impl Desk {
             let v = self.integration.as_ref().ok_or(CHANGED)?;
             return core.stop(&v.id);
         }
-        if self.combining.is_some() {
+        if self.combining.is_some() && op != "combine-open" {
             return Err("Please wait for this operation.".into());
         }
-        panel::integration_source(db, lead)?;
         if matches!(op, "combine-open" | "combine-new" | "combine-attempt") {
             let saved = attempts(db, lead);
             let c = match op {
@@ -386,13 +405,23 @@ impl Desk {
                 "combine-attempt" => Some(*saved.iter().find(|c| c.id == arg).ok_or(CHANGED)?),
                 _ => None,
             };
+            if c.is_none() {
+                local::source(db, lead)?;
+            }
             self.close_integration();
             self.integration = Some(c.map_or_else(|| View::select(db, lead), View::loaded));
-            if let Some(c) = c.filter(|c| c.phase == Phase::Inspectable && c.intent.is_none()) {
+            if let Some(c) = c.filter(|c| {
+                self.combining.is_none()
+                    && c.phase == Phase::Inspectable
+                    && c.intent.is_none()
+                    && c.validate_sources(db).is_ok()
+            }) {
                 let c = c.clone();
-                return self.background(core, "Checking the combined checkout…", move |core| {
-                    inspect(core, &c)
-                });
+                return self.background(
+                    core,
+                    "Checking the combined checkout…",
+                    move |core, left| inspect(core, &c, left),
+                );
             }
             return Ok(());
         }
@@ -425,9 +454,11 @@ impl Desk {
                     Some(c) => c.id.clone(),
                     None => operations::select(core, &lead.id, &v.workers)?,
                 };
-                return self.background(core, "Reading final working files…", move |core| {
-                    capture::preview(core, &id).map(Update::Preview)
-                });
+                return self.background(
+                    core,
+                    "Reading final working files…",
+                    move |core, left| capture::preview_with(core, &id, left).map(Update::Preview),
+                );
             }
             "combine-file" => {
                 v.page = 0;
@@ -469,16 +500,20 @@ impl Desk {
             "combine-inspect" => {
                 let c = db.candidates.get(&v.id).ok_or(CHANGED)?.clone();
                 *v = View::loaded(&c);
-                return self.background(core, "Checking the combined checkout…", move |core| {
-                    let c = if c.phase != Phase::Inspectable {
-                        operate(core, &c, Operation::Inspect, |c, stop| {
-                            merge::inspect_with(core, c, stop).map(drop)
-                        })?
-                    } else {
-                        c
-                    };
-                    inspect(core, &c)
-                });
+                return self.background(
+                    core,
+                    "Checking the combined checkout…",
+                    move |core, left| {
+                        let c = if c.phase != Phase::Inspectable {
+                            operate(core, &c, Operation::Inspect, |c, stop| {
+                                merge::inspect_with(core, c, stop).map(drop)
+                            })?
+                        } else {
+                            c
+                        };
+                        inspect(core, &c, left)
+                    },
+                );
             }
             "combine-tests" => {
                 let c = v.current(db)?.clone();
@@ -487,7 +522,7 @@ impl Desk {
                     .get("combine-manifest")
                     .filter(|s| !s.is_empty())
                     .cloned();
-                return self.background(core, "Checking the test command…", move |_| {
+                return self.background(core, "Checking the test command…", move |_, _| {
                     let command = checks::preview(&c, manifest.as_deref().map(Path::new))?;
                     Ok(Update::Ask(c.revision, Approval::Test(command)))
                 });
@@ -578,7 +613,7 @@ impl Desk {
             Approval::Combine => {
                 let preview = v.preview.take().filter(|p| p.ready()).ok_or(CHANGED)?;
                 *v = View::loaded(&c);
-                self.background(core, "Combining fixes locally…", move |core| {
+                self.background(core, "Combining fixes locally…", move |core, left| {
                     let c = operate(core, &c, Operation::Capture, |_, stop| {
                         capture::freeze(core, &preview, stop).map(drop)
                     })?;
@@ -588,30 +623,34 @@ impl Desk {
                     if c.phase == Phase::Conflict {
                         return Ok(Update::Done);
                     }
-                    inspect(core, &c)
+                    inspect(core, &c, left)
                 })
             }
             Approval::Test(command) => {
                 *v = View::loaded(&c);
-                self.background(core, "Running project tests…", move |core| {
+                self.background(core, "Running project tests…", move |core, left| {
                     let manifest = command.manifest.clone();
                     let c = operate(core, &c, Operation::Test(command), |c, stop| {
                         checks::run(core, c, manifest.as_deref().map(Path::new), stop).map(drop)
                     })?;
-                    inspect(core, &c)
+                    inspect(core, &c, left)
                 })
             }
             Approval::Remove => {
                 *v = View::loaded(&c);
-                self.background(core, "Checking ownership and contents…", move |core| {
-                    operate(core, &c, Operation::Remove, |c, _| {
-                        merge::remove_checkout(core, c)
-                    })?;
-                    Ok(Update::Done)
-                })
+                self.background(
+                    core,
+                    "Checking ownership and contents…",
+                    move |core, _| {
+                        operate(core, &c, Operation::Remove, |c, _| {
+                            merge::remove_checkout(core, c)
+                        })?;
+                        Ok(Update::Done)
+                    },
+                )
             }
             Approval::Decision(decision) => {
-                self.background(core, "Checking the combined diff…", move |core| {
+                self.background(core, "Checking the combined diff…", move |core, _| {
                     capture::recheck(core, &c)?;
                     if merge::inspect(core, &c)?.id != decision.snapshot {
                         return Err(CHANGED.into());
@@ -625,13 +664,13 @@ impl Desk {
             }
             Approval::Send(job) => {
                 v.reviewing = false;
-                self.background(core, "Checking the approved request…", move |core| {
+                self.background(core, "Checking the approved request…", move |core, _| {
                     reader::enqueue(core, &job)?;
                     Ok(Update::Done)
                 })
             }
             Approval::Retry(id) => {
-                self.background(core, "Looking for a verified answer…", move |core| {
+                self.background(core, "Looking for a verified answer…", move |core, _| {
                     panel::recovery::retry(core, &c.id, &id)?;
                     Ok(Update::Done)
                 })
@@ -644,16 +683,19 @@ impl Desk {
     pub(super) fn render_integration(&self, f: &mut Frame, db: &Db) -> Result<()> {
         let v = self.integration.as_ref().ok_or(CHANGED)?;
         let lead = db.job(&self.thread)?;
-        let (original, _) = panel::integration_source(db, lead)?;
+        let saved = db
+            .candidates
+            .get(&v.id)
+            .filter(|c| c.project == lead.project && c.lead == lead.id);
+        let (original, base) = if let Some(c) = saved {
+            (db.job(&c.original)?, &c.base)
+        } else {
+            (local::source(db, lead)?.0, &lead.base)
+        };
         f.text(
             "label",
-            format!(
-                "Target · {}  ·  {}",
-                original.branch(),
-                clip(&lead.base, 10)
-            ),
+            format!("Target · {}  ·  {}", original.branch(), clip(base, 10)),
         );
-        let saved = db.candidates.get(&v.id);
         if let Some(c) = saved {
             if let Some(o) = &c.checkout {
                 f.text(
@@ -666,7 +708,14 @@ impl Desk {
             }
         }
         if let Some(work) = &self.combining {
-            f.text("note", work.label);
+            f.text(
+                "note",
+                if work.left.load(Ordering::Acquire) {
+                    "Finishing the previous operation…"
+                } else {
+                    work.label
+                },
+            );
         }
         if let Some(intent) = saved.and_then(|c| c.intent.as_ref()) {
             if matches!(intent.op, Operation::Test(_)) {
@@ -678,6 +727,19 @@ impl Desk {
         }
         if self.combining.is_some() {
             return Ok(());
+        }
+        // Old rounds remain available for inspecting saved evidence. They
+        // cannot authorize a new selection, a fresh test or a review.
+        if let Some(c) = saved {
+            if let Err(reason) = c.validate_sources(db) {
+                f.text("warn", reason);
+                f.unverified(c);
+                if local::source(db, lead).is_ok() {
+                    f.button("combine-new", "Change selection");
+                }
+                f.history(db, lead, &c.id);
+                return Ok(());
+            }
         }
         if self.confirm == "combine-yes" {
             let consent = v.consent.as_ref().ok_or(CHANGED)?;
@@ -707,6 +769,7 @@ impl Desk {
         if let (Some(c), Some(report)) = (saved, &v.report) {
             if c.revision != report.revision && c.checkout.is_some() && c.phase != Phase::Removed {
                 f.text("warn", CHANGED);
+                f.unverified(c);
                 f.button("*combine-inspect", "Inspect checkout");
                 return Ok(());
             }
@@ -729,6 +792,7 @@ impl Desk {
             }
             self.checked_files(f, db, c, v, report)?;
         } else if c.checkout.is_some() {
+            f.unverified(c);
             f.button("*combine-inspect", "Inspect checkout");
         } else {
             f.text(
@@ -786,6 +850,7 @@ impl Desk {
         }
         if let Some(reason) = &report.problem {
             f.text("warn", reason);
+            f.unverified(c);
             f.button("*combine-inspect", "Check again");
         } else {
             f.text("good", "Built-in checks passed");
@@ -895,25 +960,14 @@ impl Desk {
             },
         );
         if v.details {
-            f.text("copy", checkout.path.to_string_lossy());
-            f.text("mono", &checkout.commit);
-            if let Some(check) = &c.check {
-                f.command(&check.command);
-                f.text(
-                    "note",
-                    format!(
-                        "{} passed · exit {:?} · {}",
-                        check.count,
-                        check.exit,
-                        view::stamp(check.started)
-                    ),
-                );
+            if report.problem.is_none() {
+                f.saved_evidence(c);
             }
             for path in checkout.files.keys().filter(|p| !covered.contains(*p)) {
                 f.text("note", format!("Needs independent coverage · {path}"));
             }
             f.button("combine-inspect", "Inspect again");
-            if !pending {
+            if !pending && report.problem.is_none() {
                 f.button("combine-remove", "Remove checkout…");
             }
         }
@@ -1104,22 +1158,7 @@ impl View {
                 f.text("warn", format!("On hold · {} · {detail}", t.title));
             }
         }
-        let saved = attempts(db, lead);
-        if !saved.is_empty() {
-            f.text("label", "Saved combinations");
-        }
-        for c in saved {
-            let commit = c
-                .checkout
-                .as_ref()
-                .map_or_else(|| clip(&c.id, 10), |o| clip(&o.commit, 10));
-            f.link(
-                &format!("combine-attempt:{}", c.id),
-                &commit,
-                &format!("{:?} · {} repairs", c.phase, c.scopes.len()),
-                false,
-            );
-        }
+        f.history(db, lead, "");
         Ok(())
     }
 
@@ -1193,6 +1232,47 @@ impl View {
 }
 
 impl Frame {
+    fn history(&mut self, db: &Db, lead: &Job, except: &str) {
+        let saved = attempts(db, lead);
+        if saved.iter().any(|c| c.id != except) {
+            self.text("label", "Saved combinations");
+        }
+        for c in saved.into_iter().filter(|c| c.id != except) {
+            let commit = c
+                .checkout
+                .as_ref()
+                .map_or_else(|| clip(&c.id, 10), |o| clip(&o.commit, 10));
+            self.link(
+                &format!("combine-attempt:{}", c.id),
+                &commit,
+                &format!("{:?} · {} repairs", c.phase, c.scopes.len()),
+                false,
+            );
+        }
+    }
+
+    fn unverified(&mut self, c: &Candidate) {
+        self.text(
+            "warn",
+            "Unverified · Saved evidence only. Check the local files before continuing.",
+        );
+        self.saved_evidence(c);
+    }
+
+    fn saved_evidence(&mut self, c: &Candidate) {
+        if let Some(o) = &c.checkout {
+            self.text("copy", o.path.to_string_lossy());
+            self.text("mono", &o.commit);
+        }
+        if let Some(check) = &c.check {
+            self.command(&check.command);
+            self.text(
+                "note",
+                format!("{} · {}", view::stamp(check.started), check.summary),
+            );
+        }
+    }
+
     fn file(&mut self, key: &str, path: &str, status: &str, open: bool) {
         self.line();
         let action = format!("combine-file:{key}");
@@ -1383,24 +1463,34 @@ impl Consent {
                         ),
                     );
                 }
-                let independent = !publisher.is_empty()
-                    && req
-                        .publishers
-                        .values()
-                        .all(|p| !p.contains("") && !p.contains(publisher));
+                let independent = |names: &BTreeSet<String>| {
+                    !publisher.is_empty()
+                        && !names.is_empty()
+                        && !names.contains("")
+                        && !names.contains(publisher)
+                };
+                let eligible = req
+                    .publishers
+                    .values()
+                    .filter(|names| independent(names))
+                    .count();
                 f.text(
                     "label",
-                    if independent {
-                        "Eligible for independent review"
-                    } else {
-                        "Advisory · Publisher shared or unknown"
-                    },
+                    format!(
+                        "{eligible} of {} files eligible for independent review",
+                        review.files.len()
+                    ),
                 );
                 for (path, names) in &req.publishers {
+                    let status = if independent(names) {
+                        "Independent"
+                    } else {
+                        "Advisory"
+                    };
                     f.text(
                         "mono",
                         format!(
-                            "{path} · {}",
+                            "{status} · {path} · {}",
                             names
                                 .iter()
                                 .map(|n| if n.is_empty() { "Unknown" } else { n.as_str() })

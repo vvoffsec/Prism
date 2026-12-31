@@ -203,16 +203,7 @@ fn committed(job: &Job, head: &str) -> bool {
     })
 }
 
-pub fn eligible(db: &Db, lead: &str, workers: &[String]) -> Result<Vec<RepairScope>> {
-    if !(2..=4).contains(&workers.len())
-        || workers
-            .iter()
-            .enumerate()
-            .any(|(i, id)| workers[..i].contains(id))
-    {
-        return Err("Choose two to four distinct repairs.".into());
-    }
-    let lead = db.job(lead)?;
+pub(crate) fn source<'a>(db: &'a Db, lead: &Job) -> Result<(&'a Job, &'a crate::state::Project)> {
     let (author, project) = panel::integration_source(db, lead)?;
     let round = lead.round.as_ref().ok_or("Missing review round.")?;
     let checked = round
@@ -233,6 +224,21 @@ pub fn eligible(db: &Db, lead: &str, workers: &[String]) -> Result<Vec<RepairSco
     {
         return Err("Review the original task at the checked commit again.".into());
     }
+    Ok((author, project))
+}
+
+pub fn eligible(db: &Db, lead: &str, workers: &[String]) -> Result<Vec<RepairScope>> {
+    if !(2..=4).contains(&workers.len())
+        || workers
+            .iter()
+            .enumerate()
+            .any(|(i, id)| workers[..i].contains(id))
+    {
+        return Err("Choose two to four distinct repairs.".into());
+    }
+    let lead = db.job(lead)?;
+    let (author, project) = source(db, lead)?;
+    let round = lead.round.as_ref().ok_or("Missing review round.")?;
     let mut scopes = Vec::with_capacity(workers.len());
     for job in db.jobs.iter().filter(|job| workers.contains(&job.id)) {
         if scopes.iter().any(|s: &RepairScope| s.worker == job.id) {
