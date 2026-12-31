@@ -1144,7 +1144,11 @@ impl Desk {
         }
         let project = db.project(&j.project)?;
         if !project.direct {
-            f.review_rounds(db, j, project);
+            if let Some(round) = &j.round {
+                f.combined_review(db, j, round, self.page);
+            } else {
+                f.review_rounds(db, j, project);
+            }
         }
         if j.planner {
             f.line();
@@ -1153,7 +1157,7 @@ impl Desk {
                 f.text(
                     "label",
                     if j.round.is_some() {
-                        "Combined review"
+                        "Combined review · Planner’s interpretation"
                     } else {
                         "Project brief"
                     },
@@ -1402,6 +1406,17 @@ impl Desk {
         }
         Ok(())
     }
+    pub(super) fn approval_stamp(
+        &self,
+        j: &Job,
+        items: &[Item],
+        decisions: &[Decision],
+    ) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let data = serde_json::to_vec(&(&j.id, j.event, items, decisions, &self.attachments))
+            .map_err(err)?;
+        Ok(format!("{:x}", Sha256::digest(data)))
+    }
     fn batch(&self, f: &mut Frame, j: &Job, db: &Db) -> Result<()> {
         f.batch_id = j.id.clone();
         let (items, choices) = self.items(j)?;
@@ -1518,24 +1533,38 @@ impl Desk {
             f.zone = "bottom";
         }
         if f.decisions.len() == items.len() && f.decisions.iter().all(|d| d.blocked.is_none()) {
-            use sha2::{Digest, Sha256};
-            let stamp = format!(
-                "{:x}",
-                Sha256::digest(
-                    serde_json::to_vec(&(&f.decisions, &self.attachments)).map_err(err)?
-                )
-            );
+            let stamp = self.approval_stamp(j, &items, &f.decisions)?;
+            let conflicted = j.round.as_ref().is_some_and(|r| r.conflicted());
             if self.confirm == format!("risk:{stamp}") {
-                f.text(
-                    "warn",
-                    "High risk. Verify the instructions, destination and checkout before dispatch.",
-                );
+                if conflicted {
+                    f.text("warn", "Resolve conflicting or incomplete reviews before confirming. Check the original replies and verify that the tasks reflect your decision.");
+                }
+                if f.decisions.iter().any(|d| d.risk_level == "high") {
+                    f.text(
+                        "warn",
+                        "High risk. Verify the instructions, destination and checkout before dispatch.",
+                    );
+                }
                 f.row(&[
-                    (&format!("*risk:{stamp}"), "Confirm high-risk tasks"),
+                    (
+                        &format!("*risk:{stamp}"),
+                        if conflicted {
+                            "Confirm resolution and start"
+                        } else {
+                            "Confirm high-risk tasks"
+                        },
+                    ),
                     ("dismiss", "Cancel"),
                 ])
             } else {
-                f.button(&format!("*approve:{stamp}"), "Approve and start")
+                f.button(
+                    &format!("*approve:{stamp}"),
+                    if conflicted {
+                        "Resolve reviews…"
+                    } else {
+                        "Approve and start"
+                    },
+                )
             }
         } else {
             f.text("warn", "Resolve blocked routes before dispatch.");

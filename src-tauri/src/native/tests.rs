@@ -305,6 +305,7 @@ fn review_round_requires_confirmation_and_links_individual_opinions() {
     let lead = d.thread.clone();
     let f = render(&c, &d);
     assert!(f.buttons.contains("review-cancel"));
+    assert!(!f.data.contains("Unresolved reviews"));
     assert!(f.buttons.contains(&format!("thread:{author}")));
     let db = c.db.lock().unwrap().clone();
     let members = &db.job(&lead).unwrap().round.as_ref().unwrap().members;
@@ -329,8 +330,82 @@ fn review_round_requires_confirmation_and_links_individual_opinions() {
     .unwrap();
     let f = render(&c, &d);
     assert!(f.buttons.contains("review-check-commit") && f.data.contains("Fix the fruit."));
+    assert!(f.data.contains("Planner’s interpretation"));
+    assert!(f
+        .data
+        .contains("Local · Finch · Missing or invalid decision"));
     click(&c, &mut d, "review-cancel");
     assert_eq!(c.db.lock().unwrap().job(&lead).unwrap().state, "Stopped");
+}
+#[test]
+fn review_decisions_are_paged_and_conflicts_require_confirmation_even_at_low_risk() {
+    let (_dir, c, mut d) = fixture();
+    let members = [id(), id()];
+    let paths: Vec<_> = (1..=9).map(|i| format!("file{i}.txt")).collect();
+    c.change(|db| {
+        let mut round: crate::review::panel::Round = serde_json::from_value(serde_json::json!({
+            "members": members, "paths": paths, "automatic": false, "ai": false,
+            "snapshot": "patch", "content": "content", "revision": 1, "settings": {}
+        }))
+        .unwrap();
+        for (member, model) in members.iter().zip(["gpt-6-luna", "gemini-helium-low"]) {
+            db.jobs.push(Job {
+                id: member.clone(),
+                project: d.project.clone(),
+                route: Route {
+                    model: model.into(),
+                    ..Default::default()
+                },
+                state: "Answered".into(),
+                ..Default::default()
+            });
+            round
+                .ballots
+                .insert(member.clone(), vec!["keep".into(); paths.len()]);
+        }
+        db.jobs[0].round = Some(round);
+        Ok(())
+    })
+    .unwrap();
+    let f = render(&c, &d);
+    assert!(f.data.contains("file1.txt · All reviewers · keep"));
+    assert!(!f.data.contains("file9.txt") && !f.data.contains("Unresolved reviews"));
+    c.change(|db| {
+        let round = db.jobs[0].round.as_mut().unwrap();
+        round.ballots.get_mut(&members[0]).unwrap()[8] = "fix:trim".into();
+        round.ballots.get_mut(&members[1]).unwrap()[8] = "hold".into();
+        Ok(())
+    })
+    .unwrap();
+    assert!(render(&c, &d).data.contains("Unresolved reviews"));
+    click(&c, &mut d, "older");
+    let f = render(&c, &d);
+    assert!(f.data.contains("file9.txt · Unresolved"));
+    assert!(f.data.contains("1 · Hosted · GPT-6 Luna · fix:trim"));
+    assert!(f.data.contains("2 · Hosted · Gemini Helium Low · hold"));
+    assert_eq!(f.decisions[0].risk_level, "low");
+    let approve = f
+        .buttons
+        .iter()
+        .find(|k| k.starts_with("approve:"))
+        .unwrap();
+    click(&c, &mut d, approve);
+    let f = render(&c, &d);
+    assert!(f
+        .data
+        .contains("Resolve conflicting or incomplete reviews before confirming"));
+    assert!(!f.data.contains("High risk."));
+    let confirm = f.buttons.iter().find(|k| k.starts_with("risk:")).unwrap();
+    c.change(|db| {
+        db.update(&d.thread, "Proposed", "Revised plan")?;
+        Ok(())
+    })
+    .unwrap();
+    let msg = event(&f, confirm, "", "");
+    assert!(handle(&mut d, &f, &c, &msg)
+        .unwrap_err()
+        .contains("Refresh"));
+    assert_eq!(c.db.lock().unwrap().jobs.len(), 3);
 }
 #[test]
 fn model_names_are_for_display_only() {

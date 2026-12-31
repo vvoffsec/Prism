@@ -1,6 +1,6 @@
 use super::*;
 
-const AUTOMATIC: &str = "Apply current model rules to start up to four independent low- or medium-risk fixes on reviewed files. One round in separate checkouts, with no automatic merge. Risky or overlapping work needs approval.";
+const AUTOMATIC: &str = "Apply current model rules to start up to four independent low- or medium-risk fixes in separate checkouts, with no automatic merge. All reviewers must agree on the fix for each affected file. Risky or overlapping work needs approval.";
 
 fn destination(db: &Db, route: &Route) -> String {
     if route.local {
@@ -215,36 +215,92 @@ pub(super) fn confirmation(f: &mut Frame, db: &Db, batch: &panel::Batch) -> Resu
 }
 
 impl Frame {
+    fn review_decisions(&mut self, round: &panel::Round, reviewers: &[String], page: usize) {
+        const PAGE: usize = 8;
+        let paths = round.paths();
+        let start = page * PAGE;
+        self.text("label", "Reviewer decisions by file");
+        if round.conflicted() {
+            self.text("warn", "Unresolved reviews · Check conflicting, held or missing decisions in the original replies.");
+        }
+        for (index, path) in paths.iter().enumerate().skip(start).take(PAGE) {
+            if let Some(decision) = round.consensus(path) {
+                self.text("body", format!("{path} · All reviewers · {decision}"));
+                continue;
+            }
+            self.text("warn", format!("{path} · Unresolved"));
+            for (id, name) in round.members.iter().zip(reviewers) {
+                let decision = round
+                    .ballots
+                    .get(id)
+                    .and_then(|votes| votes.get(index))
+                    .map_or("Missing or invalid decision", String::as_str);
+                self.text("note", format!("{name} · {}", clip(decision, 52)));
+            }
+        }
+        if paths.len() > PAGE {
+            self.text(
+                "note",
+                format!(
+                    "Files {}–{} of {}",
+                    start + 1,
+                    (start + PAGE).min(paths.len()),
+                    paths.len()
+                ),
+            );
+            if start > 0 {
+                self.button("newer", "Previous files");
+            }
+            if start + PAGE < paths.len() {
+                self.button("older", "Next files");
+            }
+        }
+    }
+
+    pub(in crate::native) fn combined_review(
+        &mut self,
+        db: &Db,
+        j: &Job,
+        round: &panel::Round,
+        page: usize,
+    ) {
+        self.button(&format!("thread:{}", j.parent), "Original task");
+        self.text("label", "Reviewers · Open original replies");
+        let mut reviewers = Vec::new();
+        for (index, member) in round.members.iter().enumerate() {
+            let number = index + 1;
+            if let Ok(reader) = db.job(member) {
+                let name = format!("{number} · {}", destination(db, &reader.route));
+                self.link(&format!("thread:{member}"), &name, &reader.state, false);
+                reviewers.push(name);
+            } else {
+                let name = format!("{number} · Reviewer unavailable");
+                self.text("warn", &name);
+                reviewers.push(name);
+            }
+        }
+        if j.state != "Collecting" && (j.plan.is_some() || !round.ballots.is_empty()) {
+            self.review_decisions(round, &reviewers, page);
+        }
+        match j.state.as_str() {
+            "Collecting" => self.button("review-cancel", "Cancel combined review"),
+            "Awaiting commit" => {
+                self.text("note", if round.automatic {
+                    "Commit the reviewed changes in the original checkout. Eligible fixes start when Prism finds a match. After a restart, choose Check commit."
+                } else {
+                    "Commit the reviewed changes in the original checkout, then check the commit to review proposed fixes."
+                });
+                self.row(&[
+                    ("review-check-commit", "Check commit"),
+                    ("review-cancel", "Cancel pending fixes"),
+                ]);
+            }
+            _ => {}
+        }
+    }
+
     pub(in crate::native) fn review_rounds(&mut self, db: &Db, j: &Job, p: &Project) {
-        if let Some(round) = &j.round {
-            self.button(&format!("thread:{}", j.parent), "Original task");
-            self.text("label", "Reviewers");
-            for member in &round.members {
-                if let Ok(reader) = db.job(member) {
-                    self.link(
-                        &format!("thread:{member}"),
-                        &destination(db, &reader.route),
-                        &reader.state,
-                        false,
-                    );
-                }
-            }
-            match j.state.as_str() {
-                "Collecting" => self.button("review-cancel", "Cancel combined review"),
-                "Awaiting commit" => {
-                    self.text("note", if round.automatic {
-                        "Commit the reviewed changes in the original checkout. Eligible fixes start when Prism finds a match. After a restart, choose Check commit."
-                    } else {
-                        "Commit the reviewed changes in the original checkout, then check the commit to review proposed fixes."
-                    });
-                    self.row(&[
-                        ("review-check-commit", "Check commit"),
-                        ("review-cancel", "Cancel pending fixes"),
-                    ]);
-                }
-                _ => {}
-            }
-        } else if !j.planner && j.review.is_none() {
+        if !j.planner && j.review.is_none() {
             let mut pending = false;
             for lead in db
                 .jobs

@@ -258,12 +258,17 @@ impl Desk {
                 })?;
             }
             "approve" | "risk" => {
-                let (items, choices) = self.items(db.job(&id)?)?;
+                let job = db.job(&id)?;
+                let (items, choices) = self.items(job)?;
                 let expected = f.decisions.clone();
-                if choices.len() != expected.len() || expected.is_empty() {
+                if choices.len() != expected.len()
+                    || expected.is_empty()
+                    || self.approval_stamp(job, &items, &expected)? != arg
+                {
                     return Err("Refresh the route preview".into());
                 }
-                if expected.iter().any(|d| d.risk_level == "high")
+                if (expected.iter().any(|d| d.risk_level == "high")
+                    || job.round.as_ref().is_some_and(|r| r.conflicted()))
                     && (op != "risk" || confirm != format!("risk:{arg}"))
                 {
                     self.confirm = format!("risk:{arg}");
