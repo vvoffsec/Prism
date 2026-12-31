@@ -419,52 +419,64 @@ fn startup_wait(stop: &AtomicBool, deadline: Instant) -> Result<Duration> {
     Ok(left.min(Duration::from_millis(80)))
 }
 
+fn prepare_workspace(
+    dir: &Path,
+    startup_wait: &impl Fn() -> Result<Duration>,
+    rx: &mpsc::Receiver<Result<Value>>,
+    write: &mut impl FnMut(Value) -> Result<()>,
+) -> Result<()> {
+    let cmd = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or("Missing absolute Windows directory.")?
+        .join(r"System32\cmd.exe");
+    write(json!({"method":"command/exec","id":6,"params":{
+        "command":[git::path(&cmd)?,"/d","/c","exit 0"],"cwd":dir,
+        "sandboxPolicy":{"type":"workspaceWrite"},"timeoutMs":10000
+    }}))?;
+    loop {
+        let msg = match rx.recv_timeout(startup_wait()?) {
+            Ok(msg) => msg?,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => return Err("Codex disconnected during sandbox setup.".into()),
+        };
+        if msg["method"].is_string() && msg.get("id").is_none() {
+            continue;
+        }
+        if msg["id"] != 6
+            || msg.get("method").is_some()
+            || !msg["error"].is_null()
+            || msg["result"]["exitCode"].as_i64() != Some(0)
+        {
+            return Err("Codex could not prepare the Windows sandbox. No message sent.".into());
+        }
+        return Ok(());
+    }
+}
+
 fn open_thread(
     job: &Job,
     dir: &Path,
-    stop: &AtomicBool,
-    deadline: Instant,
+    gate: &Mutex<()>,
+    startup_wait: impl Fn() -> Result<Duration>,
     rx: &mpsc::Receiver<Result<Value>>,
     mut write: impl FnMut(Value) -> Result<()>,
+    abort: impl FnOnce(),
 ) -> Result<()> {
     if job.review.is_none() {
-        let cmd = std::env::var_os("SystemRoot")
-            .map(std::path::PathBuf::from)
-            .filter(|root| root.is_absolute())
-            .ok_or("Missing absolute Windows directory.")?
-            .join(r"System32\cmd.exe");
         let _setup = loop {
-            let wait = startup_wait(stop, deadline)?;
-            match SANDBOX_SETUP.try_lock() {
+            let wait = startup_wait()?;
+            match gate.try_lock() {
                 Ok(guard) => break guard,
                 Err(std::sync::TryLockError::WouldBlock) => thread::sleep(wait),
                 Err(e) => return Err(err(e)),
             }
         };
-        write(json!({"method":"command/exec","id":6,"params":{
-            "command":[git::path(&cmd)?,"/d","/c","exit 0"],"cwd":dir,
-            "sandboxPolicy":{"type":"workspaceWrite"},"timeoutMs":10000
-        }}))?;
-        loop {
-            let msg = match rx.recv_timeout(startup_wait(stop, deadline)?) {
-                Ok(msg) => msg?,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(_) => return Err("Codex disconnected during sandbox setup.".into()),
-            };
-            if msg["method"].is_string() && msg.get("id").is_none() {
-                continue;
-            }
-            if msg["id"] != 6
-                || msg.get("method").is_some()
-                || !msg["error"].is_null()
-                || msg["result"]["exitCode"].as_i64() != Some(0)
-            {
-                return Err("Codex could not prepare the Windows sandbox. No message sent.".into());
-            }
-            break;
-        }
+        // A cancelled or timed-out command may still be provisioning. Reap
+        // its server before letting the next workspace enter setup.
+        prepare_workspace(dir, &startup_wait, rx, &mut write).inspect_err(|_| abort())?;
     }
-    startup_wait(stop, deadline)?;
+    startup_wait()?;
     write(thread_request(job, dir))
 }
 
@@ -522,6 +534,7 @@ fn exchange(
     let (mut session, mut turn) = (String::new(), String::new());
     let mut thread_requested = false;
     let deadline = Instant::now() + Duration::from_secs(90);
+    let wait_for_startup = || startup_wait(&pipes.stop, deadline);
     let mut dirty = false;
     let mut last = Instant::now();
     let notify = || {
@@ -573,7 +586,7 @@ fn exchange(
                 dirty = false;
             }
             let wait = if turn.is_empty() {
-                startup_wait(&pipes.stop, deadline)?
+                wait_for_startup()?
             } else {
                 Duration::from_millis(80)
             };
@@ -606,9 +619,18 @@ fn exchange(
                 match msg["id"].as_u64() {
                     Some(1) if !thread_requested => {
                         send(&mut out, json!({"method":"initialized"}))?;
-                        open_thread(job, dir, &pipes.stop, deadline, &rx, |msg| {
-                            send(&mut out, msg)
-                        })?;
+                        open_thread(
+                            job,
+                            dir,
+                            &SANDBOX_SETUP,
+                            wait_for_startup,
+                            &rx,
+                            |msg| send(&mut out, msg),
+                            || {
+                                let _ = app.0.kill();
+                                let _ = app.0.wait();
+                            },
+                        )?;
                         thread_requested = true;
                     }
                     Some(2) if thread_requested && session.is_empty() => {
@@ -625,7 +647,7 @@ fn exchange(
                         }
                         let request = json!({"method":"turn/start","id":3,"params":params});
                         core.before_send(job, &pipes.stop)?;
-                        startup_wait(&pipes.stop, deadline)?;
+                        wait_for_startup()?;
                         send(&mut out, request)?;
                     }
                     Some(3) if !session.is_empty() => {

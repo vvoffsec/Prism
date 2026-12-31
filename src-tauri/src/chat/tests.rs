@@ -45,6 +45,8 @@ fn codex_setup_precedes_writable_threads_and_excludes_reviewers() {
     let dir = Path::new(r"C:\Test project");
     let deadline = Instant::now() + Duration::from_secs(5);
     let stop = AtomicBool::new(false);
+    let gate = Mutex::new(());
+    let wait = || startup_wait(&stop, deadline);
     let cmd =
         std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
     assert!(cmd.is_absolute());
@@ -59,10 +61,19 @@ fn codex_setup_precedes_writable_threads_and_excludes_reviewers() {
             tx.send(Ok(json!({"id":6,"result":{"exitCode":0}})))
                 .unwrap();
             let mut sent = vec![];
-            open_thread(&job, dir, &stop, deadline, &rx, |msg| {
-                sent.push(msg);
-                Ok(())
-            })
+            open_thread(
+                &job,
+                dir,
+                &gate,
+                wait,
+                &rx,
+                |msg| {
+                    assert_eq!(gate.try_lock().is_err(), msg["method"] == "command/exec");
+                    sent.push(msg);
+                    Ok(())
+                },
+                || panic!("aborted successful setup"),
+            )
             .unwrap();
             assert_eq!(
                 sent,
@@ -77,12 +88,20 @@ fn codex_setup_precedes_writable_threads_and_excludes_reviewers() {
         }
     }
     job.review = Some(Default::default());
-    let _busy = SANDBOX_SETUP.lock().unwrap();
+    let _busy = gate.lock().unwrap();
     let mut sent = vec![];
-    open_thread(&job, dir, &stop, deadline, &mpsc::channel().1, |msg| {
-        sent.push(msg);
-        Ok(())
-    })
+    open_thread(
+        &job,
+        dir,
+        &gate,
+        wait,
+        &mpsc::channel().1,
+        |msg| {
+            sent.push(msg);
+            Ok(())
+        },
+        || panic!("aborted a reviewer"),
+    )
     .unwrap();
     assert_eq!(sent, [thread_request(&job, dir)]);
 }
@@ -101,53 +120,71 @@ fn codex_setup_stops_before_thread_on_any_unconfirmed_exit() {
         tx.send(Ok(response)).unwrap();
         drop(tx);
         let mut sent = vec![];
+        let gate = Mutex::new(());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut reaped = false;
         let result = open_thread(
             &Job::default(),
             Path::new(r"C:\work"),
-            &AtomicBool::new(false),
-            Instant::now() + Duration::from_secs(5),
+            &gate,
+            || startup_wait(&AtomicBool::new(false), deadline),
             &rx,
             |msg| {
                 sent.push(msg["method"].clone());
                 Ok(())
             },
+            || {
+                assert!(gate.try_lock().is_err());
+                reaped = true;
+            },
         );
-        assert!(result.is_err());
+        assert!(result.is_err() && reaped);
         assert_eq!(sent, ["command/exec"]);
     }
 }
 
 #[test]
-fn codex_setup_can_be_stopped_with_the_request_outstanding() {
+fn codex_setup_cancellation_reaps_the_server_before_unlocking() {
     let stop = AtomicBool::new(false);
+    let gate = Mutex::new(());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut reaped = false;
     let (_tx, rx) = mpsc::channel();
     let result = open_thread(
         &Job::default(),
         Path::new(r"C:\work"),
-        &stop,
-        Instant::now() + Duration::from_secs(5),
+        &gate,
+        || startup_wait(&stop, deadline),
         &rx,
         |msg| {
             assert_eq!(msg["method"], "command/exec");
-            assert!(SANDBOX_SETUP.try_lock().is_err());
+            assert!(gate.try_lock().is_err());
             stop.store(true, Ordering::Relaxed);
             Ok(())
         },
+        || {
+            assert!(gate.try_lock().is_err());
+            reaped = true;
+        },
     );
     assert!(result.unwrap_err().contains("Stopped"));
+    assert!(reaped && gate.try_lock().is_ok());
 }
 
 #[test]
 fn codex_setup_waiters_honor_stop_and_existing_deadline() {
-    let _busy = SANDBOX_SETUP.lock().unwrap();
+    let gate = Mutex::new(());
+    let _busy = gate.lock().unwrap();
     for (cancel, delay) in [(true, 5000), (false, 10)] {
+        let deadline = Instant::now() + Duration::from_millis(delay);
         let result = open_thread(
             &Job::default(),
             Path::new(r"C:\work"),
-            &AtomicBool::new(cancel),
-            Instant::now() + Duration::from_millis(delay),
+            &gate,
+            || startup_wait(&AtomicBool::new(cancel), deadline),
             &mpsc::channel().1,
             |_| panic!("setup overlapped another workspace"),
+            || panic!("waiter has no command to abort"),
         );
         assert!(result
             .unwrap_err()
