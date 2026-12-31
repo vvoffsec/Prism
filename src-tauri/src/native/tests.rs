@@ -3,19 +3,23 @@ mod integration_view {
     use super::*;
     use crate::integration::{capture::integration_capture::Fixture, Phase};
 
-    fn desk(f: &Fixture) -> Desk {
+    pub(super) fn desk(f: &Fixture) -> Desk {
         let mut d = Desk::default();
         d.open(&f.core.db.lock().unwrap().projects[0].id, &f.lead);
         d
     }
 
-    fn wait(core: &Host, d: &mut Desk) -> Frame {
+    pub(super) fn finish(core: &Host, d: &mut Desk) {
         let deadline = Instant::now() + Duration::from_secs(300);
         while d.combining.is_some() {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(25));
             d.receive_integration(core);
         }
+    }
+
+    pub(super) fn wait(core: &Host, d: &mut Desk) -> Frame {
+        finish(core, d);
         assert!(d.message.is_empty(), "{}", d.message);
         render(core, d)
     }
@@ -375,6 +379,210 @@ mod integration_view {
         assert!(blocked.data.contains("Stopped tests"));
         assert!(!blocked.buttons.contains("combine-tests"));
         assert!(!blocked.buttons.contains("combine-push"));
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "live-fixtures"))]
+mod integration_publication_view {
+    use super::{
+        integration_view::{desk, finish, wait},
+        *,
+    };
+    use crate::integration::{
+        github::integration_destination::setup,
+        publish::integration_publication::{page, Offline},
+        Sharing,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn gated_preview_separate_consent_and_recovery() -> Result<()> {
+        let (f, c, target, _) = setup()?;
+        let core = &f.core;
+        let fake = Arc::new(Offline::new(
+            &f.repo,
+            core.dir.join("bare.git"),
+            &target.branch,
+            &c.base,
+        )?);
+        let writes = || *fake.pushes.lock().unwrap() + fake.creates.lock().unwrap().len();
+        let mut d = desk(&f);
+        let open = |d: &mut Desk| {
+            click(core, d, "combine-open");
+            d.integration.as_mut().unwrap().transport = Some(fake.clone());
+            wait(core, d)
+        };
+        let local = open(&mut d);
+        assert!(local
+            .data
+            .contains(&format!("Only eligible target · {}", target.branch)));
+        assert!(
+            local.buttons.contains("combine-publication"),
+            "{}",
+            local.data
+        );
+        let mut db = core.db.lock().unwrap().clone();
+        db.candidates.get_mut(&c.id).unwrap().check = None;
+        assert!(!d.view(core, &db)?.buttons.contains("combine-publication"));
+        let candidate = db.candidates.get_mut(&c.id).unwrap();
+        candidate.check = c.check.clone();
+        candidate.sharing = Sharing::LocalOnly;
+        assert!(!d.view(core, &db)?.buttons.contains("combine-publication"));
+
+        click(core, &mut d, "combine-publication");
+        click(core, &mut d, "combine-stop-publication");
+        let stopped = wait(core, &mut d);
+        assert!(!stopped.buttons.contains("combine-push"));
+        fake.response.lock().unwrap()["data"]["viewer"]["login"] = json!("wrong");
+        click(core, &mut d, "combine-publication");
+        finish(core, &mut d);
+        assert!(std::mem::take(&mut d.message).contains("account"));
+        assert!(!render(core, &d).buttons.contains("combine-push"));
+        fake.response.lock().unwrap()["data"]["viewer"]["login"] = json!("vvoffsec");
+        click(core, &mut d, "combine-publication");
+        let preview = wait(core, &mut d);
+        let author = c.author.as_ref().unwrap();
+        let checkout = c.checkout.as_ref().unwrap();
+        for detail in [
+            "vvoffsec/Prism",
+            &target.branch,
+            &c.base,
+            &checkout.branch,
+            &checkout.commit,
+            &author.email,
+            &author.message,
+            "c.txt",
+            "CI",
+        ] {
+            assert!(preview.data.contains(detail), "{detail}");
+        }
+        assert!(!preview.buttons.contains("combine-draft"));
+        click(core, &mut d, "combine-file:0");
+        let file = render(core, &d);
+        assert!(file.data.contains("module.exports"), "{}", file.data);
+        let edited = "Fix the two checks";
+        let request = event(&file, "combine-push", "combine-title", edited);
+        assert!(handle(&mut d, &file, core, &request)
+            .unwrap_err()
+            .contains("changed"));
+        assert!(!render(core, &d).buttons.contains("combine-push"));
+        let form = render(core, &d);
+        handle(
+            &mut d,
+            &form,
+            core,
+            &event(&form, "combine-publication", "combine-body", ""),
+        )?;
+        finish(core, &mut d);
+        assert!(std::mem::take(&mut d.message).contains("plain title"));
+        let fix = render(core, &d);
+        assert_eq!(fix.inputs["combine-body"], "");
+        assert!(!fix.buttons.contains("combine-push"));
+        handle(
+            &mut d,
+            &fix,
+            core,
+            &event(
+                &fix,
+                "combine-publication",
+                "combine-body",
+                "First line\nSecond line",
+            ),
+        )?;
+        let current = wait(core, &mut d);
+        assert_eq!(current.inputs["combine-title"], edited);
+        assert_eq!(current.inputs["combine-body"], "First line\nSecond line");
+        let writes_after_preview = writes();
+        assert_eq!(writes_after_preview, 0);
+        let backup = core.dir.join("state.previous.json");
+        *fake.fail_save.lock().unwrap() = Some(backup.clone());
+        click(core, &mut d, "combine-push");
+        finish(core, &mut d);
+        assert!(!std::mem::take(&mut d.message).is_empty());
+        let after_push = render(core, &d);
+        let writes_after_push = writes();
+        assert_eq!(writes_after_push, 1);
+        assert!(!after_push.buttons.contains("combine-push"));
+        assert!(after_push.data.contains("Check remote branch"));
+        click(core, &mut d, "combine-close");
+        std::fs::remove_dir(backup).map_err(err)?;
+        *core.db.lock().unwrap() = Db::open(&core.dir)?;
+        let restored = open(&mut d);
+        assert!(!restored.buttons.contains("combine-publication"));
+        let moved = "d".repeat(40);
+        let set_base = |oid: &str| {
+            fake.response.lock().unwrap()["data"]["repository"]["base"]["target"]["oid"] =
+                json!(oid)
+        };
+        set_base(&moved);
+        click(core, &mut d, "combine-check");
+        let changed = wait(core, &mut d);
+        for value in ["Branch shared", &moved, &c.base] {
+            assert!(changed.data.contains(value), "{value}");
+        }
+        assert!(!changed.buttons.contains("combine-publication"));
+        set_base(&c.base);
+        click(core, &mut d, "combine-check");
+        let shared = wait(core, &mut d);
+        assert!(
+            shared.buttons.contains("combine-publication"),
+            "{}",
+            shared.data
+        );
+        assert!(!shared.buttons.contains("combine-draft"));
+        click(core, &mut d, "combine-publication");
+        let draft = wait(core, &mut d);
+        assert!(draft.buttons.contains("combine-draft"));
+        assert!(!draft.buttons.contains("combine-push"));
+        // Incomplete PR history pauses the attempt before creation. Only
+        // a complete negative read and a new preview allow another try.
+        *fake.pages.lock().unwrap() = vec![page(json!([]), 1, true)];
+        click(core, &mut d, "combine-draft");
+        finish(core, &mut d);
+        assert!(!std::mem::take(&mut d.message).is_empty());
+        assert_eq!(writes(), 1);
+        fake.pages.lock().unwrap().clear();
+        click(core, &mut d, "combine-check");
+        let absent = wait(core, &mut d);
+        assert!(absent.data.contains("No matching PR found"));
+        assert!(!absent.buttons.contains("combine-draft"));
+        click(core, &mut d, "combine-publication");
+        let retry = wait(core, &mut d);
+        assert!(!retry.buttons.contains("combine-push"));
+        fake.cancel_create.store(true, Ordering::Release);
+        click(core, &mut d, "combine-draft");
+        finish(core, &mut d);
+        assert!(!std::mem::take(&mut d.message).is_empty());
+        let uncertain = render(core, &d);
+        assert!(uncertain.data.contains("Check for existing PR"));
+        assert!(!uncertain.buttons.contains("combine-publication"));
+        let link = "https://github.com/vvoffsec/Prism/pull/17";
+        let copy = format!("copy\0\0{link}\0");
+        assert!(!uncertain.data.contains(&copy));
+        click(core, &mut d, "combine-check");
+        let verified = wait(core, &mut d);
+        assert!(verified.data.contains(&copy));
+        assert!(verified.data.contains("Draft PR"));
+        assert!(!verified.buttons.contains("combine-draft"));
+        click(core, &mut d, "combine-close");
+        core.change(|db| {
+            db.update(&c.original, "Review", "")?.evidence = None;
+            Ok(())
+        })?;
+        let historical = open(&mut d);
+        assert!(historical.data.contains(&copy));
+        assert!(!historical.buttons.contains("combine-publication"));
+        let mut existing = fake.pr("CLOSED");
+        existing["baseRefName"] = json!("retargeted");
+        *fake.pages.lock().unwrap() = vec![page(json!([existing]), 1, false)];
+        click(core, &mut d, "combine-check");
+        let closed = wait(core, &mut d);
+        for value in [&copy[..], "CLOSED", "retargeted"] {
+            assert!(closed.data.contains(value), "{value}");
+        }
+        assert_eq!(*fake.pushes.lock().unwrap(), 1);
+        assert_eq!(writes(), 2);
         Ok(())
     }
 }

@@ -126,11 +126,21 @@ impl Desk {
         match op {
             "back" if self.integration.is_some() => self.close_integration(),
             _ if op.starts_with("combine-") => {
-                if op != "combine-close"
-                    && op != "combine-cancel"
-                    && f.integration_revision != db.revision
+                if !matches!(
+                    op,
+                    "combine-close" | "combine-cancel" | "combine-stop-publication"
+                ) && f.integration_revision != db.revision
                 {
                     return Err("The review changed. Check the current selection again.".into());
+                }
+                if matches!(confirm.as_str(), "combine-push" | "combine-draft")
+                    && !matches!(
+                        op,
+                        "combine-publication" | "combine-cancel" | "combine-close"
+                    )
+                    && f.inputs.iter().any(|(k, v)| self.fields.get(k) != Some(v))
+                {
+                    return Err("The form changed. Review publication again.".into());
                 }
                 self.integration_action(core, &db, op, arg, &confirm)?
             }

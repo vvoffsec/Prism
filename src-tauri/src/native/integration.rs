@@ -6,8 +6,10 @@ use crate::{
     integration::{
         self as local, capture, checks,
         findings::{self, Status},
+        github::{self, Draft, Publication, Target},
         merge,
         operations::{self, Operation},
+        publish::{self, Outcome, Receipt, Step},
         Candidate, Phase,
     },
     review::{diff, integration as reader, panel},
@@ -17,6 +19,7 @@ use view::clip;
 
 const CHANGED: &str = "The combination changed. Inspect it again.";
 const LINES: usize = 60;
+type Transport = Arc<dyn github::Transport + Send + Sync>;
 
 #[derive(Default)]
 pub(super) struct View {
@@ -33,6 +36,8 @@ pub(super) struct View {
     reviewing: bool,
     selected: BTreeSet<usize>,
     consent: Option<Consent>,
+    #[cfg(test)]
+    pub(super) transport: Option<Transport>,
 }
 struct Report {
     snapshot: diff::Snapshot,
@@ -45,6 +50,7 @@ struct Consent {
     action: Approval,
 }
 enum Approval {
+    Publish(Publication),
     Combine,
     Test(checks::TestCommand),
     Remove,
@@ -54,8 +60,9 @@ enum Approval {
 }
 pub(super) struct Pending {
     label: &'static str,
-    // This token belongs to transient reads. Approved operations use the
-    // separate, durable reservation and its explicit stop control.
+    publication: bool,
+    // Navigation stops transient reads and publication. Local operations
+    // use their own durable reservation and explicit stop control.
     left: Arc<AtomicBool>,
     rx: mpsc::Receiver<Result<Update>>,
 }
@@ -107,6 +114,14 @@ impl Frame {
 }
 
 impl View {
+    fn transport(&self) -> Transport {
+        #[cfg(test)]
+        if let Some(transport) = &self.transport {
+            return transport.clone();
+        }
+        Arc::new(github::Installed)
+    }
+
     pub(super) fn title(&self) -> &'static str {
         if self.id.is_empty() || self.preview.is_some() {
             "Choose fixes"
@@ -116,7 +131,9 @@ impl View {
     }
 
     pub(super) fn key(&self, confirm: &str) -> String {
-        let phase = if confirm == "combine-yes" {
+        let phase = if matches!(confirm, "combine-push" | "combine-draft") {
+            confirm
+        } else if confirm == "combine-yes" {
             "confirm"
         } else if self.reviewing {
             "review"
@@ -277,8 +294,45 @@ impl Desk {
                 }
             })
             .map_err(err)?;
-        self.combining = Some(Pending { label, rx, left });
+        self.combining = Some(Pending {
+            label,
+            rx,
+            left,
+            publication: false,
+        });
         Ok(())
+    }
+
+    fn publication_work(
+        &mut self,
+        core: &Host,
+        label: &'static str,
+        work: impl FnOnce(&Host, &AtomicBool, &dyn github::Transport) -> Result<Update> + Send + 'static,
+    ) -> Result<()> {
+        let transport = self.integration.as_ref().ok_or(CHANGED)?.transport();
+        self.background(core, label, move |core, stop| {
+            work(core, stop, transport.as_ref())
+        })?;
+        self.combining.as_mut().unwrap().publication = true;
+        Ok(())
+    }
+
+    fn publication_form(&self, db: &Db, c: &Candidate) -> Result<(Target, Draft)> {
+        let target = match c.publication.as_deref() {
+            Some(r) => r.target.clone(),
+            None => Target {
+                remote: self.value("combine-remote", "origin"),
+                branch: c.original_branch(db)?,
+            },
+        };
+        let draft = Draft::default();
+        Ok((
+            target,
+            Draft {
+                title: self.value("combine-title", &draft.title),
+                body: self.value("combine-body", &draft.body),
+            },
+        ))
     }
 
     pub(super) fn receive_integration(&mut self, core: &Host) {
@@ -391,6 +445,15 @@ impl Desk {
         if db.project(&self.project)?.direct || lead.project != self.project {
             return Err(CHANGED.into());
         }
+        if op == "combine-stop-publication" {
+            let work = self
+                .combining
+                .as_ref()
+                .filter(|w| w.publication)
+                .ok_or(CHANGED)?;
+            work.left.store(true, Ordering::Release);
+            return Ok(());
+        }
         if op == "combine-stop" {
             let v = self.integration.as_ref().ok_or(CHANGED)?;
             return core.stop(&v.id);
@@ -430,6 +493,36 @@ impl Desk {
         let consent = v.consent.take();
         match op {
             "combine-cancel" => return Ok(()),
+            "combine-check" => {
+                let id = v.id.clone();
+                v.report = None;
+                return self.publication_work(
+                    core,
+                    "Checking GitHub…",
+                    move |core, stop, transport| {
+                        let result = publish::reconcile_with(core, &id, transport, stop);
+                        core.resume_queue();
+                        result.map(|_| Update::Done)
+                    },
+                );
+            }
+            "combine-publication" => {
+                let c = v.current(db)?.clone();
+                let step = publish::next(&c)?;
+                findings::gate(db, &c)?;
+                v.open.clear();
+                v.page = 0;
+                let (target, draft) = self.publication_form(db, &c)?;
+                return self.publication_work(
+                    core,
+                    "Verifying the checkout and GitHub destination…",
+                    move |core, stop, transport| {
+                        let preview =
+                            github::preview_with(core, &c, &target, &draft, step, transport, stop)?;
+                        Ok(Update::Ask(c.revision, Approval::Publish(preview)))
+                    },
+                );
+            }
             "combine-pick" => {
                 if !workers(db, lead).any(|j| j.id == arg && j.repair.is_some()) {
                     return Err(CHANGED.into());
@@ -556,13 +649,11 @@ impl Desk {
                 )?;
                 self.ask(db, Approval::Send(Box::new(job)))?;
             }
-            "combine-yes" if confirm == "combine-yes" => {
+            "combine-yes" | "combine-push" | "combine-draft" if op == confirm => {
                 let consent = consent.ok_or(CHANGED)?;
-                if consent.until <= Instant::now() || consent.revision != db.revision {
-                    return Err("Confirmation expired. Check the details again.".into());
-                }
+                consent.validate(db, confirm)?;
                 let c = v.current(db)?.clone();
-                return self.perform(core, c, consent.action);
+                return self.perform(core, db, c, consent.action);
             }
             "combine-local" => self.ask(db, Approval::Combine)?,
             "combine-remove" => self.ask(db, Approval::Remove)?,
@@ -592,24 +683,50 @@ impl Desk {
             }
             _ => return Err(CHANGED.into()),
         }
+        // Browsing the exact diff does not extend the preview lifetime.
+        if matches!(op, "combine-file" | "combine-page")
+            && matches!(confirm, "combine-push" | "combine-draft")
+        {
+            let consent = consent.ok_or(CHANGED)?;
+            consent.validate(db, confirm)?;
+            self.confirm = confirm.into();
+            self.integration.as_mut().ok_or(CHANGED)?.consent = Some(consent);
+        }
         Ok(())
     }
 
     fn ask(&mut self, db: &Db, action: Approval) -> Result<()> {
         let v = self.integration.as_mut().ok_or(CHANGED)?;
         v.current(db)?;
+        self.confirm = action.key().into();
         v.consent = Some(Consent {
             revision: db.revision,
             until: Instant::now() + Duration::from_secs(120),
             action,
         });
-        self.confirm = "combine-yes".into();
         Ok(())
     }
 
-    fn perform(&mut self, core: &Host, c: Candidate, action: Approval) -> Result<()> {
+    fn perform(&mut self, core: &Host, db: &Db, c: Candidate, action: Approval) -> Result<()> {
         let v = self.integration.as_mut().ok_or(CHANGED)?;
         match action {
+            Approval::Publish(p) => {
+                v.report = None;
+                let (target, draft) = self.publication_form(db, &c)?;
+                if p.candidate != c || !p.matches(&target, &draft) {
+                    return Err("Publication changed. Preview again.".into());
+                }
+                let label = match p.step {
+                    Step::Push => "Checking and pushing the new branch…",
+                    Step::OpenDraft => "Checking for an existing PR before opening a draft…",
+                };
+                self.publication_work(core, label, move |core, stop, transport| {
+                    // Always release the queue, even if navigation drops the reply.
+                    let result = publish::write_with(core, &p, p.step, transport, stop);
+                    core.resume_queue();
+                    result.map(|_| Update::Done)
+                })
+            }
             Approval::Combine => {
                 let preview = v.preview.take().filter(|p| p.ready()).ok_or(CHANGED)?;
                 *v = View::loaded(&c);
@@ -687,14 +804,30 @@ impl Desk {
             .candidates
             .get(&v.id)
             .filter(|c| c.project == lead.project && c.lead == lead.id);
+        if matches!(self.confirm.as_str(), "combine-push" | "combine-draft") {
+            let consent = v.consent.as_ref().ok_or(CHANGED)?;
+            f.button("combine-cancel", "Cancel");
+            consent.validate(db, &self.confirm)?;
+            let Approval::Publish(p) = &consent.action else {
+                return Err(CHANGED.into());
+            };
+            if v.current(db)? != &p.candidate {
+                return Err(CHANGED.into());
+            }
+            return f.publication(self, db, v, p);
+        }
         let (original, base) = if let Some(c) = saved {
-            (db.job(&c.original)?, &c.base)
+            let branch = match c.publication.as_deref() {
+                Some(r) => r.target.branch.clone(),
+                None => db.job(&c.original)?.branch(),
+            };
+            (branch, &c.base)
         } else {
-            (local::source(db, lead)?.0, &lead.base)
+            (local::source(db, lead)?.0.branch(), &lead.base)
         };
         f.text(
             "label",
-            format!("Target · {}  ·  {}", original.branch(), clip(base, 10)),
+            format!("Target · {original}  ·  {}", clip(base, 10)),
         );
         if let Some(c) = saved {
             if let Some(o) = &c.checkout {
@@ -716,6 +849,13 @@ impl Desk {
                     work.label
                 },
             );
+            if work.publication && !work.left.load(Ordering::Acquire) {
+                f.button("combine-stop-publication", "Stop");
+                f.text(
+                    "note",
+                    "Stopping cannot undo a push, a PR, notifications or CI.",
+                );
+            }
         }
         if let Some(intent) = saved.and_then(|c| c.intent.as_ref()) {
             if matches!(intent.op, Operation::Test(_)) {
@@ -731,6 +871,9 @@ impl Desk {
         // Old rounds remain available for inspecting saved evidence. They
         // cannot authorize a new selection, a fresh test or a review.
         if let Some(c) = saved {
+            if let Some(receipt) = c.publication.as_deref() {
+                f.receipt(receipt);
+            }
             if let Err(reason) = c.validate_sources(db) {
                 f.text("warn", reason);
                 f.unverified(c);
@@ -744,9 +887,7 @@ impl Desk {
         if self.confirm == "combine-yes" {
             let consent = v.consent.as_ref().ok_or(CHANGED)?;
             f.button("combine-cancel", "Cancel");
-            if consent.revision != db.revision || consent.until <= Instant::now() {
-                return Err("Confirmation expired. Preview again.".into());
-            }
+            consent.validate(db, &self.confirm)?;
             if let Some(p) = &v.preview {
                 f.text("byline", format!("{} <{}>", p.author.name, p.author.email));
                 f.text("mono", &p.author.message);
@@ -792,8 +933,13 @@ impl Desk {
             }
             self.checked_files(f, db, c, v, report)?;
         } else if c.checkout.is_some() {
-            f.unverified(c);
-            f.button("*combine-inspect", "Inspect checkout");
+            if c.publication.is_some() {
+                f.publication_entry(self, db, c);
+                f.button("combine-inspect", "Inspect checkout");
+            } else {
+                f.unverified(c);
+                f.button("*combine-inspect", "Inspect checkout");
+            }
         } else {
             f.text(
                 "note",
@@ -810,7 +956,14 @@ impl Desk {
                 );
             }
         }
-        f.button("combine-close", "Keep local and return");
+        f.button(
+            "combine-close",
+            if c.publication.is_some() {
+                "Return to review"
+            } else {
+                "Keep local and return"
+            },
+        );
         Ok(())
     }
 
@@ -949,6 +1102,9 @@ impl Desk {
             ),
         );
         if report.problem.is_none() {
+            if !pending && c.suite != Suite::Off {
+                f.publication_entry(self, db, c);
+            }
             f.button("combine-review", "Choose files for review…");
         }
         f.button(
@@ -967,7 +1123,12 @@ impl Desk {
                 f.text("note", format!("Needs independent coverage · {path}"));
             }
             f.button("combine-inspect", "Inspect again");
-            if !pending && report.problem.is_none() {
+            if !pending
+                && report.problem.is_none()
+                && c.publication
+                    .as_ref()
+                    .is_none_or(|r| !r.shared && r.outcome == Outcome::Absent)
+            {
                 f.button("combine-remove", "Remove checkout…");
             }
         }
@@ -1251,6 +1412,203 @@ impl Frame {
         }
     }
 
+    fn publication_entry(&mut self, desk: &Desk, db: &Db, c: &Candidate) {
+        if publish::next(c).is_err() {
+            return;
+        }
+        if let Err(reason) = findings::gate(db, c) {
+            self.text("note", reason);
+            return;
+        }
+        if c.publication.is_none() {
+            self.input(desk, "combine-remote", "GitHub remote", "origin", false);
+            let Ok(branch) = db.job(&c.original).map(Job::branch) else {
+                return;
+            };
+            self.text("mono", format!("Only eligible target · {branch}"));
+        }
+        if desk.fields.contains_key("combine-title") {
+            self.draft_fields(desk, &Draft::default());
+        }
+        self.text("note","Review publication checks the repository and both branches on GitHub. Code and draft text stay local during this check.");
+        self.button("*combine-publication", "Review publication");
+    }
+
+    fn draft_fields(&mut self, desk: &Desk, draft: &Draft) {
+        self.input(desk, "combine-title", "Draft PR title", &draft.title, false);
+        self.input(desk, "combine-body", "Draft PR body", &draft.body, true);
+    }
+
+    fn publication(&mut self, desk: &Desk, db: &Db, v: &View, p: &Publication) -> Result<()> {
+        let c = &p.candidate;
+        let author = c.author.as_ref().ok_or(CHANGED)?;
+        let check = c.check.as_ref().ok_or(CHANGED)?;
+        self.text("head", "Review publication");
+        self.text(
+            "byline",
+            format!(
+                "{} · {} · {}",
+                p.destination.account, p.destination.repository, p.target.remote
+            ),
+        );
+        self.text("note", github::IDENTITY_NOTICE);
+        self.text("mono", &p.destination.push);
+        self.text(
+            "mono",
+            format!("Target · {}\n{}", p.target.branch, p.base_oid),
+        );
+        let head = if p.step == Step::Push {
+            "New branch"
+        } else {
+            "Branch shared"
+        };
+        self.text("mono", format!("{head} · {}\n{}", p.head, p.head_oid));
+        self.text("byline", format!("{} <{}>", author.name, author.email));
+        self.text("mono", &author.message);
+        self.text(
+            "good",
+            format!(
+                "{} · {} · {}",
+                check.command.suite.label(),
+                view::stamp(check.started),
+                check.summary
+            ),
+        );
+        self.command_line(&check.command);
+        self.text(
+            "note",
+            if findings::required(db, c)? {
+                "Independent approval covers every changed file."
+            } else {
+                "Independent review was optional. Tests cover only the cases they ran."
+            },
+        );
+        for path in &p.omissions {
+            self.text("warn", format!("Excluded · Still on hold · {path}"));
+        }
+        self.text("label", format!("{} changed files", p.patches.len()));
+        for (i, (path, patch)) in p.patches.iter().enumerate() {
+            let key = i.to_string();
+            let open = v.open == key;
+            let contribution = c
+                .checkout
+                .as_ref()
+                .and_then(|o| o.files.get(path))
+                .ok_or(CHANGED)?;
+            let label = match (contribution.workers.len() > 1, contribution.tests) {
+                (true, true) => "Shared test",
+                (true, false) => "Shared file",
+                (false, true) => "Test change",
+                _ => "Confirmed",
+            };
+            self.file(&key, path, label, open);
+            if open {
+                self.hunks(
+                    &diff::File {
+                        patch: patch.clone(),
+                        ..Default::default()
+                    },
+                    v.page,
+                    "combine-page",
+                );
+            }
+        }
+        self.line();
+        self.draft_fields(desk, &p.draft);
+        self.button("combine-publication", "Refresh preview after edits");
+        match p.step {
+            Step::Push => {
+                self.text("warn","Pushing shares this commit and can trigger CI. The draft stays local until you approve it separately.");
+                self.button("*combine-push", "Push new branch");
+            }
+            Step::OpenDraft => {
+                self.text("warn","Opening a draft shares the title and body and can notify others. Merge on GitHub.");
+                self.button("*combine-draft", "Open draft PR");
+            }
+        }
+        Ok(())
+    }
+
+    fn receipt(&mut self, r: &Receipt) {
+        if r.shared {
+            self.text("good", "Branch shared");
+        }
+        self.text(
+            "byline",
+            format!("{} · {}", r.destination.account, r.destination.repository),
+        );
+        self.text(
+            "mono",
+            format!("Approved target · {}\n{}", r.target.branch, r.base_oid),
+        );
+        self.text(
+            "mono",
+            format!("Approved branch · {}\n{}", r.head, r.head_oid),
+        );
+        if let Some(pr) = &r.pr {
+            let kind = if pr.draft { "Draft PR" } else { "PR" };
+            self.text("label", format!("{kind} #{} · {}", pr.number, pr.state));
+            self.text("copy", &pr.url);
+            if pr.base != r.target.branch
+                || pr.base_oid != r.base_oid
+                || pr.head != r.head
+                || pr.head_oid != r.head_oid
+            {
+                self.text(
+                    "warn",
+                    format!(
+                        "Last PR target · {}\n{}\nLast PR head · {}\n{}",
+                        pr.base, pr.base_oid, pr.head, pr.head_oid
+                    ),
+                );
+            }
+        } else if r.created {
+            self.text(
+                "warn",
+                "GitHub reported PR creation. Verify the result before continuing.",
+            );
+            if let Some(url) = &r.created_url {
+                self.text("mono", url);
+            }
+        }
+        match r.outcome {
+            Outcome::Unknown => {
+                self.text("warn", "GitHub status uncertain. Check before continuing.")
+            }
+            Outcome::Divergent => {
+                self.text("warn", "GitHub differs from the approved details. Check the branches and PR on GitHub.");
+                self.text(
+                    "mono",
+                    format!(
+                        "Observed target · {}\nObserved head · {}",
+                        r.observed_base_oid.as_deref().unwrap_or("Missing"),
+                        r.observed_head_oid.as_deref().unwrap_or("Missing")
+                    ),
+                );
+            }
+            Outcome::Absent => self.text(
+                "note",
+                if r.step == Step::Push {
+                    "No remote branch found."
+                } else {
+                    "No matching PR found."
+                },
+            ),
+            Outcome::Confirmed if r.step == Step::Push => {
+                self.text("note", "Opening a draft PR needs separate approval.")
+            }
+            Outcome::Confirmed => self.text("note", "Manage this PR on GitHub."),
+        }
+        self.button(
+            "combine-check",
+            if r.step == Step::Push {
+                "Check remote branch"
+            } else {
+                "Check for existing PR"
+            },
+        );
+    }
+
     fn unverified(&mut self, c: &Candidate) {
         self.text(
             "warn",
@@ -1320,7 +1678,7 @@ impl Frame {
         end >= lines.len()
     }
 
-    fn command(&mut self, cmd: &checks::TestCommand) {
+    fn command_line(&mut self, cmd: &checks::TestCommand) {
         self.text(
             "mono",
             cmd.argv
@@ -1335,6 +1693,10 @@ impl Frame {
                 .collect::<Vec<_>>()
                 .join(" "),
         );
+    }
+
+    fn command(&mut self, cmd: &checks::TestCommand) {
+        self.command_line(cmd);
         self.text("mono", cmd.cwd.to_string_lossy());
         self.text("warn","Five-minute timeout. Tests run with your Windows permissions and can change files outside this checkout.");
     }
@@ -1363,9 +1725,28 @@ impl Frame {
     }
 }
 
+impl Approval {
+    fn key(&self) -> &'static str {
+        match self {
+            Self::Publish(p) if p.step == Step::Push => "combine-push",
+            Self::Publish(_) => "combine-draft",
+            _ => "combine-yes",
+        }
+    }
+}
+
 impl Consent {
+    fn validate(&self, db: &Db, key: &str) -> Result<()> {
+        if self.until <= Instant::now() || self.revision != db.revision || self.action.key() != key
+        {
+            return Err("Confirmation expired. Check the details again.".into());
+        }
+        Ok(())
+    }
+
     fn render(&self, f: &mut Frame, db: &Db, c: &Candidate) -> Result<()> {
         let label = match &self.action {
+            Approval::Publish(_) => return Err(CHANGED.into()),
             Approval::Combine => {
                 f.text("head", "Create one local commit");
                 f.text("note","Freeze the selected repairs in order, merge against the original and check out one new branch. A conflict stops before checkout. No tests, model calls or uploads.");
