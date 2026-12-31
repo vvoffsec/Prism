@@ -344,19 +344,16 @@ fn serve(core: &Host, child: &mut std::process::Child) -> Result<()> {
     Ok(())
 }
 pub(crate) fn close(core: &Host) -> Result<()> {
-    {
+    let saved = {
         let _guard = core.queue.lock().map_err(err)?;
         // The last exiting worker pumps again. Preserve eligible queued
         // reviews for restart, but do not let that pump spend allowance.
-        core.db.lock().map_err(err)?.closing = true;
-        if core
-            .db
-            .lock()
-            .map_err(err)?
-            .jobs
-            .iter()
-            .any(|j| j.state == "Queued")
-        {
+        let mut db = core.db.lock().map_err(err)?;
+        db.closing = true;
+        let queued = db.jobs.iter().any(|j| j.state == "Queued");
+        drop(db);
+        // A failed queue save must not leave work running on shutdown.
+        let saved = if queued {
             core.change(|db| {
                 for j in &mut db.jobs {
                     if j.state == "Queued" && j.attempt.is_none() {
@@ -365,18 +362,21 @@ pub(crate) fn close(core: &Host) -> Result<()> {
                     }
                 }
                 Ok(())
-            })?;
-        }
+            })
+        } else {
+            Ok(())
+        };
         for c in core.active.lock().map_err(err)?.values() {
             c.stop.store(true, Ordering::Release)
         }
-    }
+        saved
+    };
     while !core.active.lock().map_err(err)?.is_empty()
         || core.db.lock().map_err(err)?.installing.is_some()
     {
         thread::sleep(Duration::from_millis(50))
     }
-    Ok(())
+    saved
 }
 pub fn run() -> Result<()> {
     let local = std::path::PathBuf::from(

@@ -50,6 +50,49 @@ fn render(c: &Host, d: &Desk) -> Frame {
     d.view(c, &db).unwrap()
 }
 #[test]
+fn integration_operations_verdict_waits_then_invalidates_an_earlier_draft() -> Result<()> {
+    use crate::integration::operations::{finish, select, start, Operation};
+    let (_dir, core, _) = fixture();
+    let (mut db, lead, workers) = crate::review::panel::tests::integration_repairs(true);
+    db.version = 1;
+    let member = db.job(&lead)?.round.as_ref().unwrap().members[0].clone();
+    let snapshot = db.job(&member)?.review.as_ref().unwrap().snapshot.clone();
+    *core.db.lock().unwrap() = db;
+    let draft = select(&core, &lead, &workers)?;
+    let id = select(&core, &lead, &workers)?;
+    let revision = |key: &str| core.db.lock().unwrap().candidates[key].revision;
+    let expected = revision(&draft);
+    start(&core, &id, revision(&id), Operation::Capture)?;
+    let intent = core.db.lock().unwrap().candidates[&id]
+        .intent
+        .clone()
+        .unwrap();
+    let decide = || {
+        core.change(|d| {
+            review_ui::record_verdict(
+                d,
+                &member,
+                &snapshot,
+                "Checked both files".into(),
+                "Approved",
+            )
+        })
+    };
+    assert!(decide().is_err());
+    finish(&core, &id, &intent, Ok(()))?;
+    decide()?;
+    let saved = Db::open(&core.dir)?;
+    assert!(saved
+        .job(&member)?
+        .review
+        .as_ref()
+        .unwrap()
+        .decided
+        .is_some());
+    assert!(start(&core, &draft, expected, Operation::Capture).is_err());
+    Ok(())
+}
+#[test]
 fn plain_folder_is_direct_and_never_exposes_checkout_removal() {
     let (_dir, c, mut d) = fixture();
     let plain = tempfile::tempdir().unwrap();

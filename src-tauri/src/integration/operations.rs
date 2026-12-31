@@ -565,23 +565,54 @@ mod integration_operations {
     }
 
     #[test]
+    fn failed_queue_save_still_stops_and_drains_capture_before_close_returns() -> Result<()> {
+        close_during_capture(true)
+    }
+
+    #[test]
     fn close_cancels_work_and_waits_for_release() -> Result<()> {
+        close_during_capture(false)
+    }
+
+    fn close_during_capture(fail_save: bool) -> Result<()> {
         let f = Fixture::new();
         let core = &f.core;
         let (id, intent) = f.capturing()?;
+        let backup = core.dir.join("state.previous.json");
+        if fail_save {
+            core.change(|d| {
+                d.jobs.push(Job {
+                    id: "queued".into(),
+                    project: "fruit".into(),
+                    state: "Queued".into(),
+                    ..Default::default()
+                });
+                Ok(())
+            })?;
+            fs::remove_file(&backup).unwrap();
+            fs::create_dir(&backup).unwrap();
+        }
         let flag = core.active.lock().unwrap()[&id].stop.clone();
         let host = core.clone();
         let close = thread::spawn(move || crate::native::close(&host));
         for _ in 0..200 {
-            if flag.load(std::sync::atomic::Ordering::Acquire) {
+            if flag.load(std::sync::atomic::Ordering::Acquire) || close.is_finished() {
                 break;
             }
             thread::sleep(Duration::from_millis(10));
         }
         assert!(flag.load(std::sync::atomic::Ordering::Acquire));
         assert!(!close.is_finished());
+        if fail_save {
+            fs::remove_dir(&backup).unwrap();
+        }
         assert!(finish(core, &id, &intent, Ok(())).is_err());
-        close.join().unwrap()?;
+        assert_eq!(close.join().unwrap().is_err(), fail_save);
+        assert!(core.active.lock().unwrap().is_empty());
+        assert_eq!(
+            core.db.lock().unwrap().candidates[&id].phase,
+            Phase::Stopped
+        );
         assert!(f.selected().is_err());
         Ok(())
     }

@@ -8,6 +8,30 @@ use crate::review::{
 use std::collections::BTreeSet;
 mod multi;
 
+pub(super) fn record_verdict(
+    db: &mut Db,
+    id: &str,
+    snapshot: &str,
+    text: String,
+    disposition: &str,
+) -> Result<()> {
+    db.ensure_source_free(id)?;
+    let member = db
+        .jobs
+        .iter_mut()
+        .find(|x| x.id == id && x.state == "Answered")
+        .ok_or("No completed review.")?;
+    let r = member.review.as_mut().ok_or("No completed review.")?;
+    if r.decided.is_some() || snapshot != r.snapshot {
+        return Err("Review outdated or already decided. Review the current changes.".into());
+    }
+    r.findings = text;
+    r.disposition = disposition.into();
+    r.decided = Some(now());
+    member.event = db.revision;
+    Ok(())
+}
+
 pub(super) fn can_open(j: &Job) -> bool {
     !j.planner
         && j.review.is_none()
@@ -530,23 +554,7 @@ impl Desk {
                 return Err("Enter findings up to 8,000 bytes.".into());
             }
             let snap = diff::snapshot(core, &j.parent)?;
-            core.change(|d| {
-                let r = d
-                    .jobs
-                    .iter_mut()
-                    .find(|x| x.id == j.id && x.state == "Answered")
-                    .and_then(|x| x.review.as_mut())
-                    .ok_or("No completed review.")?;
-                if r.decided.is_some() || snap.id != r.snapshot {
-                    return Err(
-                        "Review outdated or already decided. Review the current changes.".into(),
-                    );
-                }
-                r.findings = text;
-                r.disposition = arg.into();
-                r.decided = Some(now());
-                Ok(())
-            })?;
+            core.change(|d| record_verdict(d, &j.id, &snap.id, text, arg))?;
             self.fields.remove(&format!("findings-{}", j.id));
             return Ok(());
         }
