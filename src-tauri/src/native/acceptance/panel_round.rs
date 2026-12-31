@@ -180,6 +180,28 @@ fn prose_cannot_substitute_for_the_reviewers_ballot() {
     );
 }
 
+fn spelling_fix(task: &Item, file: &str, word: &str) -> bool {
+    let header = format!("Severity: low\nFile: {file}\n\nRemedies: fix:spell-{word}\n");
+    task.after.is_empty()
+        && task.prompt.strip_prefix(&header).is_some_and(|body| {
+            body.replace(file, "")
+                .split(|c: char| !c.is_alphabetic())
+                .any(|s| s == word)
+        })
+}
+
+#[test]
+fn spelling_metadata_cannot_substitute_for_a_correction() {
+    let mut task = Item {
+        prompt: "Severity: low\nFile: apple.txt\n\nRemedies: fix:spell-apple\nCheck apple.txt."
+            .into(),
+        ..Default::default()
+    };
+    assert!(!spelling_fix(&task, "apple.txt", "apple"));
+    task.prompt.push_str(" Replace aple with apple.");
+    assert!(spelling_fix(&task, "apple.txt", "apple"));
+}
+
 fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str], criteria: &str) {
     assert_eq!(db.jobs.len(), 6);
     let lead = &db.jobs[5];
@@ -241,24 +263,46 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
             );
         }
     }
-    assert!(!panel::synthesis(&w.core, lead).unwrap().contains(PRIVATE));
+    let synthesis = panel::synthesis(&w.core, lead).unwrap();
+    assert!(!synthesis.contains(PRIVATE));
+    let packet: serde_json::Value =
+        serde_json::from_str(synthesis.lines().last().unwrap()).unwrap();
     let plan = lead.plan.as_ref().unwrap();
     println!("Combined review: {}", plan.reply);
     if criteria != CRITERIA {
+        assert_eq!(
+            packet["requires_approval"],
+            serde_json::json!(["priority.cjs"])
+        );
         stress::check_ballots(round, opposed);
-        return stress::check_plan(plan);
+        stress::check_plan(plan, opposed);
+        if opposed {
+            // No unrelated routing gate should explain the policy hold.
+            let routes = db
+                .preview(
+                    &lead.project,
+                    Some(&lead.id),
+                    &plan.tasks,
+                    &[None, None, None],
+                    None,
+                )
+                .unwrap();
+            for route in routes {
+                assert!(route.blocked.is_none() && !route.needs_security_audit);
+                assert!(matches!(route.risk_level.as_str(), "low" | "medium"));
+            }
+        }
+        return;
     }
+    assert_eq!(packet["requires_approval"], serde_json::json!([]));
     assert_eq!(plan.tasks.len(), 2);
     for (file, _, word) in FILES {
         assert_eq!(
             round.consensus(file),
             Some(format!("fix:spell-{word}").as_str())
         );
-        let scope = format!("Severity: low\nFile: {file}\n\n");
         assert!(
-            plan.tasks.iter().any(|t| t.after.is_empty()
-                && t.prompt.starts_with(&scope)
-                && t.prompt.replace(file, "").contains(word)),
+            plan.tasks.iter().any(|t| spelling_fix(t, file, word)),
             "Expected separate low-severity fix for {file}"
         );
     }
