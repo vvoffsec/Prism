@@ -149,6 +149,27 @@ impl Stream {
         Ok(())
     }
 }
+fn input(job: &Job, text: &str) -> Result<String> {
+    let prompt = if job.candidate.is_some() {
+        if !crate::review::panel::recovery::matches_packet(job, text) {
+            return Err("Combined review input changed.".into());
+        }
+        text.to_owned()
+    } else {
+        format!("Work only in the assigned folder. Do not delegate, use other models or start other agents.\n{text}")
+    };
+    match job.route.model.as_str() {
+        // Claude consumes plain text to EOF. Gemini uses newline-delimited JSON.
+        CLAUDE if job.candidate.is_some() => Ok(prompt),
+        CLAUDE => Ok(format!("{prompt}\n")),
+        GEMINI => Ok(format!(
+            "{}\n",
+            json!({"event":"user","message":{"content":prompt}})
+        )),
+        _ => Err("Unsupported model.".into()),
+    }
+}
+
 pub(super) fn run(
     job: &Job,
     dir: &Path,
@@ -162,8 +183,8 @@ pub(super) fn run(
     let mut cmd = git::hidden(git::binary(cli)?);
     crate::artifacts::environment(&mut cmd, job);
     let schema = include_str!("../plan.schema.json");
-    let prompt=format!("Work only in the assigned folder. Do not delegate, use other models or start other agents.\n{text}");
-    let input = match job.route.model.as_str() {
+    let input = input(job, text)?;
+    match job.route.model.as_str() {
         CLAUDE => {
             cmd.args([
                 "-p",
@@ -193,7 +214,6 @@ pub(super) fn run(
             if job.planner {
                 cmd.args(["--json-schema", schema]);
             }
-            prompt
         }
         GEMINI => {
             cmd.args([
@@ -216,7 +236,6 @@ pub(super) fn run(
             if job.planner {
                 cmd.args(["--json-schema", schema]);
             }
-            json!({"event":"user","message":{"content":prompt}}).to_string()
         }
         _ => return Err("Unsupported model.".into()),
     };
@@ -254,7 +273,13 @@ pub(super) fn run(
             .any(|s| s.to_ascii_lowercase().contains("denied"))
     });
     before_send()?;
-    writeln!(child.0.stdin.take().unwrap(), "{input}").map_err(err)?;
+    child
+        .0
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .map_err(err)?;
     let mut events = crate::artifacts::ownership::Events::default();
     let mut stream = Stream::default();
     let start = Instant::now();
@@ -352,6 +377,41 @@ pub(super) fn worker(
         .put(&state::id(), "assistant", &answer, "", "completed");
     Ok(())
 }
+#[test]
+fn integration_reader_adapters_send_exact_approved_packet_at_limit() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let limit = 96 * 1024;
+    let mut prompt = String::from("Review\n\"crème\"\\\n");
+    prompt.push_str(&"a".repeat(limit - prompt.len()));
+    let request = serde_json::from_value(serde_json::json!({
+        "id":"candidate","criteria":"Review","digest":format!("{:x}",Sha256::digest(&prompt)),
+        "authors":{},"publishers":{},"revision":1,"source":"source"
+    }))
+    .unwrap();
+    let mut job = Job {
+        candidate: Some(request),
+        review: Some(Default::default()),
+        prompt: prompt.clone(),
+        ..Default::default()
+    };
+    for model in [CLAUDE, GEMINI, "gpt-6-luna", "local-gguf"] {
+        job.route.model = model.into();
+        job.route.local = model == "local-gguf";
+        let actual = match job.route.cli() {
+            "codex" => worker_prompt(&job).into_owned(),
+            "agy" => serde_json::from_str::<Value>(&input(&job, &worker_prompt(&job))?).unwrap()
+                ["message"]["content"]
+                .as_str()
+                .unwrap()
+                .into(),
+            _ => input(&job, &worker_prompt(&job))?,
+        };
+        assert_eq!(actual.len(), limit);
+        assert_eq!(actual, prompt);
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "Two short live turns per vendor in disposable empty repositories"]
 fn fruit_sessions() {

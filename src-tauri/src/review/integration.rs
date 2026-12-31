@@ -285,6 +285,18 @@ mod native {
         Ok(text)
     }
 
+    // Keep the history of a failed launch. Only an intact, unsent approval
+    // with no review decision can be replaced by a new confirmation.
+    pub(crate) fn unsent_terminal(reader: &Job) -> bool {
+        matches!(reader.state.as_str(), "Failed" | "Stopped")
+            && reader.candidate.is_some()
+            && reader
+                .review
+                .as_ref()
+                .is_some_and(|r| r.decided.is_none() && r.disposition.is_empty())
+            && consent(reader).is_ok_and(|a| !a.sent)
+    }
+
     pub fn enqueue(core: &Host, preview: &Job) -> Result<String> {
         if preview.approved
             || preview.session.is_some()
@@ -301,11 +313,29 @@ mod native {
             }
             let r = preview.review.as_ref().unwrap();
             let req = preview.candidate.as_ref().unwrap();
+            // Retire queued approvals for an older candidate revision in
+            // the same transaction. Never touch active or uncertain work.
+            let stale: Vec<_> = db
+                .jobs
+                .iter()
+                .filter(|j| {
+                    j.candidate
+                        .as_ref()
+                        .is_some_and(|old| old.id == req.id && old.revision != req.revision)
+                        && matches!(j.state.as_str(), "Queued" | "Held" | "Waiting")
+                        && consent(j).is_ok_and(|a| !a.sent)
+                })
+                .map(|j| j.id.clone())
+                .collect();
+            for id in stale {
+                db.update(&id, "Stopped", "Replaced by a fresh review approval")?;
+            }
             for prior in &db.jobs {
                 let Some(old) = &prior.candidate else {
                     continue;
                 };
                 if old.id == req.id
+                    && !unsent_terminal(prior)
                     && old.digest == req.digest
                     && old.criteria == req.criteria
                     && old.source == req.source
@@ -576,13 +606,22 @@ pub(crate) mod integration_reader {
         let key = enqueue(core, &reader)?;
         let paused = enqueue(core, &request(1)?)?;
         core.change(|d| d.queue_hold(&paused, true))?;
+        let before = core.db.lock().unwrap().clone();
+        let file = core.chat_path(&key)?;
+        fs::create_dir_all(file.parent().unwrap()).map_err(err)?;
+        let chat = serde_json::json!({"entries":[{"id":id(),"kind":"user","status":"completed","text":reader.prompt,"detail":"","at":now()}],"cut":false});
+        fs::write(&file, serde_json::to_vec(&chat).unwrap()).map_err(err)?;
         begin(&f, &reader)?;
         let mut swapped = reader.clone();
         swapped.prompt.push_str("changed");
         assert!(core.before_send(&swapped, &Default::default()).is_err());
         core.before_send(&reader, &Default::default())?;
+        before.save(&core.dir)?;
         reopen(&f)?;
         let db = || core.db.lock().unwrap().clone();
+        assert_eq!(db().jobs.iter().filter(|j| j.state == "Queued").count(), 0);
+        assert!(file.exists());
+        assert!(recovery::uncertain(db().job(&key)?));
         assert_eq!(db().job(&key)?.state, "Interrupted");
         assert!(recovery::retry(core, &c.lead, &key).is_err());
         recovery::retry(core, &c.id, &key)?;
@@ -596,6 +635,50 @@ pub(crate) mod integration_reader {
         f.write(0, "left.cjs", "edited after preview\n");
         assert!(core.before_send(&reader, &Default::default()).is_err());
         assert!(!db().job(&key)?.attempt.as_ref().unwrap().sent);
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_approval_replaces_only_proven_unsent_requests() -> Result<()> {
+        let (f, mut c, snap) = ready()?;
+        let core = &f.core;
+        let db = || core.db.lock().unwrap().clone();
+        let request = |c: &Candidate, route: &Route| {
+            preview(&db(), c, &snap, &[0].into(), "Check bounds", route)
+        };
+        let obsolete = enqueue(core, &request(&c, &gemini())?)?;
+        core.change(|db| {
+            let d = c.decisions[&0].clone();
+            findings::decide(db, &c.id, c.revision, d)?;
+            c = db.candidates[&c.id].clone();
+            Ok(())
+        })?;
+        let fresh = enqueue(core, &request(&c, &gemini())?)?;
+        assert_ne!(fresh, obsolete);
+        assert_ne!(db().job(&obsolete)?.state, "Queued");
+        core.change(|db| {
+            db.update(&fresh, "Failed", "Not delivered")?;
+            Ok(())
+        })?;
+        let replacement = enqueue(core, &request(&c, &gemini())?)?;
+        assert_ne!(fresh, replacement);
+        assert_eq!(db().jobs.iter().filter(|j| j.state == "Queued").count(), 1);
+        let claude = Route {
+            model: crate::quota::CLAUDE.into(),
+            ..Default::default()
+        };
+        let switched = enqueue(core, &request(&c, &claude)?)?;
+        assert_ne!(switched, replacement);
+        let mut approved = db();
+        for id in [&switched, &replacement] {
+            let job = approved.update(id, "Answered", "")?;
+            job.session = Some(crate::state::id());
+            job.attempt.as_mut().unwrap().sent = true;
+            let r = job.review.as_mut().unwrap();
+            r.decided = Some(now());
+            r.disposition = "Approved".into();
+        }
+        findings::gate(&approved, &c)?;
         Ok(())
     }
 

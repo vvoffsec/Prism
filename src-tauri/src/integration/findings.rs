@@ -423,6 +423,9 @@ mod native {
         let mut readers = Vec::new();
         for j in &db.jobs {
             if let Some(request) = j.candidate.as_ref().filter(|r| r.id == c.id) {
+                if review::integration::unsent_terminal(j) {
+                    continue;
+                }
                 review::integration::validate(db, j)?;
                 readers.push((j, &request.authors));
             }

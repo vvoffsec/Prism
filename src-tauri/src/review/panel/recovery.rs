@@ -265,6 +265,11 @@ fn reconcile(core: &Core, job: &Job, repeat: bool) -> Result<()> {
         if job.candidate.is_some() && chat.review_session.is_some() && reply.is_none() {
             return Err("Saved combined review does not match the approved session. Inspect it before retrying.".into());
         }
+        // A candidate saves the user packet before dispatch. Even a bare
+        // prompt can be newer than a rolled-back DB and may have been billed.
+        if job.candidate.is_some() && !attempt.sent && reply.is_none() && !chat.entries.is_empty() {
+            return Err("A combined review may already have been sent. Confirm a retry.".into());
+        }
         // A restored database may predate the final transcript. Never replace
         // a saved answer, even if the older state still says "unsent".
         if !attempt.sent
@@ -283,7 +288,8 @@ fn reconcile(core: &Core, job: &Job, repeat: bool) -> Result<()> {
     }
     core.change(|db| {
         let current = db.job(&job.id)?;
-        if current.state != job.state
+        if db.closing
+            || current.state != job.state
             || current.event != job.event
             || consent(current)?.consent != attempt.consent
             || consent(current)?.sent != attempt.sent
@@ -352,17 +358,36 @@ pub(crate) fn restart(core: &Host) -> Result<()> {
     if jobs.is_empty() {
         return Ok(());
     }
-    {
-        let _queue = core.queue.lock().map_err(err)?;
-        for j in jobs {
-            if let Err(reason) = reconcile(core, &j, false) {
-                core.change(|db| {
-                    if db.job(&j.id)?.state == "Recovering" {
-                        db.update(&j.id, "Interrupted", &reason)?;
+    for j in jobs {
+        // Candidate readers are never scheduler-eligible while recovering.
+        // Their final transaction rechecks the event, consent and state.
+        let _queue = if j.candidate.is_none() {
+            Some(core.queue.lock().map_err(err)?)
+        } else {
+            None
+        };
+        if let Err(reason) = reconcile(core, &j, false) {
+            let possible_send =
+                j.candidate.is_some() && core.chat_path(&j.id)?.try_exists().unwrap_or(true);
+            core.change(|db| {
+                let current = db.job(&j.id)?;
+                if !db.closing && current.state == "Recovering" && current.event == j.event {
+                    let unsent = current.candidate.is_some()
+                        && !possible_send
+                        && current.attempt.as_ref().is_some_and(|a| !a.sent);
+                    let reader = db.update(
+                        &j.id,
+                        if unsent { "Stopped" } else { "Interrupted" },
+                        &reason,
+                    )?;
+                    if possible_send {
+                        if let Some(attempt) = &mut reader.attempt {
+                            attempt.sent = true;
+                        }
                     }
-                    Ok(())
-                })?;
-            }
+                }
+                Ok(())
+            })?;
         }
     }
     core.pump()
@@ -371,7 +396,7 @@ pub(crate) fn restart(core: &Host) -> Result<()> {
 #[cfg(not(feature = "webview"))]
 pub(crate) fn retry(core: &Host, lead: &str, member: &str) -> Result<()> {
     {
-        let _queue = core.queue.lock().map_err(err)?;
+        let queue = core.queue.lock().map_err(err)?;
         if core.active.lock().map_err(err)?.contains_key(member) {
             return Err("Wait for the previous review to finish closing.".into());
         }
@@ -383,6 +408,9 @@ pub(crate) fn retry(core: &Host, lead: &str, member: &str) -> Result<()> {
             }
             j.clone()
         };
+        if j.candidate.is_some() {
+            drop(queue);
+        }
         reconcile(core, &j, true)?;
     }
     core.pump()

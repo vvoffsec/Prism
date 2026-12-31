@@ -408,7 +408,25 @@ pub fn run() -> Result<()> {
     });
     #[cfg(not(feature = "live-fixtures"))]
     core.releases();
-    crate::review::panel::recovery::restart(&core)?;
+    if core
+        .db
+        .lock()
+        .map_err(err)?
+        .jobs
+        .iter()
+        .any(|j| j.candidate.is_some() && j.state == "Recovering")
+    {
+        // Combined source inspection can involve several linked checkouts.
+        // Let the desktop open while those requests are still Recovering.
+        let background = core.clone();
+        thread::spawn(move || {
+            if let Err(reason) = crate::review::panel::recovery::restart(&background) {
+                let _ = background.app.emit("fault", reason);
+            }
+        });
+    } else {
+        crate::review::panel::recovery::restart(&core)?;
+    }
     loop {
         let mut child = crate::runner::Managed(
             git::hidden(&ui)
