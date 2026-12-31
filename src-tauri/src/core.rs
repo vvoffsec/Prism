@@ -38,14 +38,11 @@ impl Core {
         Ok(value)
     }
     pub fn wt(&self, id: &str) -> Result<PathBuf> {
-        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("Invalid task ID.".into());
-        }
+        validate_task_id(id)?;
         Ok(self.dir.join("wt").join(id))
     }
     pub fn chat_path(&self, id: &str) -> Result<PathBuf> {
-        self.wt(id)?;
-        Ok(self.dir.join("chats").join(format!("{id}.json")))
+        transcript_path(&self.dir, id)
     }
     pub fn stop(&self, id: &str) -> Result<()> {
         let active = self.active.lock().map_err(err)?;

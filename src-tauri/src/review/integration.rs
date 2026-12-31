@@ -476,6 +476,73 @@ pub(crate) mod integration_reader {
     }
 
     #[test]
+    fn paused_rollback_checks_for_transcripts_before_resume_or_supersession() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(err)?;
+        let home = dir.path();
+        fs::create_dir(home.join("chats")).map_err(err)?;
+        let mut db = Db {
+            version: 1,
+            auto_resume: true,
+            ..Default::default()
+        };
+        let mut cases = Vec::new();
+        for state in ["Held", "Waiting", "Failed", "Stopped"] {
+            for receipt in [false, true] {
+                let mut reader = Job {
+                    id: id(),
+                    state: state.into(),
+                    reset: Some(1),
+                    approved: true,
+                    candidate: Some(Box::new(Request {
+                        id: id(),
+                        criteria: "Check".into(),
+                        digest: "digest".into(),
+                        authors: Default::default(),
+                        publishers: Default::default(),
+                        revision: 1,
+                        source: "source".into(),
+                    })),
+                    review: Some(Default::default()),
+                    ..Default::default()
+                };
+                reader.attempt = Some(recovery::Attempt::approved(&reader)?);
+                if receipt {
+                    let chat = serde_json::json!({"entries":[{"id":id(),"kind":"user","status":"completed","text":"Check","detail":"","at":now()}],"cut":false});
+                    fs::write(
+                        home.join("chats").join(format!("{}.json", reader.id)),
+                        serde_json::to_vec(&chat).unwrap(),
+                    )
+                    .map_err(err)?;
+                }
+                cases.push((reader.id.clone(), state, receipt));
+                db.jobs.push(reader);
+            }
+        }
+        db.save(home)?;
+        let mut opened = Db::open(home)?;
+        for (id, state, receipt) in &cases {
+            let job = opened.job(id)?;
+            if *receipt {
+                assert_eq!(job.state, "Recovering", "rollback from {state}");
+                assert!(!unsent_terminal(job));
+                assert!(opened.queue_hold(id, false).is_err());
+            } else {
+                assert_eq!(&job.state, state);
+                assert_eq!(unsent_terminal(job), matches!(*state, "Stopped" | "Failed"));
+            }
+        }
+        opened.wake(2);
+        for (id, state, receipt) in cases {
+            if receipt {
+                assert_eq!(opened.job(&id)?.state, "Recovering");
+            } else if state == "Waiting" {
+                assert_eq!(opened.job(&id)?.state, "Queued");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn newer_receipt_beats_unsent_state_without_synthesis() -> Result<()> {
         let (f, c, snap) = ready()?;
         let core = &f.core;
@@ -535,16 +602,21 @@ pub(crate) mod integration_reader {
         let file = core.chat_path(&key)?;
         fs::create_dir_all(file.parent().unwrap()).map_err(err)?;
         fs::write(&file, serde_json::to_vec(&chat).unwrap()).map_err(err)?;
-        old.save(&core.dir)?;
-        reopen(&f)?;
-        let restored = db();
-        let recovered = restored.job(&key)?;
-        assert_eq!(recovered.state, "Answered");
-        assert_eq!(recovered.session, sent.session);
-        assert!(recovered.attempt.as_ref().unwrap().sent);
-        chat.verified_review(recovered)?;
+        for state in ["Queued", "Held", "Waiting"] {
+            let mut rollback = old.clone();
+            rollback.update(&key, state, "")?;
+            rollback.save(&core.dir)?;
+            reopen(&f)?;
+            let latest = db();
+            let restored = latest.job(&key)?;
+            assert_eq!(restored.state, "Answered", "rollback from {state}");
+            assert_eq!(restored.session, sent.session);
+            assert!(restored.attempt.as_ref().unwrap().sent);
+            chat.verified_review(restored)?;
+            assert!(!unsent_terminal(restored));
+        }
         chat.entries[0].text.push_str("different");
-        assert!(chat.mark_test_review(recovered).is_err());
+        assert!(chat.mark_test_review(db().job(&key)?).is_err());
         assert!(recovery::retry(core, &c.id, &key).is_err());
         assert_eq!(key, enqueue(core, &again)?);
         let additional_sends = db()
@@ -616,12 +688,19 @@ pub(crate) mod integration_reader {
         swapped.prompt.push_str("changed");
         assert!(core.before_send(&swapped, &Default::default()).is_err());
         core.before_send(&reader, &Default::default())?;
-        before.save(&core.dir)?;
-        reopen(&f)?;
         let db = || core.db.lock().unwrap().clone();
-        assert_eq!(db().jobs.iter().filter(|j| j.state == "Queued").count(), 0);
-        assert!(file.exists());
-        assert!(recovery::uncertain(db().job(&key)?));
+        for state in ["Queued", "Held", "Waiting"] {
+            let mut rollback = before.clone();
+            rollback.update(&key, state, "")?;
+            rollback.save(&core.dir)?;
+            reopen(&f)?;
+            assert_eq!(db().jobs.iter().filter(|j| j.state == "Queued").count(), 0);
+            assert!(file.exists());
+            assert!(
+                recovery::uncertain(db().job(&key)?),
+                "rollback from {state}"
+            );
+        }
         assert_eq!(db().job(&key)?.state, "Interrupted");
         assert!(recovery::retry(core, &c.lead, &key).is_err());
         recovery::retry(core, &c.id, &key)?;

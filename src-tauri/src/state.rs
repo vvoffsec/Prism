@@ -30,6 +30,17 @@ pub fn now() -> u64 {
 pub fn id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
+pub(crate) fn validate_task_id(id: &str) -> Result<()> {
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid task ID.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn transcript_path(dir: &Path, id: &str) -> Result<PathBuf> {
+    validate_task_id(id)?;
+    Ok(dir.join("chats").join(format!("{id}.json")))
+}
 pub const MEMORY_LIMIT: usize = 24 * 1024;
 pub fn memory_stamp(text: &str, route: &Route) -> Result<String> {
     use sha2::{Digest, Sha256};
@@ -431,11 +442,24 @@ impl Db {
                 j.evidence = None;
                 continue;
             }
-            if j.attempt.as_ref().is_some_and(|a| {
-                j.live()
-                    || matches!(j.state.as_str(), "Queued" | "Recovering")
-                    || (a.saved_plan() && matches!(j.state.as_str(), "Stopped" | "Failed"))
-            }) {
+            // A restored pause, quota wait or failed launch may predate a
+            // dispatch. Reserve its receipt before resume or supersession.
+            // Only the native reconciliation path can verify the saved text.
+            let receipt = j.candidate.is_some()
+                && matches!(j.state.as_str(), "Held" | "Waiting" | "Failed" | "Stopped")
+                && j.attempt.as_ref().is_some_and(|a| !a.sent)
+                && transcript_path(dir, &j.id)?.try_exists().unwrap_or(true);
+            if receipt {
+                j.attempt.as_mut().unwrap().sent = true;
+                j.reset = None;
+            }
+            if receipt
+                || j.attempt.as_ref().is_some_and(|a| {
+                    j.live()
+                        || matches!(j.state.as_str(), "Queued" | "Recovering")
+                        || (a.saved_plan() && matches!(j.state.as_str(), "Stopped" | "Failed"))
+                })
+            {
                 db.revision += 1;
                 j.event = db.revision;
                 j.state = "Recovering".into();
