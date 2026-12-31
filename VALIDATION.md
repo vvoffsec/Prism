@@ -2,6 +2,36 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Phase 4M review recovery and Vellum
+
+### Interrupted requests
+
+On Windows, the disposable live fixture made four individual review requests and one GPT-6 Luna synthesis. Each reviewer caught both spelling errors. The driver capped sends by job ID, closed the Blood window and dropped its host after each reply, restored the database revision from just before the answer was recorded, then rebuilt the scheduler and window in the same test process. It compared original session IDs, transcript bytes and decisions after each recovery. The fifth restart had four answered jobs and only synthesis queued. No completed reviewer was called again. This simulated a lost final database write. It did not kill a provider mid-request or test a power failure.
+
+| Reviewer | Saved reply restored | Decisions used for automatic approval |
+| --- | --- | --- |
+| GPT-6 Luna | Yes | Two valid decisions, advisory as the author's publisher |
+| Claude Haiku 5.5 | Yes | Two valid decisions |
+| Gemini Helium Low | Yes | Two valid decisions |
+| Local Qwen3 4B Q4_K_M | Yes | None. Its JSON array started on a separate line after `BALLOT`. |
+
+The paid run stopped at the test's strict ballot assertion after synthesis, before its idle minute. Prism left the invalid ballot empty. The planner described agreement, but both files required approval. The new `panel_saved` fixture verified these same outputs with a zero-send budget. The application ballot grammar and ordinary live repair test remain strict. Recovery testing did not launch repair jobs.
+
+The live process sampler reported one **2,038.3 MiB** app-group sample between **65.1** and **66.4 MiB** during a restart. The process count doubled from six to twelve. The aggregate log cannot attribute the spike to a specific process. Every other app-group sample was at most **74.8 MiB**. Separate CLI and local inference processes peaked at **167.3 MiB** and **5,347.6 MiB**, respectively. These are workload measurements. The incomplete live trace cannot establish the idle target.
+
+### Windows regression checks
+
+The live run preceded the final shutdown, stale-state and chat detail fixes. The updated native fixtures cover clean shutdown while checking usage and starting the CLI, explicit stops, saved synthesis, ambiguous sends, retry confirmation, cancellation, changed settings and patches, delayed wake with an existing transcript, pending updates and folding completed tool calls. The native `panel_ui` exercise also verified that a disputed fix remained held until confirmation.
+
+The Windows release binaries built successfully. At `1c67dda`, the default Rust suite passed 186 tests with 37 opt-in tests ignored. The economy configuration passed 191 with 42 ignored. All seven memory report tests, formatting and whitespace checks passed. The two suites overlap.
+
+| Release fixture | Idle samples | Mean private working set | Peak |
+| --- | ---: | ---: | ---: |
+| Saved real four-model review, zero new sends | 61 | 63.2 MiB | 63.3 MiB |
+| Native review through commit with synthetic replies | 45 | 64.6 MiB | 67.2 MiB |
+
+Both cleared the 100 MiB idle mean target and the 200 MiB spike limit. The report discards the first 15 seconds, then measures a full minute in the open window. These separate offline measurements do not include a live engine or hosted CLI.
+
 ## Phase 4L reviewer decisions
 
 ### Windows startup and cleanup follow-up
