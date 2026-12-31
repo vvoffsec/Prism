@@ -38,6 +38,11 @@ try{
     if($Kev){$s.Environment['PRISM_KEV_DIR']=(Resolve-Path -LiteralPath $Kev).Path}
     if($Case -eq 'panel_live'){
         if(!$Engine -or !$Weights -or !$Evidence){throw 'Supply -Engine, -Weights and -Evidence for a qualified local model.'}
+        # A standalone fixture has no parent desktop provisioning connection.
+        # Keep the CLI's own sandbox, permission profile and approvals intact.
+        if($s.Environment.Remove('CODEX_WINDOWS_REGISTERED_CORE')){
+            Write-Host 'Starting the panel fixture without the parent Codex desktop registration.'
+        }
         $s.Environment['PRISM_PANEL_EVIDENCE']=(Resolve-Path -LiteralPath $Evidence).Path
         $s.Environment['PRISM_PANEL_LIVE']=if($Opposed){'opposed'}elseif($Stress){'stress'}else{'1'}
     }

@@ -4,6 +4,36 @@ Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Pri
 
 ## Phase 4L reviewer decisions
 
+### Uninterrupted Windows rerun
+
+The release desktop passed `panel_live -Live -Stress -Opposed` in **305.4 seconds** with one fresh profile. There were no retries, resumed sessions, manual edit approvals or restarts. The four reviewers were GPT-6 Luna, Claude Haiku 5.5, Gemini Helium Low and the qualified local Qwen3 4B Q4_K_M with llama.cpp b13810 Vulkan. The sampler observed up to three reviewers running at once.
+
+The controlled criteria assigned opposite queue policies. Haiku chose LIFO. Luna, Gemini and Qwen chose FIFO. Each recorded decision matched the original reply. Luna's plan recognized the disagreement, and Prism retained the low-severity proposal for `priority.cjs` unchanged and unapproved. The other four files had unanimous decisions.
+
+After the matching commit, two Luna workers ran in separate worktrees with 50 simultaneous samples spanning 37.8 seconds. Between them they completed seven commands and two edits with no failed actions. Each changed only its assigned file pair. The author checkout and disputed file stayed untouched. After inspecting both diffs, we independently reproduced 52,913 failures on the seeded modules and **zero failures across 119,242 checks** on the repairs. Each sibling retained the other's original defect.
+
+| Private working set | Result |
+| --- | ---: |
+| Peak active process tree including local inference | 5,504.3 MiB |
+| Desktop mean during parallel repairs | 66.3 MiB |
+| Idle mean / peak after all workers exited | **66.0 / 66.0 MiB** |
+
+The desktop stayed open for 15 seconds of settling and 60 seconds of idle measurement. All 80 idle samples were below 100 MiB.
+
+One offline cleanup test failed while the live panel was running. Its temporary fixture had an empty seal at `src-tauri/src/artifacts/cleanup/tests.rs:51`. The cause is unknown. All ten isolated repeats passed. After the panel exited, the full default Rust suite passed (164 passed, 37 ignored), as did the economy suite (169 passed, 41 ignored), seven reporting tests and formatting checks. The panel launcher also refused to run without explicit `-Live` consent.
+
+### Windows runtime investigation
+
+The installed standalone Codex CLI was 0.180.0. The desktop's separate bundled CLI reported 0.180.0-alpha.5.1. Prism used the standalone binary first on PATH. The Windows Codex sandbox service was running. In the earlier staged test, three command events failed at process creation with an unavailable app runtime provisioning service. Both later file-change requests asked to retry outside the sandbox. Those were [Codex file-change approvals](https://developers.openai.com/codex/app-server/), separate from the disputed review decision.
+
+In a disposable checkout, a model-free `codex sandbox` read failed with the desktop environment. Removing the previous set of session and app bindings still failed. Omitting only `CODEX_WINDOWS_REGISTERED_CORE` from the child environment succeeded. Restoring it reproduced the error. The same result held with the managed `:workspace` profile. This isolates the inherited desktop registration on this installation. It does not establish that the Windows service itself was down or why the desktop registration was unusable in a child.
+
+With the marker removed, both worktrees could read their own files. Ten of twelve first writes across six fresh pairs of worktrees succeeded. Two reported file access denied, a separate error from provisioning. On the first affected pair, both sequential writes and six more parallel writes passed. The original checkout stayed unchanged. The cause of the intermittent access denials remains unconfirmed.
+
+The [live panel driver](tests/live/README.md#checking-windows-provisioning-before-spending-allowance) now omits only that registration for its child process. The production app, installed CLIs, provider settings and system environment are unchanged. Codex workers still use workspace-write with on-request approval. Reviewers remain read-only.
+
+### Original staged run
+
 Two Windows desktop runs sent a five-file synthetic patch to GPT-6 Luna, Claude Haiku 5.5, Gemini Helium Low and the qualified local Qwen3 4B Q4_K_M profile. The local engine was llama.cpp b13810 Vulkan. All four replies came from fresh reviewer sessions. Luna also planned the repairs.
 
 The first run did not produce the intended split. All hosted reviewers favored FIFO. Qwen used different remedy keys on three files and misread parts of the patch. The planner answered as another reviewer and returned no tasks. Nothing launched. The planner request now separates the decisions from the response-format instructions. An offline regression verifies that unresolved positions stay visible even when the plan is empty.

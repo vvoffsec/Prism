@@ -26,6 +26,19 @@ The driver seeds two misspelled fruit labels, confirms the review packet and che
 
 The Rust driver checks overlapping repair jobs. The sampler also requires two running repair sessions and two Codex processes in the desktop process tree in a single sample. The same 100 MiB idle mean and 200 MiB spike gates apply after workers exit. Each invocation starts a new round and can consume more provider allowance.
 
+#### Checking Windows provisioning before spending allowance
+
+On Windows the live panel driver omits `CODEX_WINDOWS_REGISTERED_CORE` from its test process. In a shell launched inside Codex Desktop, the standalone CLI reported that the provisioning service was unavailable whenever it inherited that registration. This change is limited to the panel fixture and leaves the parent shell, installed CLIs, permissions and approval settings intact.
+
+From a standalone PowerShell session in a disposable Git checkout, use the installed CLI's [Windows sandbox diagnostic](https://developers.openai.com/codex/windows/) to check command startup without a model call. This command leaves the selected Windows sandbox implementation unchanged.
+
+```powershell
+codex sandbox --include-managed-config --permission-profile :workspace -- cmd.exe /d /c echo PRISM_OK
+$LASTEXITCODE
+```
+
+Expect `PRISM_OK` and exit code zero. Startup alone does not prove that file writes will work. A Codex request to retry a file edit outside the sandbox is a separate decision from Prism's approval of the proposed repair. The live driver stops on such a request. Check the failed command and checkout before retrying.
+
 ### Multi-file stress cases
 
 Append `-Stress` to the live review command above to seed a five-file CommonJS project. The reviewers get the same criteria covering carton arithmetic, overnight shifts and a high-severity hold on queue ordering. Add `-Opposed` to replace that hold with a low-severity disagreement. The controlled variant assigns opposite recommendations on queue ordering and requires both decisions from distinct real replies. It tests prescribed disagreement and uses common remedy names for the other two changes. It does not measure natural provider preferences. Each invocation uses a new profile and spends live allowance.
