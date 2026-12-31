@@ -135,6 +135,8 @@ impl Sharing {
             "keep local",
             "keep this local",
             "keep it local",
+            "keep changes local",
+            "keep all changes local",
             "keep these changes local",
             "keep the changes local",
             "keep this offline",
@@ -142,15 +144,18 @@ impl Sharing {
             "keep these changes offline",
             "no upload",
             "no cloud",
+            "no sharing",
+            "no github",
         ]
         .iter()
         .any(|phrase| words.contains(phrase))
             || ["do not ", "don t ", "never "].iter().any(|prefix| {
                 words.match_indices(prefix).any(|(pos, _)| {
                     let rest = &words[pos + prefix.len()..];
-                    ["send", "share", "publish", "upload", "push"]
+                    ["send", "share", "publish", "upload", "push", "post "]
                         .iter()
                         .any(|action| rest.starts_with(action))
+                        || rest == "post"
                 })
             })
         {

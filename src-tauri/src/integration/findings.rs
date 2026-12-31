@@ -287,6 +287,60 @@ mod native {
         Ok(false)
     }
 
+    // Historical reviews must retain their original consent and scope even
+    // after checkout removal or changes to the workers or test policy.
+    fn combined_obligation(db: &Db, c: &Candidate, j: &Job) -> Result<bool> {
+        let req = j
+            .candidate
+            .as_ref()
+            .ok_or("Missing combined review identity.")?;
+        let owner = db
+            .candidates
+            .get(&req.id)
+            .ok_or("Unknown combined review identity.")?;
+        let old = owner
+            .checkout
+            .as_ref()
+            .ok_or("Missing reviewed checkout.")?;
+        let current = c.checkout.as_ref().ok_or("Missing combined checkout.")?;
+        let r = j.review.as_ref().ok_or("Missing combined review.")?;
+        if owner.lead != c.lead
+            || owner.original != c.original
+            || owner.project != c.project
+            || owner.base != c.base
+            || j.project != c.project
+            || j.base != c.base
+            || old.tree.is_empty()
+            || current.tree.is_empty()
+            || r.snapshot.is_empty()
+            || r.snapshot != old.snapshot
+            || r.files.is_empty()
+            || r.files.iter().any(|p| !old.files.contains_key(p))
+            || !req.matches_source(owner)?
+        {
+            return Err("Unknown combined review identity or scope.".into());
+        }
+        let attempt = review::panel::recovery::consent(j)?;
+        if review::integration::unsent_terminal(j)
+            || !r.files.iter().any(|p| {
+                c.scopes
+                    .iter()
+                    .any(|s| s.paths.iter().any(|path| path.eq_ignore_ascii_case(p)))
+            })
+        {
+            return Ok(false);
+        }
+        if j.state != "Answered" || !attempt.sent || r.decided.is_none() {
+            return Err("Resolve the pending combined review first.".into());
+        }
+        match r.disposition.as_str() {
+            "Approved" | "Dismissed" => Ok(false),
+            // A different commit or patch rendering can still be the same work.
+            "Changes requested" if old.tree != current.tree => Ok(true),
+            _ => Err("Resolve the outstanding combined review decision first.".into()),
+        }
+    }
+
     pub fn required(db: &Db, c: &Candidate) -> Result<bool> {
         let mut required = db.project(&c.project)?.require_review;
         for id in [&c.original, &c.lead]
@@ -300,22 +354,11 @@ mod native {
                 .is_some_and(|d| d.risk_level == "high" || d.needs_security_audit);
         }
         for j in &db.jobs {
-            let Some(r) = &j.review else { continue };
-            // A reader under the lead needs an explicit candidate binding.
-            if j.parent == c.lead {
-                let request = j
-                    .candidate
-                    .as_ref()
-                    .ok_or("Missing combined review identity.")?;
-                if db
-                    .candidates
-                    .get(&request.id)
-                    .is_none_or(|owner| owner.lead != c.lead || owner.id != request.id)
-                {
-                    return Err("Unknown combined review identity.".into());
-                }
+            if j.parent == c.lead && (j.review.is_some() || j.candidate.is_some()) {
+                required |= combined_obligation(db, c, j)?;
                 continue;
             }
+            let Some(r) = &j.review else { continue };
             if j.parent == c.original && r.round.is_empty() {
                 // An untracked addition can acquire a new snapshot ID when
                 // committed with the same content. Both IDs describe the base.
@@ -782,13 +825,16 @@ pub(crate) mod integration_findings {
         let mut fresh = reader.clone();
         fresh.review.as_mut().unwrap().snapshot = current.clone();
         fresh.review.as_mut().unwrap().disposition = "Approved".into();
-        db.jobs.push(fresh);
         db.jobs.push(reader.clone());
+        assert!(required(&db, &c)?);
+        assert!(gate(&db, &c).is_err());
+        db.jobs.push(fresh);
         assert!(required(&db, &c)?);
         assert!(
             gate(&db, &c).is_err(),
             "Worker approval is not combined coverage"
         );
+        db.jobs.pop();
         db.jobs.pop();
         for snapshot in [current, String::new()] {
             reader.review.as_mut().unwrap().snapshot = snapshot;
@@ -822,6 +868,119 @@ pub(crate) mod integration_findings {
             }
             db.jobs.pop();
         }
+        Ok(())
+    }
+
+    #[test]
+    fn rebuilding_cannot_drop_a_review_or_reuse_old_coverage() -> Result<()> {
+        use crate::review::integration::{
+            integration_reader::{gemini, ready},
+            preview,
+        };
+        use crate::state::id;
+        let (f, c, mut snap) = ready()?;
+        let mut db = f.core.db.lock().unwrap().clone();
+        let request = |db: &Db,
+                       owner: &Candidate,
+                       snap: &crate::review::diff::Snapshot,
+                       paths: &[usize]|
+         -> Result<Job> {
+            let mut j = preview(
+                db,
+                owner,
+                snap,
+                &paths.iter().copied().collect(),
+                "Check fixes",
+                &gemini(),
+            )?;
+            j.approved = true;
+            j.prompt.clear();
+            Ok(j)
+        };
+        let answer = |mut j: Job, disposition: &str| {
+            j.attempt.as_mut().unwrap().sent = true;
+            j.state = "Answered".into();
+            j.session = Some(id());
+            let r = j.review.as_mut().unwrap();
+            r.decided = Some(10);
+            r.disposition = disposition.into();
+            j
+        };
+        let fresh = request(&db, &c, &snap, &[0, 1])?;
+        // A new commit and changed Git patch formatting can describe the same tree.
+        let mut prior = c.clone();
+        prior.id = id();
+        snap.id = "a".repeat(64);
+        let old = prior.checkout.as_mut().unwrap();
+        old.commit = "b".repeat(40);
+        old.snapshot = snap.id.clone();
+        db.candidates.insert(prior.id.clone(), prior.clone());
+        let earlier = request(&db, &prior, &snap, &[0])?;
+        for j in [&earlier, &fresh] {
+            db.jobs.push(j.clone());
+            assert!(gate(&db, &c).is_err(), "pending");
+            for state in ["Failed", "Stopped"] {
+                let last = db.jobs.last_mut().unwrap();
+                last.state = state.into();
+                last.attempt.as_mut().unwrap().sent = false;
+                gate(&db, &c)?;
+                db.jobs.last_mut().unwrap().attempt.as_mut().unwrap().sent = true;
+                assert!(gate(&db, &c).is_err(), "uncertain {state}");
+            }
+            db.jobs.pop();
+            for disposition in ["Approved", "Dismissed"] {
+                db.jobs.push(answer(j.clone(), disposition));
+                assert!(!required(&db, &c)?);
+                gate(&db, &c)?;
+                db.jobs.pop();
+            }
+            db.jobs.push(answer(j.clone(), "Changes requested"));
+            db.jobs.push(answer(fresh.clone(), "Approved"));
+            assert!(gate(&db, &c).is_err(), "same tree veto");
+            db.jobs.pop();
+            db.jobs.pop();
+        }
+
+        // A corrected tree still needs new approval of every combined path.
+        prior.checkout.as_mut().unwrap().tree = "c".repeat(40);
+        db.candidates.insert(prior.id.clone(), prior.clone());
+        let veto = request(&db, &prior, &snap, &[0])?;
+        let approval = request(&db, &prior, &snap, &[0, 1])?;
+        db.jobs.push(answer(veto, "Changes requested"));
+        assert!(required(&db, &c)?);
+        assert!(gate(&db, &c).is_err());
+        db.jobs.push(answer(approval, "Approved"));
+        assert!(gate(&db, &c).is_err(), "prior coverage is not transferable");
+        db.jobs.push(answer(fresh, "Approved"));
+        gate(&db, &c)?;
+        db.jobs.pop();
+        db.jobs.pop();
+        let mut disjoint = c.clone();
+        disjoint.scopes.remove(0);
+        disjoint.checkout.as_mut().unwrap().files.remove("left.cjs");
+        assert!(!required(&db, &disjoint)?);
+        let mut damaged = db.clone();
+        damaged
+            .jobs
+            .last_mut()
+            .unwrap()
+            .review
+            .as_mut()
+            .unwrap()
+            .files
+            .clear();
+        assert!(required(&damaged, &disjoint).is_err());
+        db.candidates
+            .get_mut(&prior.id)
+            .unwrap()
+            .checkout
+            .as_mut()
+            .unwrap()
+            .snapshot
+            .clear();
+        assert!(required(&db, &c).is_err());
+        db.candidates.remove(&prior.id);
+        assert!(required(&db, &c).is_err());
         Ok(())
     }
 

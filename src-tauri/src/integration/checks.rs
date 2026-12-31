@@ -447,12 +447,13 @@ pub(crate) mod integration_checks {
         Ok(())
     }
 
-    #[test]
-    fn restored_policy_during_tests_invalidates_the_run_and_releases_its_slot() -> Result<()> {
+    fn during_node_test(
+        on_ready: impl FnOnce(&Fixture, &Candidate, &Path) -> Result<()>,
+    ) -> Result<(Fixture, Candidate, CheckResult)> {
         let (f, c) = node_fixture(
             r#"
             const fs=require('node:fs'), path=require('node:path');
-            require('node:test')('wait for policy change',async()=>{
+            require('node:test')('wait for the host',async()=>{
                 const file=name=>path.join(process.env.PRISM_SCRATCH,name);
                 fs.writeFileSync(file('ready'),'ready');
                 for(let i=0;i<600 && !fs.existsSync(file('continue'));i++)
@@ -465,20 +466,51 @@ pub(crate) mod integration_checks {
         let stop = f.core.active.lock().unwrap()[&c.id].stop.clone();
         let result = std::thread::scope(|threads| -> Result<CheckResult> {
             let worker = threads.spawn(|| run(&f.core, &c, None, &stop));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
             while !worker.is_finished() {
+                if std::time::Instant::now() >= deadline {
+                    f.core.stop(&c.id)?;
+                    return Err("Node did not signal readiness in time.".into());
+                }
                 if let Some(check) = current(&f, &c).check {
                     if check.scratch.join("ready").exists() {
-                        for _ in 0..3 {
-                            f.core
-                                .change(|db| db.cycle_completion_policy(&c.project, false))?;
-                        }
-                        fs::write(check.scratch.join("continue"), "continue").unwrap();
-                        break;
+                        on_ready(&f, &c, &check.scratch)?;
+                        return worker.join().unwrap();
                     }
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            worker.join().unwrap()
+            worker.join().unwrap()?;
+            Err("Node exited before signaling readiness.".into())
+        })?;
+        Ok((f, c, result))
+    }
+
+    #[test]
+    fn stop_during_node_test_releases_slot_and_stays_stopped_on_restart() -> Result<()> {
+        let (f, c, result) = during_node_test(|f, c, _| f.core.stop(&c.id))?;
+        assert_eq!(result.summary, "Test run cancelled.");
+        assert!(!result.verified);
+        assert!(operations::finish(&f.core, &c.id, c.intent.as_ref().unwrap(), Ok(())).is_err());
+        assert!(!f.core.active.lock().unwrap().contains_key(&c.id));
+        assert!(!f.core.db.lock().unwrap().integrating.contains_key(&c.id));
+        let db = Db::open(&f.core.dir)?;
+        let saved = &db.candidates[&c.id];
+        assert_eq!(saved.phase, Phase::Stopped);
+        assert!(saved.intent.is_none());
+        assert_eq!(saved.check.as_ref(), Some(&result));
+        assert!(passed(saved, db.project(&c.project)?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn restored_policy_during_tests_invalidates_the_run_and_releases_its_slot() -> Result<()> {
+        let (f, c, result) = during_node_test(|f, c, scratch| {
+            for _ in 0..3 {
+                f.core
+                    .change(|db| db.cycle_completion_policy(&c.project, false))?;
+            }
+            fs::write(scratch.join("continue"), "continue").map_err(err)
         })?;
         assert_eq!((result.exit, result.count), (Some(0), 1));
         let finished = operations::finish(&f.core, &c.id, c.intent.as_ref().unwrap(), Ok(()));

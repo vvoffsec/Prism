@@ -584,7 +584,10 @@ pub(crate) mod integration_destination {
     fn integration_destination_exact_preview_and_drift() -> Result<()> {
         let (f, c, t, mut fake) = setup()?;
         let original = f.base.clone();
-        let draft = Draft::default();
+        let draft = Draft {
+            title: "Private edited title 4N".into(),
+            body: "Keep this private draft text local until PR approval.".into(),
+        };
         let run = |t: &Target, d: &Draft, gh: &Fake| {
             preview_with(&f.core, &c, t, d, Step::Push, gh, STOP)
         };
@@ -617,19 +620,27 @@ pub(crate) mod integration_destination {
         verify_with(&f.core, &preview, Step::Push, &fake, STOP)?;
         {
             let calls = fake.calls.borrow();
-            let remote_writes = calls
-                .iter()
-                .filter(|args| !args.starts_with(&["api".to_string(), "graphql".to_string()]))
-                .count();
-            assert_eq!(remote_writes, 0);
+            assert_eq!(calls.len(), 2);
+            assert!(QUERY.starts_with("query=query "));
             for args in calls.iter() {
-                assert!(!args.contains(&"--dry-run".to_string()));
-                assert!(args.iter().any(|a| a.starts_with("query=query ")));
-                assert!(args.contains(&format!("base=refs/heads/{}", t.branch)));
-                assert!(args.contains(&format!("head=refs/heads/{}", preview.head)));
-                assert!(
-                    args.contains(&"owner=vvoffsec".to_string())
-                        && args.contains(&"name=Prism".to_string())
+                assert_eq!(
+                    args.as_slice(),
+                    [
+                        "api",
+                        "graphql",
+                        "--hostname",
+                        "github.com",
+                        "-f",
+                        QUERY,
+                        "-f",
+                        "owner=vvoffsec",
+                        "-f",
+                        "name=Prism",
+                        "-f",
+                        &format!("base=refs/heads/{}", t.branch),
+                        "-f",
+                        &format!("head=refs/heads/{}", preview.head),
+                    ]
                 );
             }
         }

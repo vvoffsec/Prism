@@ -64,6 +64,12 @@ mod native {
         Ok(format!("{:x}", Sha256::digest(bytes)))
     }
 
+    impl Request {
+        pub(crate) fn matches_source(&self, c: &Candidate) -> Result<bool> {
+            Ok(self.id == c.id && self.source == source(c)?)
+        }
+    }
+
     fn declarations(
         db: &Db,
         c: &Candidate,
@@ -169,8 +175,7 @@ mod native {
         let project = db.project(&reader.project)?;
         let attempt = consent(reader)?;
         let completed = reader.state == "Answered";
-        if c.id != req.id
-            || c.phase != Phase::Inspectable
+        if c.phase != Phase::Inspectable
             || (!completed
                 && (c.intent.is_some()
                     || db.integrating.contains_key(&c.id)
@@ -192,7 +197,7 @@ mod native {
             || r.files.is_empty()
             || r.snapshot.is_empty()
             || c.checkout.as_ref().is_none_or(|o| o.snapshot != r.snapshot)
-            || req.source != source(c)?
+            || !req.matches_source(c)?
             || req.criteria.trim().is_empty()
             || req.criteria.len() > 4000
             || !reader.prompt.is_empty() && !req.matches(&reader.prompt)

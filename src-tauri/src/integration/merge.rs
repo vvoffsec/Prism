@@ -301,7 +301,7 @@ fn snapshot(
         let name = path.to_ascii_lowercase();
         source.tests = name.contains("test")
             || name.contains("spec.")
-            || name.starts_with("spec/")
+            || name.split('/').any(|part| part == "spec")
             || patch
                 .lines()
                 .any(|l| l.contains("#[test]") || l.contains("cfg(test)") || l.contains("test("));
@@ -740,10 +740,15 @@ pub(crate) mod integration_merge {
 
     #[test]
     fn integration_merge_four_surviving_hunks_and_exact_patch() -> Result<()> {
-        let f = Fixture::new(&[&["a.txt"], &["a.txt"], &["c.txt"], &["api.test.js"]])?;
+        let spec = "packages/foo/spec/parser.js";
+        let f = Fixture::with_files(
+            &[&["a.txt"], &["a.txt"], &["c.txt", spec], &["api.test.js"]],
+            &[(spec, "it('parses', check)\n")],
+        )?;
         f.write(0, "a.txt", "left\noriginal a\n");
         f.write(1, "a.txt", "original a\nright\n");
         f.write(2, "c.txt", "third\n");
+        f.write(2, spec, "it('parses more', check)\n");
         f.write(3, "api.test.js", "test()\r\n");
         let mut p = f.preview()?;
         p.include(3, "api.test.js", true)?;
@@ -758,12 +763,14 @@ pub(crate) mod integration_merge {
         let expected = f.wt(0);
         f.write(0, "a.txt", "left\noriginal a\nright\n");
         f.write(0, "c.txt", "third\n");
+        f.write(0, spec, "it('parses more', check)\n");
         f.write(0, "api.test.js", "test()\r\n");
-        git::run(&expected, &["add", "a.txt", "c.txt", "api.test.js"])?;
+        git::run(&expected, &["add", "a.txt", "c.txt", spec, "api.test.js"])?;
         let expected_tree = git::run(&expected, &["write-tree"])?;
         assert_eq!(actual_tree, expected_tree);
         assert_eq!(o.files["a.txt"].workers, f.workers[..2]);
         assert!(o.files["api.test.js"].tests);
+        assert!(o.files[spec].tests);
         let snap = inspect(&f.core, &c)?;
         assert!(snap
             .files

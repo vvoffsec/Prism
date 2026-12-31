@@ -883,6 +883,11 @@ mod tests {
         for instruction in [
             "OFFLINE-only",
             "Keep these changes local",
+            "Keep changes local",
+            "Keep all changes local",
+            "No sharing",
+            "No GitHub",
+            "Do not post to GitHub",
             "Keep this offline",
             "No uploads",
         ] {
