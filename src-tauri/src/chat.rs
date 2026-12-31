@@ -941,6 +941,12 @@ pub fn worker(
     let file = core.chat_path(&job.id)?;
     let mut chat = pipes.chat.lock().map_err(err)?;
     *chat = Chat::load(&file)?;
+    // A quota reset or manual resume can bypass startup reconciliation.
+    // Never append to an older attempt. An approved retry archives it first.
+    if job.attempt.is_some() && (chat.cut || chat.completion.is_some() || !chat.entries.is_empty())
+    {
+        return Err("This review already has a transcript. No new request was sent.".into());
+    }
     if job.followup.is_none() {
         chat.put(&state::id(), "user", &job.prompt, "", "completed");
         chat.save(&file)?;

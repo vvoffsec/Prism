@@ -181,6 +181,26 @@ fn newer_transcript_overrides_unsent_state_and_missing_consent_blocks_synthesis(
     assert!(synthesis(&f.c, &lead).is_err());
 }
 #[test]
+fn delayed_resumption_cannot_overwrite_a_newer_receipt() {
+    let f = Fixture::new();
+    let mut old = f.begin(&f.reader);
+    before_send(&f.c, &old, &Default::default()).unwrap();
+    let sent = f.job(&f.reader);
+    f.output(&sent, true);
+    let path = f.c.chat_path(&f.reader).unwrap();
+    let original = fs::read(&path).unwrap();
+    for state in ["Waiting", "Held"] {
+        old.state = state.into();
+        let (control, pipes) = crate::chat::controls();
+        control
+            .stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let error = crate::chat::worker(&f.c, &old, &f.wt, pipes, None).unwrap_err();
+        assert!(error.contains("already has a transcript"));
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}
+#[test]
 fn shutdown_stops_the_last_pump_and_does_not_consume_approval() {
     let mut f = Fixture::new();
     let mut db = f.c.db.lock().unwrap().clone();
@@ -217,6 +237,15 @@ fn completed_cli_reply_and_planner_survive_lost_final_state_writes() {
         tasks: vec![],
     };
     save_plan(&f.c, &planner, &plan).unwrap();
+    let checkpoint = f.c.db.lock().unwrap().clone();
+    for state in ["Stopped", "Failed"] {
+        let mut interrupted = checkpoint.clone();
+        interrupted.update(&f.lead, state, "").unwrap();
+        interrupted.save(&f.c.dir).unwrap();
+        f.reopen();
+        assert_eq!(f.job(&f.lead).plan.unwrap().reply, plan.reply);
+    }
+    checkpoint.save(&f.c.dir).unwrap();
     f.reopen();
     f.reopen();
     let lead = f.job(&f.lead);

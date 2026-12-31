@@ -395,7 +395,11 @@ impl Db {
                 j.evidence = None;
                 continue;
             }
-            if j.attempt.is_some() && (j.live() || j.state == "Queued" || j.state == "Recovering") {
+            if j.attempt.as_ref().is_some_and(|a| {
+                j.live()
+                    || matches!(j.state.as_str(), "Queued" | "Recovering")
+                    || (a.saved_plan() && matches!(j.state.as_str(), "Stopped" | "Failed"))
+            }) {
                 db.revision += 1;
                 j.event = db.revision;
                 j.state = "Recovering".into();

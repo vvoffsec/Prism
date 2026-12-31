@@ -14,6 +14,10 @@ pub struct Attempt {
 }
 
 impl Attempt {
+    pub(crate) fn saved_plan(&self) -> bool {
+        self.sent && self.result.is_some()
+    }
+
     pub(super) fn approved(j: &Job) -> Result<Self> {
         let consent = binding(j)?;
         Ok(Self {
