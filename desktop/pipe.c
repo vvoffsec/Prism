@@ -52,6 +52,8 @@ int32_t prism_menu(uint64_t host, int32_t which, int32_t flags) {
         AppendMenuW(m,flags&2?0:MF_GRAYED,9,L"&Forward\tAlt+Right");
         AppendMenuW(m,flags&4?0:MF_GRAYED,10,L"Toggle &sidebar\tCtrl+B");
         AppendMenuW(m,0,11,L"&Command palette\tCtrl+K");
+        AppendMenuW(m,MF_SEPARATOR,0,NULL);
+        AppendMenuW(m,0,13,L"&Updates");
         AppendMenuW(m,0,12,L"Switch &theme");
     }
     int dpi = GetDpiForWindow(w);

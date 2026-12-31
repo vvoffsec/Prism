@@ -776,21 +776,20 @@ impl Desk {
                     && db.later.get(&r.name) != Some(&r.offered)
             })
             .count();
-        f.buttons.insert("home".into());
-        f.row(&[
-            ("panel:commands", "Ctrl+K"),
-            ("panel:usage", "Usage"),
-            (
-                "panel:updates",
-                &if updates == 0 {
-                    "Updates".into()
-                } else {
-                    format!("Updates  {updates}")
-                },
-            ),
-            ("theme", if db.theme == "dark" { "Light" } else { "Dark" }),
-            ("add", "Open folder"),
-        ]);
+        // The View menu always offers Updates, even with no pending release.
+        for key in [
+            "home",
+            "panel:commands",
+            "panel:usage",
+            "panel:updates",
+            "theme",
+            "add",
+        ] {
+            f.buttons.insert(key.into());
+        }
+        if updates > 0 {
+            f.text("pending-updates", format!("Updates  {updates}"));
+        }
         for (name, stack) in [("back", &self.back), ("forward", &self.forward)] {
             if !stack.is_empty() && self.panel.is_empty() {
                 f.buttons.insert(name.into());
@@ -827,7 +826,9 @@ impl Desk {
                 f.button("thread:", "Project brief");
                 f.text(
                     "heading",
-                    if j.planner {
+                    if j.round.is_some() {
+                        "Combined review".to_string()
+                    } else if j.planner {
                         "Plan".to_string()
                     } else {
                         clip(&j.title, 28)
@@ -850,7 +851,22 @@ impl Desk {
                 f.link("thread:", "Project brief", "", self.thread.is_empty());
             }
             let jobs: Vec<_> = db.jobs.iter().filter(|j| j.project == p.id).collect();
+            // Completed panel replies are available through the combined review.
+            // Keep live, blocked, selected and orphaned readers in the worklist.
+            let rounds: HashSet<_> = jobs
+                .iter()
+                .filter(|j| j.round.is_some() && j.archived == self.archive)
+                .map(|j| j.id.as_str())
+                .collect();
             let mut thread = |j: &Job| {
+                if j.state == "Answered"
+                    && j.id != self.thread
+                    && j.review
+                        .as_ref()
+                        .is_some_and(|r| rounds.contains(r.round.as_str()))
+                {
+                    return;
+                }
                 let sub = format!("{} · {}", j.state, model_name(&j.route.model));
                 f.link(
                     &format!("thread:{}", j.id),
@@ -1148,14 +1164,16 @@ impl Desk {
         let project = db.project(&j.project)?;
         if !project.direct {
             if let Some(round) = &j.round {
-                f.combined_review(db, j, round, self.page);
+                f.combined_review(db, j, round, self);
             } else {
                 f.review_rounds(db, j, project);
             }
         }
         if j.planner {
             f.line();
-            f.emit("prompt", &j.prompt, &stamp(j.at));
+            if j.round.is_none() || self.expanded.contains("reviewers") {
+                f.emit("prompt", &j.prompt, &stamp(j.at));
+            }
             if let Some(plan) = &j.plan {
                 f.text(
                     "label",
@@ -1168,7 +1186,7 @@ impl Desk {
                 let disputed = j.round.as_ref().is_some_and(|r| r.conflicted());
                 let open = self.expanded.contains("interpretation");
                 if disputed && !plan.reply.trim().is_empty() {
-                    f.text("warn", "The planner may misstate reviewer consensus. Check the decisions and original replies above.");
+                    f.text("warn", "The planner may misstate reviewer consensus. Check the decisions and open the original replies for details.");
                     f.button(
                         "expand:interpretation",
                         if open {
@@ -1323,56 +1341,70 @@ impl Desk {
             f.button("older", "Earlier messages")
         }
         let author = model_name(&j.route.model);
-        for (i, e) in log
-            .entries
-            .iter()
-            .enumerate()
-            .rev()
-            .skip(start)
-            .take(36)
-            .rev()
-        {
-            match e.kind.as_str() {
-                "user" | "assistant" => f.message(&author, e),
-                "notice" | "decision" => f.text("note", format!("{}  {}", e.text, e.detail)),
-                _ => {
-                    let key = format!("entry-{i}");
-                    let text = e
-                        .text
-                        .split_once(" -Command ")
-                        .map_or(e.text.as_str(), |(_, s)| s);
-                    let op = format!("expand:{key}");
-                    let summary = if e.kind == "edit" {
-                        text.rsplit(['\\', '/']).next().unwrap_or(text)
-                    } else {
-                        text
-                    };
-                    let verb = match (e.status.as_str(), e.kind.as_str()) {
-                        ("completed", "command") => "Ran",
-                        ("completed", "edit") => "Edited",
-                        ("completed", _) => "Used",
-                        ("running", "command") => "Running",
-                        ("running", "edit") => "Editing",
-                        ("running", _) => "Using",
-                        ("failed", _) => "Failed",
-                        _ => "Interrupted",
-                    };
-                    f.buttons.insert(op.clone());
-                    f.emit(
-                        if self.expanded.contains(&key) {
-                            "activity-open"
+        let end = log.entries.len().saturating_sub(start);
+        let first = end.saturating_sub(36);
+        let completed = |e: &crate::chat::Entry| {
+            e.status == "completed" && matches!(e.kind.as_str(), "command" | "tool")
+        };
+        let mut next = first;
+        for group in log.entries[first..end].chunk_by(|a, b| completed(a) && completed(b)) {
+            let index = next;
+            next += group.len();
+            if group.len() > 1 {
+                let key = format!("entry-group-{index}");
+                let open = self.expanded.contains(&key);
+                let verb = if open { "Hide" } else { "Show" };
+                f.button(
+                    &format!("expand:{key}"),
+                    &format!("{verb} {} completed tool calls", group.len()),
+                );
+                if !open {
+                    continue;
+                }
+            }
+            for (i, e) in (index..).zip(group) {
+                match e.kind.as_str() {
+                    "user" | "assistant" => f.message(&author, e),
+                    "notice" | "decision" => f.text("note", format!("{}  {}", e.text, e.detail)),
+                    _ => {
+                        let key = format!("entry-{i}");
+                        let text = e
+                            .text
+                            .split_once(" -Command ")
+                            .map_or(e.text.as_str(), |(_, s)| s);
+                        let op = format!("expand:{key}");
+                        let summary = if e.kind == "edit" {
+                            text.rsplit(['\\', '/']).next().unwrap_or(text)
                         } else {
-                            "activity"
-                        },
-                        &op,
-                        &format!(
-                            "{verb}\x1f{}",
-                            clip(&summary.replace(['\r', '\n', '\x1f'], " "), 94)
-                        ),
-                    );
-                    if self.expanded.contains(&key) {
-                        f.text("mono", &e.text);
-                        f.text("mono", &e.detail)
+                            text
+                        };
+                        let verb = match (e.status.as_str(), e.kind.as_str()) {
+                            ("completed", "command") => "Ran",
+                            ("completed", "edit") => "Edited",
+                            ("completed", _) => "Used",
+                            ("running", "command") => "Running",
+                            ("running", "edit") => "Editing",
+                            ("running", _) => "Using",
+                            ("failed", _) => "Failed",
+                            _ => "Interrupted",
+                        };
+                        f.buttons.insert(op.clone());
+                        f.emit(
+                            if self.expanded.contains(&key) {
+                                "activity-open"
+                            } else {
+                                "activity"
+                            },
+                            &op,
+                            &format!(
+                                "{verb}\x1f{}",
+                                clip(&summary.replace(['\r', '\n', '\x1f'], " "), 94)
+                            ),
+                        );
+                        if self.expanded.contains(&key) {
+                            f.text("mono", &e.text);
+                            f.text("mono", &e.detail)
+                        }
                     }
                 }
             }

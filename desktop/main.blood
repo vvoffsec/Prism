@@ -214,16 +214,6 @@ fn glyph(mut v: ui.View<Msg>, op: str, tint: u32) {
         } else if op == "add" {
             line(mut c,st,2.5,7.5,12.5,7.5)
             line(mut c,st,7.5,2.5,7.5,12.5)
-        } else if op == "theme" {
-            c.arc(mid,3.0,0.0,6.283,st)
-            line(mut c,st,1.0,7.5,2.6,7.5)
-            line(mut c,st,12.4,7.5,14.0,7.5)
-            line(mut c,st,7.5,1.0,7.5,2.6)
-            line(mut c,st,7.5,12.4,7.5,14.0)
-            line(mut c,st,2.8,2.8,4.0,4.0)
-            line(mut c,st,11.0,11.0,12.2,12.2)
-            line(mut c,st,2.8,12.2,4.0,11.0)
-            line(mut c,st,11.0,4.0,12.2,2.8)
         } else if op == "panel:usage" {
             c.arc(ui.canvas.Pt.new(7.5,9.5),6.0,2.5,6.95,st)
             line(mut c,st,7.5,9.5,10.6,6.0)
@@ -263,9 +253,6 @@ fn glyph(mut v: ui.View<Msg>, op: str, tint: u32) {
                 if op=="panel:rules" {line(mut c,st,1.0,y,2.5,y)}
             }
             if op=="panel:memory" {line(mut c,st,2.0,1.0,2.0,14.0)}
-        } else if op == "moon" {
-            c.arc(mid,5.75,0.36,4.31,st)
-            c.arc(ui.canvas.Pt.new(9.5,5.5),4.35,0.45,4.24,st)
         } else if op == "check" {
             line(mut c,st,2.0,8.0,6.0,11.0)
             line(mut c,st,6.0,11.0,13.0,4.0)
@@ -796,13 +783,11 @@ fn top(mut v:ui.View<Msg>,s:Desktop,p:Palette,project:str) {
                 text(mut v,title,13.0,p.soft,ui.FACE_MEDIUM)
             }
         }
-        let i = tag(s,"layout")+4u64
-        let labels = split(s.rows[i+3],31)
+        let updates = tag(s,"pending-updates")
         v.row("right",ui.Box {w:fixed(360.0),align:.Center,justify:.End,gap:2.0}) {mut v =>
             command(mut v,p,"panel:commands","Ctrl+K","")
             command(mut v,p,"panel:usage","Usage","panel:usage")
-            if labels.len()>2 {command(mut v,p,"panel:updates",labels[2],"panel:updates")}
-            command(mut v,p,"theme","",if s.rows[2]=="light" {"moon"}else{"theme"})
+            if updates>0 {command(mut v,p,"panel:updates",s.rows[updates+3],"panel:updates")}
             command(mut v,p,"add","Open folder","add")
         }
         v.spacer("caption",fixed(146.0),fixed(1.0))
@@ -851,7 +836,7 @@ fn draw(s: Desktop, mut v: ui.View<Msg>) {
                         v.row("heading",ui.Box {h:fixed(45.0),align:.Center,gap:6.0}) {mut v =>
                             zone(mut v,s,p,"heading")
                             v.spacer("push",.Fill,fixed(1.0))
-                            command(mut v,p,"panel:settings","","panel:settings")
+                            if compact || s.collapsed {command(mut v,p,"panel:settings","","panel:settings")}
                         }
                         v.rect("edge",ui.Box {h:fixed(1.0),style:rule})
                         v.scroll("feed${s.rows[3]}",ui.Box {h:.Fill,gap:if tag(s,"history")>0 {6.0}else{9.0}}) {mut v => zone(mut v,s,p,"feed")}
@@ -956,7 +941,7 @@ pub fn main() -> u8 {
                 } else if id==10 {
                     if Wire.narrow(win.host_handle()) {s.nav_open=!s.nav_open}else{s.collapsed=!s.collapsed}
                 } else if id!=0 && id!=3 {
-                    s.action=if id==1 {"home"}else if id==2 {"add"}else if id==8 {"back"}else if id==9 {"forward"}else if id==11 {"panel:commands"}else{"theme"}
+                    s.action=if id==1 {"home"}else if id==2 {"add"}else if id==8 {"back"}else if id==9 {"forward"}else if id==11 {"panel:commands"}else if id==13 {"panel:updates"}else{"theme"}
                 }
                 scene.invalidate()
             }

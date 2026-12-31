@@ -132,6 +132,17 @@ fn selecting_a_subfolder_never_promotes_it_to_the_parent_repository() {
 #[test]
 fn update_drawer_requires_confirmation_and_never_shows_release_urls() {
     let (_dir, c, mut d) = fixture();
+    let f = render(&c, &d);
+    assert!(!f.data.contains("pending-updates"));
+    for key in [
+        "panel:commands",
+        "panel:usage",
+        "panel:updates",
+        "theme",
+        "add",
+    ] {
+        assert!(f.buttons.contains(key));
+    }
     c.change(|db| {
         db.record_release(Release {
             name: "codex".into(),
@@ -144,7 +155,8 @@ fn update_drawer_requires_confirmation_and_never_shows_release_urls() {
         Ok(())
     })
     .unwrap();
-    d.panel = "updates".into();
+    assert!(render(&c, &d).data.contains("Updates  1"));
+    click(&c, &mut d, "panel:updates");
     let f = render(&c, &d);
     assert!(!f.data.contains("https://") && f.data.contains("Queued"));
     assert!(!f.buttons.contains("upgrade:codex:1.1.0"));
@@ -155,6 +167,7 @@ fn update_drawer_requires_confirmation_and_never_shows_release_urls() {
     let f = render(&c, &d);
     handle(&mut d, &f, &c, &event(&f, "later:codex", "", "")).unwrap();
     assert!(render(&c, &d).buttons.contains("enqueue:codex:1.1.0"));
+    assert!(!render(&c, &d).data.contains("pending-updates"));
 }
 fn event(f: &Frame, op: &str, edit: &str, value: &str) -> String {
     let mut s = format!("0\0{op}\0");
@@ -166,6 +179,66 @@ fn event(f: &Frame, op: &str, edit: &str, value: &str) -> String {
 fn click(c: &Host, d: &mut Desk, op: &str) {
     let f = render(c, d);
     handle(d, &f, c, &event(&f, op, "", "")).unwrap_or_else(|e| panic!("{op} · {e}"));
+}
+
+#[test]
+fn transcript_groups_only_adjacent_successes_on_the_current_page() {
+    let (_dir, c, mut d) = fixture();
+    c.change(|db| {
+        let j = db.update(&d.thread, "Review", "")?;
+        j.planner = false;
+        j.plan = None;
+        Ok(())
+    })
+    .unwrap();
+    let entries = [
+        ("command", "completed", "first command"),
+        ("tool", "completed", "second tool"),
+        ("edit", "completed", "fruit.txt"),
+        ("command", "failed", "failing test"),
+        ("command", "running", "running test"),
+        ("tool", "incomplete", "interrupted tool"),
+        ("decision", "completed", "permission granted"),
+        ("command", "completed", "single command"),
+        ("user", "completed", "change direction"),
+        ("command", "completed", "third command"),
+        ("command", "completed", "fourth command"),
+        ("assistant", "completed", "final answer"),
+    ];
+    let mut chat = serde_json::json!({"entries": [], "cut": false});
+    let log = chat["entries"].as_array_mut().unwrap();
+    for (i, (kind, status, text)) in entries.into_iter().enumerate() {
+        log.push(
+            serde_json::json!({"id":i.to_string(), "kind":kind, "status":status,
+            "text":text, "detail":format!("output {i}"), "at":0}),
+        );
+    }
+    let path = c.chat_path(&d.thread).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, chat.to_string()).unwrap();
+    let frame = render(&c, &d);
+    assert_eq!(frame.data.matches("Show 2 completed tool calls").count(), 2);
+    for (_, _, text) in &entries[2..9] {
+        assert!(frame.data.contains(text), "{text}");
+    }
+    assert!(frame.data.contains("final answer"));
+    assert!(!frame.data.contains("first command") && !frame.buttons.contains("expand:entry-0"));
+    click(&c, &mut d, "expand:entry-group-0");
+    click(&c, &mut d, "expand:entry-1");
+    let frame = render(&c, &d);
+    assert!(frame.data.contains("first command") && frame.data.contains("output 1"));
+    assert!(!frame.data.contains("third command"));
+    click(&c, &mut d, "expand:entry-group-0");
+    assert!(!render(&c, &d).data.contains("output 1"));
+    // One call from the original pair now falls on either side of a page boundary.
+    let log = chat["entries"].as_array_mut().unwrap();
+    log.resize(37, log.last().unwrap().clone());
+    fs::write(path, chat.to_string()).unwrap();
+    let frame = render(&c, &d);
+    assert!(frame.data.contains("second tool") && !frame.data.contains("first command"));
+    click(&c, &mut d, "older");
+    let earlier = render(&c, &d);
+    assert!(earlier.data.contains("first command") && !earlier.data.contains("second tool"));
 }
 
 #[test]
@@ -305,6 +378,8 @@ fn review_round_requires_confirmation_and_links_individual_opinions() {
     let lead = d.thread.clone();
     let f = render(&c, &d);
     assert!(f.buttons.contains("review-cancel"));
+    assert!(f.buttons.contains("expand:reviewers"));
+    assert!(!f.data.contains("Open original replies"));
     assert!(!f.data.contains("Unresolved reviews"));
     assert!(f.buttons.contains(&format!("thread:{author}")));
     let db = c.db.lock().unwrap().clone();
@@ -320,6 +395,69 @@ fn review_round_requires_confirmation_and_links_individual_opinions() {
     assert!(!f.buttons.contains("review-multi"));
     assert!(f.data.contains("Combined review"));
     click(&c, &mut d, &format!("thread:{lead}"));
+    let local = members
+        .iter()
+        .find(|id| db.job(id).unwrap().route.local)
+        .unwrap();
+    c.change(|db| {
+        for id in members {
+            let state = if id == local {
+                "Interrupted"
+            } else {
+                "Answered"
+            };
+            db.update(id, state, "")?.attempt.as_mut().unwrap().sent = true;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let f = render(&c, &d);
+    assert!(f.data.contains("Retry Finch once") && f.data.contains("2 of 3 replied"));
+    assert!(!f
+        .buttons
+        .iter()
+        .any(|key| key.starts_with("review-retry-now:")));
+    assert_eq!(
+        f.buttons
+            .iter()
+            .filter(|key| key.starts_with("review-retry:"))
+            .count(),
+        1
+    );
+    click(&c, &mut d, &format!("review-retry:{local}"));
+    let f = render(&c, &d);
+    assert!(f.buttons.contains(&format!("review-retry-now:{local}")));
+    assert!(f.data.contains("allowance") && f.data.contains("Keep paused"));
+    click(&c, &mut d, "dismiss");
+    let f = render(&c, &d);
+    assert!(!f.buttons.contains(&format!("review-retry-now:{local}")));
+    for id in members.iter().filter(|id| *id != local) {
+        assert!(!f.buttons.contains(&format!("thread:{id}")));
+    }
+    click(&c, &mut d, "expand:reviewers");
+    let f = render(&c, &d);
+    assert!(f.data.contains("Open original replies"));
+    for id in members {
+        assert!(f.buttons.contains(&format!("thread:{id}")));
+    }
+    click(&c, &mut d, "expand:reviewers");
+    c.change(|db| {
+        db.update(local, "Answered", "")?;
+        db.update(&lead, "Interrupted", "")?
+            .attempt
+            .as_mut()
+            .unwrap()
+            .sent = true;
+        Ok(())
+    })
+    .unwrap();
+    let f = render(&c, &d);
+    assert!(f.data.contains("Retry GPT-6 Luna once") && f.buttons.contains("review-cancel"));
+    click(&c, &mut d, &format!("review-retry:{lead}"));
+    assert!(render(&c, &d)
+        .buttons
+        .contains(&format!("review-retry-now:{lead}")));
+    click(&c, &mut d, "dismiss");
     c.change(|db| {
         db.update(&lead, "Awaiting commit", "")?.plan = Some(Plan {
             reply: "Fix the fruit.".into(),

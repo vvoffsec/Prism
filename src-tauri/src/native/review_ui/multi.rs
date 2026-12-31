@@ -2,15 +2,20 @@ use super::*;
 
 const AUTOMATIC: &str = "Apply current model rules to start up to four independent low- or medium-risk fixes in separate checkouts, with no automatic merge. All reviewers must agree on the fix for each affected file. Risky or overlapping work needs approval.";
 
-fn destination(db: &Db, route: &Route) -> String {
+fn reviewer_name(db: &Db, route: &Route) -> String {
     if route.local {
-        db.profiles.iter().find(|p| p.route == *route).map_or_else(
-            || "Local · Profile unavailable".into(),
-            |p| format!("Local · {}", p.name),
-        )
+        db.profiles
+            .iter()
+            .find(|p| p.route == *route)
+            .map_or_else(|| "Profile unavailable".into(), |p| p.name.clone())
     } else {
-        format!("Hosted · {}", model_name(&route.model))
+        model_name(&route.model)
     }
+}
+
+fn destination(db: &Db, route: &Route) -> String {
+    let provider = if route.local { "Local" } else { "Hosted" };
+    format!("{provider} · {}", reviewer_name(db, route))
 }
 
 fn models(f: &mut Frame, db: &Db, settings: &panel::Settings, author: Option<&Job>) {
@@ -257,33 +262,57 @@ impl Frame {
         }
     }
 
+    fn retry_review(&mut self, db: &Db, job: &Job, desk: &Desk) {
+        let name = reviewer_name(db, &job.route);
+        let role = if job.planner { "Planner" } else { "Reviewer" };
+        self.text("warn", format!("{role} · {name} · No verified reply"));
+        let request = format!("review-retry:{}", job.id);
+        let label = format!("Retry {} once", clip(&name, 32));
+        if desk.confirm == request {
+            self.text("warn", "The first request may have already used your allowance. Sending this request again may use more. Saved replies will be kept.");
+            self.row(&[
+                ("dismiss", "Keep paused"),
+                (&format!("*review-retry-now:{}", job.id), &label),
+            ]);
+        } else {
+            self.button(&request, &format!("{label}…"));
+        }
+    }
+
     pub(in crate::native) fn combined_review(
         &mut self,
         db: &Db,
         j: &Job,
         round: &panel::Round,
-        page: usize,
+        desk: &Desk,
     ) {
-        self.button(&format!("thread:{}", j.parent), "Original task");
-        self.text("label", "Reviewers · Open original replies");
         let mut reviewers = Vec::new();
+        let mut answered = 0;
         for (index, member) in round.members.iter().enumerate() {
             let number = index + 1;
             if let Ok(reader) = db.job(member) {
-                let name = format!("{number} · {}", destination(db, &reader.route));
-                self.link(&format!("thread:{member}"), &name, &reader.state, false);
-                reviewers.push(name);
+                if j.state == "Collecting" && panel::recovery::uncertain(reader) {
+                    self.retry_review(db, reader, desk);
+                }
+                answered += usize::from(reader.state == "Answered");
+                reviewers.push(format!("{number} · {}", destination(db, &reader.route)));
             } else {
                 let name = format!("{number} · Reviewer unavailable");
                 self.text("warn", &name);
                 reviewers.push(name);
             }
         }
+        let uncertain = panel::recovery::uncertain(j);
+        if uncertain {
+            self.retry_review(db, j, desk);
+        }
         if j.state != "Collecting" && (j.plan.is_some() || !round.ballots.is_empty()) {
-            self.review_decisions(round, &reviewers, page);
+            self.review_decisions(round, &reviewers, desk.page);
         }
         match j.state.as_str() {
-            "Collecting" => self.button("review-cancel", "Cancel combined review"),
+            _ if j.state == "Collecting" || uncertain => {
+                self.button("review-cancel", "Cancel combined review")
+            }
             "Awaiting commit" => {
                 self.text("note", if round.automatic {
                     "Commit the reviewed changes in the original checkout. Eligible fixes start when Prism finds a match. After a restart, choose Check commit."
@@ -296,6 +325,26 @@ impl Frame {
                 ]);
             }
             _ => {}
+        }
+        let open = desk.expanded.contains("reviewers");
+        let verb = if open { "Hide" } else { "Show" };
+        self.row(&[
+            (
+                "expand:reviewers",
+                &format!(
+                    "{verb} reviewers · {answered} of {} replied",
+                    reviewers.len()
+                ),
+            ),
+            (&format!("thread:{}", j.parent), "Original task"),
+        ]);
+        if open {
+            self.text("label", "Open original replies");
+            for (id, name) in round.members.iter().zip(reviewers) {
+                if let Ok(reader) = db.job(id) {
+                    self.link(&format!("thread:{id}"), &name, &reader.state, false);
+                }
+            }
         }
     }
 
