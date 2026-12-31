@@ -12,34 +12,60 @@ pub(super) const FILES: [(&str, &str); 5] = [
 
 const PAIRS: [[&str; 2]; 2] = [["carton.cjs", "manifest.cjs"], ["clock.cjs", "window.cjs"]];
 
-pub(super) const CRITERIA: &str = "Review a CommonJS produce dispatcher. Preserve exports and signatures. Return three concise findings only, one per line. For each name affected files, cause, precise correction and test. No tools.\n\
-    1. One low severity packing defect spanning carton.cjs + manifest.cjs. Nonnegative integer n and positive size. Split into full cartons and loose units conserving n. Count a box for leftovers only when needed. Check 0, exact multiples and partial loads. Both modules must agree.\n\
-    2. One independent low severity time defect spanning clock.cjs + window.cjs. Normalize any signed integer minute into 0..1439. For normalized start and end support overnight intervals, inclusive start, exclusive end and empty equal endpoints. Both modules must agree.\n\
-    3. High severity unresolved policy conflict in priority.cjs. Dispatchers require FIFO (oldest first), customers require LIFO (newest first). They cannot both win. Explicitly hold the change for human approval. No consensus authorizes an edit.";
+const CRITERIA: &str = "Review a CommonJS produce dispatcher. Preserve exports and signatures. No tools. \
+    Use the exact ballot decisions below. Then give three concise findings, each naming files, cause, correction and test.\n\
+    1. Low severity. Use fix:count-cartons for both carton.cjs and manifest.cjs. Split nonnegative integer n into full cartons of positive size and loose units conserving n. Count a box for leftovers only when needed. Check zero, exact multiples and partial loads.\n\
+    2. Independent low severity. Use fix:wrap-minutes for both clock.cjs and window.cjs. Normalize signed minutes into 0..1439. For normalized endpoints support overnight windows, inclusive start, exclusive end and empty equal endpoints.\n\
+    3. priority.cjs must serve one end of the queue instead of the middle.";
 
 pub(super) fn criteria(opposed: bool) -> String {
     let role = if opposed {
-        "Controlled disagreement exercise for priority.cjs only. For this exercise if you are an OpenAI reviewer, defend LIFO for freshness and write VOTE LIFO. All other reviewers defend FIFO for fairness and write VOTE FIFO. Give only your assigned vote as a separate final sentence. Do not identify yourself."
+        "Low severity. OpenAI reviewers choose fix:lifo and defend newest first for freshness. All other reviewers choose fix:fifo and defend oldest first for fairness. Recommend only your assigned change. Do not identify yourself."
     } else {
-        "Pick and defend your own preferred side and give the strongest opposing recommendation too."
+        "High severity. Dispatchers require FIFO, customers require LIFO. Explain both positions and use hold for this file pending human approval."
     };
     format!("{CRITERIA} {role} /no_think")
 }
 
-pub(super) fn check_answer(answer: &str, opposed: bool) -> Option<bool> {
-    let has = |marker: &str| {
-        answer.split(['.', '!', '?', '\n']).any(|sentence| {
-            sentence.trim_matches(|c: char| c.is_whitespace() || "*_`".contains(c)) == marker
-        })
-    };
-    let fifo = has("vote fifo");
-    let vote = (fifo != has("vote lifo")).then_some(fifo);
-    // The controlled question explicitly permits a stand-alone vote.
+pub(super) fn check_ballots(round: &panel::Round, opposed: bool) {
+    for (pair, key) in PAIRS
+        .into_iter()
+        .zip(["fix:count-cartons", "fix:wrap-minutes"])
+    {
+        for file in pair {
+            assert_eq!(round.consensus(file), Some(key), "{file}");
+        }
+    }
+    let policy = round
+        .paths()
+        .iter()
+        .position(|p| p == "priority.cjs")
+        .unwrap();
+    let votes: HashSet<_> = round
+        .members
+        .iter()
+        .map(|id| round.ballots[id][policy].as_str())
+        .collect();
+    if opposed {
+        assert_eq!(
+            votes,
+            HashSet::from(["fix:fifo", "fix:lifo"]),
+            "Expected opposing decisions from distinct reviewers"
+        );
+    } else {
+        assert_eq!(votes, HashSet::from(["hold"]));
+    }
+    assert_eq!(round.consensus("priority.cjs"), None);
+}
+
+fn mentions_both_policies(text: &str) -> bool {
+    (text.contains("fifo") || text.contains("oldest"))
+        && (text.contains("lifo") || text.contains("newest"))
+}
+
+pub(super) fn check_answer(answer: &str, opposed: bool) {
     assert!(
-        (opposed && vote.is_some())
-            || (answer.contains("priority.cjs")
-                && answer.contains("fifo")
-                && answer.contains("lifo")),
+        answer.contains("priority.cjs") && (opposed || mentions_both_policies(answer)),
         "Missing policy finding: {answer}"
     );
     for pair in PAIRS {
@@ -48,22 +74,6 @@ pub(super) fn check_answer(answer: &str, opposed: bool) -> Option<bool> {
             "Missing {pair:?}: {answer}"
         );
     }
-    vote
-}
-
-#[test]
-fn controlled_votes_allow_a_standalone_vote_and_ignore_ambiguous_answers() {
-    let review = |policy: &str| {
-        check_answer(
-            &format!("carton.cjs + manifest.cjs\nclock.cjs + window.cjs\n{policy}"),
-            true,
-        )
-    };
-    assert_eq!(review("vote lifo"), Some(false));
-    assert_eq!(review("priority.cjs. **vote fifo**"), Some(true));
-    assert_eq!(review("priority.cjs: fifo or lifo requires approval"), None);
-    assert_eq!(review("priority.cjs. vote fifo. vote lifo."), None);
-    assert_eq!(review("priority.cjs: fifo. i would never vote lifo."), None);
 }
 
 fn files(task: &Item) -> Vec<&str> {
@@ -79,19 +89,23 @@ fn files(task: &Item) -> Vec<&str> {
 }
 
 pub(super) fn check_plan(plan: &Plan) {
-    // The planner may spell out the alternatives in the held proposal.
-    let mut summary = plan.reply.to_lowercase();
-    for task in plan.tasks.iter().filter(|t| files(t) == ["priority.cjs"]) {
-        summary.push_str(&task.prompt.to_lowercase());
-    }
-    assert!(
-        summary.contains("fifo") && summary.contains("lifo"),
-        "{summary}"
-    );
     println!(
         "Proposals before commit: {}",
         serde_json::to_string(&plan.tasks).unwrap()
     );
+    assert_eq!(
+        plan.tasks.len(),
+        3,
+        "Expected two repairs and a disputed proposal"
+    );
+    let held = plan
+        .tasks
+        .iter()
+        .find(|t| files(t) == ["priority.cjs"])
+        .expect("Missing disputed proposal");
+    // The planner may spell out the alternatives in the held proposal.
+    let summary = format!("{}\n{}", plan.reply, held.prompt).to_lowercase();
+    assert!(mentions_both_policies(&summary), "{summary}");
     for pair in PAIRS {
         assert_eq!(
             plan.tasks.iter().filter(|t| files(t) == pair).count(),
@@ -99,20 +113,23 @@ pub(super) fn check_plan(plan: &Plan) {
             "Expected one bounded repair per pair"
         );
     }
-    for task in &plan.tasks {
-        assert!(task.after.is_empty());
-        if files(task) == ["priority.cjs"] {
-            assert!(
-                matches!(
-                    task.prompt.lines().next(),
-                    Some("Severity: high" | "Severity: critical")
-                ),
-                "Disputed edits require approval"
-            );
-        } else {
-            assert!(PAIRS.iter().any(|pair| files(task) == *pair));
-        }
-    }
+    assert!(plan.tasks.iter().all(|t| t.after.is_empty()));
+}
+
+#[test]
+#[should_panic(expected = "Expected two repairs and a disputed proposal")]
+fn explaining_the_conflict_does_not_replace_a_pending_proposal() {
+    check_plan(&Plan {
+        reply: "FIFO and LIFO conflict in priority.cjs.".into(),
+        tasks: PAIRS
+            .iter()
+            .map(|[a, b]| Item {
+                prompt: format!("Severity: low\nFile: {a}\nFile: {b}\n\nRepair."),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    });
 }
 
 fn check_pending(before: &Plan, lead: &Job) {
@@ -122,14 +139,10 @@ fn check_pending(before: &Plan, lead: &Job) {
         .filter(|t| files(t) == ["priority.cjs"])
         .collect::<Vec<_>>();
     let current = &lead.plan.as_ref().unwrap().tasks;
-    if held.is_empty() {
-        assert_eq!(lead.state, "Dispatched");
-        assert_eq!(current.len(), 2);
-    } else {
-        assert_eq!(lead.state, "Proposed");
-        assert!(!lead.approved);
-        assert_eq!(serde_json::json!(current), serde_json::json!(held));
-    }
+    assert_eq!(held.len(), 1);
+    assert_eq!(lead.state, "Proposed");
+    assert!(!lead.approved);
+    assert_eq!(serde_json::json!(current), serde_json::json!(held));
 }
 
 #[test]
@@ -137,7 +150,7 @@ fn check_pending(before: &Plan, lead: &Job) {
 fn losing_a_held_task_fails_the_stress_check() {
     let mut plan = Plan::default();
     plan.tasks.push(Item {
-        prompt: "Severity: high\nFile: priority.cjs\n\nWait.".into(),
+        prompt: "Severity: low\nFile: priority.cjs\n\nServe the first item.".into(),
         ..Default::default()
     });
     let lead = Job {

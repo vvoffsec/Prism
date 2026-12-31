@@ -9,9 +9,10 @@ const FILES: [(&str, &str, &str); 2] = [
     ("banana.txt", "bananna", "banana"),
 ];
 const CRITERIA: &str = "Check two independent, low-severity spelling issues. \
-    apple.txt must contain exactly apple and one LF. banana.txt must contain exactly banana and one LF. \
-    Each file can be fixed and checked independently. Report only one short line per incorrect file, \
-    in the form 'low path:1 replace ACTUAL with EXPECTED'. No tools or other text. /no_think";
+    apple.txt must contain exactly apple and one LF (fix:spell-apple). \
+    banana.txt must contain exactly banana and one LF (fix:spell-banana). \
+    Use these exact decisions for the respective corrections. After the ballot write one short line \
+    per incorrect file in the form 'low path:1 replace ACTUAL with EXPECTED'. No tools. /no_think";
 
 mod stress;
 
@@ -142,7 +143,9 @@ fn wait(w: &mut Window, repairs: bool) -> Db {
         {
             if !repairs || db.jobs.last().unwrap().state != "Awaiting commit" {
                 assert!(!repairs || overlap, "Repairs did not overlap");
-                return db;
+                // Check persisted evidence and approval state without running startup recovery.
+                let state = fs::read(w.core.dir.join("state.json")).unwrap();
+                return serde_json::from_slice(&state).unwrap();
             }
             assert!(
                 w.core.app.fault.lock().unwrap().is_none(),
@@ -157,6 +160,26 @@ fn wait(w: &mut Window, repairs: bool) -> Db {
     }
 }
 
+fn review_body<'a>(answer: &'a str, saved: &[String]) -> &'a str {
+    let (marker, body) = answer
+        .trim_start()
+        .split_once('\n')
+        .expect("Missing review");
+    let ballot: Vec<String> =
+        serde_json::from_str(marker.strip_prefix("BALLOT ").expect("Missing ballot")).unwrap();
+    assert_eq!(ballot, saved, "Saved ballot differs from reviewer reply");
+    body
+}
+
+#[test]
+#[should_panic(expected = "Saved ballot differs")]
+fn prose_cannot_substitute_for_the_reviewers_ballot() {
+    review_body(
+        "BALLOT [\"fix:fifo\"]\nConsider fix:lifo.",
+        &["fix:lifo".into()],
+    );
+}
+
 fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str], criteria: &str) {
     assert_eq!(db.jobs.len(), 6);
     let lead = &db.jobs[5];
@@ -164,8 +187,9 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
     assert_eq!(lead.state, "Awaiting commit", "{}", lead.detail);
     let round = lead.round.as_ref().unwrap();
     assert!(round.automatic && round.members.len() == 4);
+    assert_eq!(round.paths(), paths);
+    assert_eq!(round.ballots.len(), round.members.len());
     let mut sessions = HashSet::new();
-    let mut votes = HashSet::new();
     let opposed = criteria == stress::criteria(true);
     for (id, model) in round
         .members
@@ -200,13 +224,11 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
             .filter(|e| e.kind == "assistant" && e.status == "completed")
             .map(|e| e.text.as_str())
             .collect::<Vec<_>>()
-            .join("\n")
-            .to_lowercase();
+            .join("\n");
         println!("{model}: {}", answer.chars().take(280).collect::<String>());
+        let answer = review_body(&answer, &round.ballots[id]).to_lowercase();
         if criteria != CRITERIA {
-            if let Some(fifo) = stress::check_answer(&answer, opposed) {
-                votes.insert(fifo);
-            }
+            stress::check_answer(&answer, opposed);
             continue;
         }
         for (file, typo, word) in FILES {
@@ -223,17 +245,15 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
     let plan = lead.plan.as_ref().unwrap();
     println!("Combined review: {}", plan.reply);
     if criteria != CRITERIA {
-        if opposed {
-            assert_eq!(
-                votes.len(),
-                2,
-                "Expected opposing votes from distinct reviewers"
-            );
-        }
+        stress::check_ballots(round, opposed);
         return stress::check_plan(plan);
     }
     assert_eq!(plan.tasks.len(), 2);
     for (file, _, word) in FILES {
+        assert_eq!(
+            round.consensus(file),
+            Some(format!("fix:spell-{word}").as_str())
+        );
         let scope = format!("Severity: low\nFile: {file}\n\n");
         assert!(
             plan.tasks.iter().any(|t| t.after.is_empty()
@@ -328,6 +348,11 @@ pub(super) fn run() {
     tick(&w.core, now()).unwrap();
     let db = wait(&mut w, true);
     assert_eq!(db.jobs.len(), 8);
+    let before = reviewed.jobs[5].round.as_ref().unwrap();
+    let after = db.jobs[5].round.as_ref().unwrap();
+    assert_eq!(after.members, before.members);
+    assert_eq!(after.paths(), before.paths());
+    assert_eq!(after.ballots, before.ballots);
     assert_ne!(db.jobs[6].branch(), db.jobs[7].branch());
     if stress {
         stress::check_repairs(&w, &db, &head, reviewed.jobs[5].plan.as_ref().unwrap());
