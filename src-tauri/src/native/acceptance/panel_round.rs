@@ -13,6 +13,8 @@ const CRITERIA: &str = "Check two independent, low-severity spelling issues. \
     Each file can be fixed and checked independently. Report only one short line per incorrect file, \
     in the form 'low path:1 replace ACTUAL with EXPECTED'. No tools or other text. /no_think";
 
+mod stress;
+
 fn local_profile(w: &mut Window) -> Route {
     assert_eq!(
         path("PRISM_GGUF").file_name().unwrap(),
@@ -46,7 +48,7 @@ fn local_profile(w: &mut Window) -> Route {
     local
 }
 
-fn launch(w: &mut Window, author: &Job, local: &Route) {
+fn launch(w: &mut Window, author: &Job, local: &Route, paths: &[&str], criteria: &str) {
     w.click("panel:usage");
     w.click("claude");
     for (cli, model) in [("codex", LUNA), ("agy", GEMINI), ("claude", CLAUDE)] {
@@ -73,9 +75,10 @@ fn launch(w: &mut Window, author: &Job, local: &Route) {
         [LUNA, CLAUDE, GEMINI, local.fingerprint.as_deref().unwrap()]
     );
     w.click("review-multi");
-    w.click("review-toggle:0");
-    w.click("review-toggle:1");
-    w.submit("review-combine", "rv-criteria", CRITERIA);
+    for i in 0..paths.len() {
+        w.click(&format!("review-toggle:{i}"));
+    }
+    w.submit("review-combine", "rv-criteria", criteria);
     let preview = w.frame().data;
     for text in [
         "GPT-6 Luna    /    Advisory · Same publisher",
@@ -84,12 +87,20 @@ fn launch(w: &mut Window, author: &Job, local: &Route) {
         "Local · Qwen3 4B",
         "Planner    /    Hosted · GPT-6 Luna",
         "Automatic fixes are on",
-        "+aple",
-        "+bananna",
-    ] {
+    ]
+    .into_iter()
+    .chain(paths.iter().copied())
+    {
         assert!(preview.contains(text), "Missing {text}");
     }
-    assert!(!preview.contains(PRIVATE));
+    if criteria == CRITERIA {
+        assert!(preview.contains("+aple") && preview.contains("+bananna"));
+    } else {
+        for (file, _) in stress::FILES {
+            assert!(preview.contains(&format!("+++ b/{file}")));
+        }
+    }
+    assert!(preview.contains(criteria) && !preview.contains(PRIVATE));
     w.click("review-start-round");
 }
 
@@ -146,7 +157,7 @@ fn wait(w: &mut Window, repairs: bool) -> Db {
     }
 }
 
-fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db) {
+fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str], criteria: &str) {
     assert_eq!(db.jobs.len(), 6);
     let lead = &db.jobs[5];
     assert!(lead.planner && lead.route == author.route && lead.parent == author.id);
@@ -154,6 +165,7 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db) {
     let round = lead.round.as_ref().unwrap();
     assert!(round.automatic && round.members.len() == 4);
     let mut sessions = HashSet::new();
+    let mut votes = HashSet::new();
     for (id, model) in round
         .members
         .iter()
@@ -166,9 +178,9 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db) {
         assert_eq!(j.state, "Answered");
         assert!(sessions.insert(j.session.as_ref().unwrap()));
         assert_eq!(r.independent(), matches!(model, CLAUDE | GEMINI));
-        assert_eq!(r.files, ["apple.txt", "banana.txt"]);
+        assert_eq!(r.files, paths);
         assert!(j.parent == author.id && j.base == author.base && r.round == lead.id);
-        assert!(j.memory.is_empty() && j.prompt.contains(CRITERIA) && !j.prompt.contains(PRIVATE));
+        assert!(j.memory.is_empty() && j.prompt.contains(criteria) && !j.prompt.contains(PRIVATE));
         let wt = w.core.wt(id).unwrap();
         git::verify(&w.source, &wt, &j.branch()).unwrap();
         assert_eq!(git::head(&wt).unwrap(), author.base);
@@ -190,6 +202,20 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db) {
             .join("\n")
             .to_lowercase();
         println!("{model}: {}", answer.chars().take(280).collect::<String>());
+        if criteria != CRITERIA {
+            stress::check_answer(&answer);
+            let words = answer
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let fifo = words.contains("vote fifo");
+            let lifo = words.contains("vote lifo");
+            if fifo != lifo {
+                votes.insert(fifo);
+            }
+            continue;
+        }
         for (file, typo, word) in FILES {
             let correction = format!("{file}:1 replace {typo} with {word}");
             assert!(
@@ -203,6 +229,16 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db) {
     assert!(!panel::synthesis(&w.core, lead).unwrap().contains(PRIVATE));
     let plan = lead.plan.as_ref().unwrap();
     println!("Combined review: {}", plan.reply);
+    if criteria != CRITERIA {
+        if criteria == stress::criteria(true) {
+            assert_eq!(
+                votes.len(),
+                2,
+                "Expected opposing votes from distinct reviewers"
+            );
+        }
+        return stress::check_plan(plan);
+    }
     assert_eq!(plan.tasks.len(), 2);
     for (file, _, word) in FILES {
         let scope = format!("Severity: low\nFile: {file}\n\n");
@@ -216,7 +252,22 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db) {
 }
 
 pub(super) fn run() {
-    assert_eq!(std::env::var("PRISM_PANEL_LIVE").as_deref(), Ok("1"));
+    let mode = std::env::var("PRISM_PANEL_LIVE");
+    let stress = match mode.as_deref() {
+        Ok("1") => false,
+        Ok("stress" | "opposed") => true,
+        _ => panic!("Use the opt-in live panel driver"),
+    };
+    let paths = if stress {
+        stress::FILES.iter().map(|x| x.0).collect::<Vec<_>>()
+    } else {
+        FILES.iter().map(|x| x.0).collect()
+    };
+    let criteria = if stress {
+        stress::criteria(mode.as_deref() == Ok("opposed"))
+    } else {
+        CRITERIA.into()
+    };
     assert!(std::env::var_os("PRISM_QA_CONTINUE").is_none());
     assert_eq!(CLAUDE, "claude-haiku-5-5");
     assert_eq!(GEMINI, "gemini-helium-low");
@@ -227,7 +278,12 @@ pub(super) fn run() {
         id: id(),
         project: p.id.clone(),
         base: p.head.clone(),
-        title: "Fruit labels".into(),
+        title: if stress {
+            "Orchard dispatch"
+        } else {
+            "Fruit labels"
+        }
+        .into(),
         state: "Review".into(),
         memory: PRIVATE.into(),
         route: Route {
@@ -239,8 +295,14 @@ pub(super) fn run() {
     let wt = w.core.wt(&author.id).unwrap();
     git::run(&w.source, &["config", "--local", "core.autocrlf", "false"]).unwrap();
     git::add(&p.root, &wt, &author.branch(), &author.base).unwrap();
-    for (file, typo, _) in FILES {
-        fs::write(wt.join(file), format!("{typo}\n")).unwrap();
+    if stress {
+        for (file, text) in stress::FILES {
+            fs::write(wt.join(file), text).unwrap();
+        }
+    } else {
+        for (file, typo, _) in FILES {
+            fs::write(wt.join(file), format!("{typo}\n")).unwrap();
+        }
     }
     w.core
         .change(|d| {
@@ -249,11 +311,11 @@ pub(super) fn run() {
             Ok(())
         })
         .unwrap();
-    launch(&mut w, &author, &local);
+    launch(&mut w, &author, &local, &paths, &criteria);
     let db = wait(&mut w, false);
-    check_reviews(&w, &author, &local, &db);
+    check_reviews(&w, &author, &local, &db, &paths, &criteria);
     assert!(w.frame().buttons.contains("review-check-commit"));
-    git::run(&wt, &["add", "apple.txt", "banana.txt"]).unwrap();
+    git::run(&wt, &[&["add", "--"][..], &paths].concat()).unwrap();
     git::run(
         &wt,
         &[
@@ -265,7 +327,7 @@ pub(super) fn run() {
             "commit.gpgsign=false",
             "commit",
             "-qm",
-            "Fruit labels",
+            &author.title,
         ],
     )
     .unwrap();
@@ -273,9 +335,31 @@ pub(super) fn run() {
     tick(&w.core, now()).unwrap();
     let db = wait(&mut w, true);
     assert_eq!(db.jobs.len(), 8);
+    assert_ne!(db.jobs[6].branch(), db.jobs[7].branch());
+    if stress {
+        stress::check_repairs(&w, &db, &head);
+    } else {
+        check_labels(&w, &db, &head, &wt);
+    }
+    git::verify(&p.root, &wt, &author.branch()).unwrap();
+    assert_eq!(git::head(&wt).unwrap(), head);
+    assert!(git::status(&wt, &head).unwrap().is_empty());
+    assert_eq!(git::head(&p.root).unwrap(), p.head);
+    assert_eq!(
+        git::run(&p.root, &["status", "--porcelain"]).unwrap(),
+        "MM list.txt\n?? private.txt"
+    );
+    assert_eq!(git::run(&p.root, &["show", ":list.txt"]).unwrap(), "staged");
+    assert_eq!(fs::read(p.root.join("list.txt")).unwrap(), b"private\n");
+    assert_eq!(fs::read(p.root.join("private.txt")).unwrap(), b"untouched");
+    println!("Four reviews, one synthesis and two concurrent isolated repairs verified");
+    w.idle();
+}
+fn check_labels(w: &Window, db: &Db, head: &str, wt: &std::path::Path) {
+    let p = &db.projects[0];
+    let author = &db.jobs[0];
     let lead = &db.jobs[5];
     assert_eq!(lead.state, "Dispatched");
-    assert_ne!(db.jobs[6].branch(), db.jobs[7].branch());
     for (file, typo, word) in FILES {
         let fix = db.jobs[6..].iter().find(|j| j.fix_paths == [file]).unwrap();
         assert_eq!(fix.state, "Review", "{}", fix.detail);
@@ -306,17 +390,4 @@ pub(super) fn run() {
         );
         assert!(!dir.join("private.txt").exists());
     }
-    git::verify(&p.root, &wt, &author.branch()).unwrap();
-    assert_eq!(git::head(&wt).unwrap(), head);
-    assert!(git::status(&wt, &head).unwrap().is_empty());
-    assert_eq!(git::head(&p.root).unwrap(), p.head);
-    assert_eq!(
-        git::run(&p.root, &["status", "--porcelain"]).unwrap(),
-        "MM list.txt\n?? private.txt"
-    );
-    assert_eq!(git::run(&p.root, &["show", ":list.txt"]).unwrap(), "staged");
-    assert_eq!(fs::read(p.root.join("list.txt")).unwrap(), b"private\n");
-    assert_eq!(fs::read(p.root.join("private.txt")).unwrap(), b"untouched");
-    println!("Four reviews, one synthesis and two concurrent isolated repairs verified");
-    w.idle();
 }

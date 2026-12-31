@@ -325,11 +325,11 @@ fn overlapping_repairs_stay_held_in_every_chain_order() {
 #[test]
 fn independent_repairs_stop_at_four_and_a_late_dependency_holds_the_whole_plan() {
     let paths = [
+        ("i.txt", "j.txt"),
         ("a.txt", "b.txt"),
         ("c.txt", "d.txt"),
         ("e.txt", "f.txt"),
         ("g.txt", "h.txt"),
-        ("i.txt", "j.txt"),
     ];
     let mut tasks = paths.map(|(a, b)| pair(a, b)).to_vec();
     let (db, id) = dispatch(tasks.clone(), true);
