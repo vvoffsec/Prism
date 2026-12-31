@@ -184,7 +184,10 @@ impl Observation {
             r.scratch_files = scratch.files.len();
             if succeeded && r.skipped == 0 && r.scratch_files > 0 {
                 if let Some(id) = self.identity {
-                    r.cleanup.seal = cleanup::seal(dir, id, r.scratch_files).unwrap_or_default();
+                    let seal = cleanup::seal(dir, id, r.scratch_files);
+                    #[cfg(test)]
+                    let seal = seal.inspect_err(|e| eprintln!("Scratch seal failed: {e}"));
+                    r.cleanup.seal = seal.unwrap_or_default();
                 }
             }
             for (path, (size, _)) in scratch.files {

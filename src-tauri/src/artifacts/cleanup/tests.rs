@@ -47,8 +47,14 @@ fn fixture() -> Fixture {
     fs::create_dir(source.join("out")).unwrap();
     fs::write(source.join("out/result.tmp"), b"scratch").unwrap();
     fs::write(work.join("test.spec.ts"), b"keep").unwrap();
+    let identity = obs.identity;
     let r = obs.finish(true);
-    assert!(!r.cleanup.seal.is_empty());
+    assert!(
+        !r.cleanup.seal.is_empty(),
+        "scratch identity={identity:?}, files={}, skipped={}",
+        r.scratch_files,
+        r.skipped
+    );
     Fixture {
         _dir: dir,
         home,
@@ -57,6 +63,24 @@ fn fixture() -> Fixture {
         bin,
         r,
     }
+}
+
+#[test]
+fn scratch_open_for_read_at_completion_remains_unverified_after_close() {
+    let w = workspace();
+    let observation = Observation::start(&w.home, &w.work);
+    assert!(observation.identity.is_some());
+    let scratch = observation.report.scratch.as_ref().unwrap();
+    let path = scratch.join("result.tmp");
+    fs::write(&path, b"scratch").unwrap();
+    let reader = File::open(&path).unwrap();
+    let report = observation.finish(true);
+    assert_eq!(report.skipped, 0);
+    assert_eq!(report.scratch_files, 1);
+    assert!(report.cleanup.seal.is_empty());
+    drop(reader);
+    assert!(transfer(&w.home, &report, false).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"scratch");
 }
 
 #[test]
@@ -828,6 +852,12 @@ mod project_files {
     use super::*;
     use project::transfer_one;
 
+    fn project_workspace() -> Workspace {
+        let f = workspace();
+        fs::write(f.work.join("test.spec.ts"), b"keep").unwrap();
+        f
+    }
+
     #[test]
     fn project_out_of_order_restore_preserves_only_original_approval() {
         let (f, c, task, keys) = folder_case();
@@ -848,7 +878,7 @@ mod project_files {
     }
     #[test]
     fn project_recovers_a_real_compiler_object_and_preserves_source() {
-        let f = fixture();
+        let f = project_workspace();
         let c = host(f.home.clone());
         let task = id();
         fs::create_dir(f.work.join("build")).unwrap();
@@ -904,7 +934,7 @@ mod project_files {
 
     #[test]
     fn project_renames_and_ordinary_tests_are_not_candidates() {
-        let f = fixture();
+        let f = project_workspace();
         let observation = Observation::start(&f.home, &f.work);
         fs::rename(
             f.work.join("test.spec.ts"),
@@ -924,8 +954,8 @@ mod project_files {
         assert!(observation.finish(true).outputs.is_empty());
     }
 
-    fn folder_case() -> (Fixture, Host, String, Vec<String>) {
-        let f = fixture();
+    fn folder_case() -> (Workspace, Host, String, Vec<String>) {
+        let f = project_workspace();
         let c = host(f.home.clone());
         fs::create_dir(f.work.join("build")).unwrap();
         fs::write(f.work.join("build/existing.obj"), "original").unwrap();
