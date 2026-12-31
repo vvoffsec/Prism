@@ -64,6 +64,9 @@ pub struct Author {
 pub struct Frozen {
     pub worker: String,
     pub head: String,
+    // Separate from the full capture stamp, which includes staging and consent.
+    #[serde(default)]
+    pub review_snapshot: String,
     pub snapshot: String,
     pub tree: String,
     pub commit: String,

@@ -58,6 +58,10 @@ pub(super) fn parse(reply: &str, count: usize) -> Option<Vec<String>> {
 }
 
 impl Round {
+    pub(crate) fn snapshot_id(&self) -> &str {
+        &self.snapshot
+    }
+
     pub fn paths(&self) -> &[String] {
         &self.paths
     }

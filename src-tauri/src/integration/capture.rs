@@ -814,6 +814,7 @@ fn build(
     Ok(Frozen {
         worker: input.worker.clone(),
         head: input.head.clone(),
+        review_snapshot: input.snapshot.clone(),
         snapshot: stamp(input)?,
         tree: id,
         commit,
@@ -932,7 +933,11 @@ pub fn recheck_with(core: &Core, c: &Candidate, stop: &AtomicBool) -> Result<()>
         return Err("Author or input selection changed. Preview again.".into());
     }
     for (now, saved) in p.inputs.iter().zip(&c.frozen) {
-        if now.worker != saved.worker || now.head != saved.head || stamp(now)? != saved.snapshot {
+        if now.worker != saved.worker
+            || now.head != saved.head
+            || now.snapshot != saved.review_snapshot
+            || stamp(now)? != saved.snapshot
+        {
             return Err(format!("Repair {} changed. Preview again.", now.worker));
         }
     }
@@ -1121,6 +1126,11 @@ pub(crate) mod integration_capture {
             p.include(0, path, true)?;
         }
         let c = f.capture(&p)?;
+        let mut saved = serde_json::to_value(&c).unwrap();
+        assert_eq!(saved["frozen"][0]["review_snapshot"], p.inputs[0].snapshot);
+        saved["frozen"][0]["review_snapshot"] = "older".into();
+        let stale: Candidate = serde_json::from_value(saved).unwrap();
+        assert!(recheck(&f.core, &stale).is_err());
         let stop = AtomicBool::new(false);
         let g = Git::new(&f.repo, &stop);
         for file in &p.inputs[0].files {

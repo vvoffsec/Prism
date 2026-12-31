@@ -254,18 +254,28 @@ mod native {
         Ok(())
     }
 
-    fn dismissed(j: &Job) -> Result<bool> {
+    fn dismissed(j: &Job, current: Option<&str>) -> Result<bool> {
         let record = j.review.as_ref().ok_or("Missing review record.")?;
         if j.live()
             || matches!(
                 j.state.as_str(),
-                "Queued" | "Held" | "Waiting" | "Interrupted"
+                "Queued" | "Held" | "Waiting" | "Interrupted" | "Recovering"
             )
         {
             return Err("Resolve the pending review first.".into());
         }
         if record.decided.is_some() && record.disposition == "Dismissed" {
             return Ok(true);
+        }
+        // A decided request on a provably different patch still carries the
+        // independent review obligation. It cannot veto the corrected patch.
+        if record.disposition == "Changes requested"
+            && j.state == "Answered"
+            && record.decided.is_some()
+            && !record.snapshot.is_empty()
+            && current.is_some_and(|id| !id.is_empty() && id != record.snapshot)
+        {
+            return Ok(false);
         }
         if record.disposition == "Changes requested"
             || j.state == "Answered"
@@ -294,10 +304,27 @@ mod native {
             if j.parent == c.lead {
                 return Err("Missing combined review identity.".into());
             }
-            if j.parent == c.original && r.round.is_empty()
-                || c.scopes.iter().any(|s| s.worker == j.parent)
-            {
-                required |= !dismissed(j)?;
+            if j.parent == c.original && r.round.is_empty() {
+                // An untracked addition can acquire a new snapshot ID when
+                // committed with the same content. Both IDs describe the base.
+                let panel = round(db, c)?.snapshot_id();
+                let current = if r.snapshot == panel {
+                    Some(panel)
+                } else {
+                    db.job(&c.original)?
+                        .evidence
+                        .as_ref()
+                        .filter(|e| e.committed && e.head == c.base && e.problem.is_empty())
+                        .map(|e| e.snapshot.as_str())
+                };
+                required |= !dismissed(j, current)?;
+            } else if c.scopes.iter().any(|s| s.worker == j.parent) {
+                let current = c
+                    .frozen
+                    .iter()
+                    .find(|f| f.worker == j.parent)
+                    .map(|f| f.review_snapshot.as_str());
+                required |= !dismissed(j, current)?;
             }
         }
         Ok(required)
@@ -313,7 +340,10 @@ mod native {
         let checkout = c.checkout.as_ref().ok_or("Missing checkout.")?;
         let mut covered = BTreeSet::new();
         for (reader, names) in readers {
-            if dismissed(reader)? || reader.state != "Answered" || !reader.approved {
+            if dismissed(reader, Some(&checkout.snapshot))?
+                || reader.state != "Answered"
+                || !reader.approved
+            {
                 continue;
             }
             let r = reader.review.as_ref().unwrap();
@@ -707,6 +737,116 @@ pub(crate) mod integration_findings {
         reader.state = "Running".into();
         reader.review.as_mut().unwrap().disposition = "Approved".into();
         assert!(count(&db, &reader).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn corrected_patch_keeps_the_obligation_without_the_old_veto() -> Result<()> {
+        let (f, c) = publishable()?;
+        let mut db = f.core.db.lock().unwrap().clone();
+        let current = crate::review::diff::checked(&f.wt(0), &c.base)?.id;
+        let mut reader = Job {
+            parent: c.scopes[0].worker.clone(),
+            project: c.project.clone(),
+            state: "Answered".into(),
+            approved: true,
+            review: Some(Record {
+                disposition: "Changes requested".into(),
+                decided: Some(10),
+                snapshot: "older".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut fresh = reader.clone();
+        fresh.review.as_mut().unwrap().snapshot = current.clone();
+        fresh.review.as_mut().unwrap().disposition = "Approved".into();
+        db.jobs.push(fresh);
+        db.jobs.push(reader.clone());
+        assert!(required(&db, &c)?);
+        assert!(
+            gate(&db, &c).is_err(),
+            "Worker approval is not combined coverage"
+        );
+        db.jobs.pop();
+        for snapshot in [current, String::new()] {
+            reader.review.as_mut().unwrap().snapshot = snapshot;
+            db.jobs.push(reader.clone());
+            assert!(required(&db, &c).is_err());
+            db.jobs.pop();
+        }
+        reader.parent = c.original.clone();
+        let panel = db.job(&c.lead)?.round.as_ref().unwrap();
+        let original = db
+            .job(&panel.members[0])?
+            .review
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .clone();
+        job(&mut db, &c.original)
+            .evidence
+            .as_mut()
+            .unwrap()
+            .snapshot = "committed".into();
+        for snapshot in [original, "committed".into(), "older".into()] {
+            reader.review.as_mut().unwrap().snapshot = snapshot.clone();
+            db.jobs.push(reader.clone());
+            if snapshot == "older" {
+                assert!(required(&db, &c)?);
+                job(&mut db, &c.original).evidence = None;
+                assert!(required(&db, &c).is_err());
+            } else {
+                assert!(required(&db, &c).is_err());
+            }
+            db.jobs.pop();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn recovering_request_blocks_despite_full_approval() -> Result<()> {
+        let (mut db, c) = saved()?;
+        let mut pending = Job {
+            parent: c.scopes[0].worker.clone(),
+            project: c.project.clone(),
+            state: "Recovering".into(),
+            review: Some(Record::default()),
+            ..Default::default()
+        };
+        db.jobs.push(pending.clone());
+        assert!(required(&db, &c).is_err());
+        pending.parent = c.lead.clone();
+        pending.base = c.base.clone();
+        let approved = Job {
+            approved: true,
+            state: "Answered".into(),
+            route: Route {
+                model: crate::quota::GEMINI.into(),
+                ..Default::default()
+            },
+            review: Some(Record {
+                files: vec!["left.cjs".into(), "right.cjs".into()],
+                snapshot: c.checkout.as_ref().unwrap().snapshot.clone(),
+                decided: Some(10),
+                disposition: "Approved".into(),
+                reviewer_publisher: "Google".into(),
+                ..Default::default()
+            }),
+            ..pending.clone()
+        };
+        let names = BTreeMap::new();
+        assert_eq!(coverage(&db, &c, [(&approved, &names)])?.len(), 2);
+        assert!(coverage(&db, &c, [(&approved, &names), (&pending, &names)]).is_err());
+        pending.state = "Answered".into();
+        let record = pending.review.as_mut().unwrap();
+        record.decided = Some(10);
+        record.disposition = "Changes requested".into();
+        record.snapshot = "older".into();
+        assert_eq!(
+            coverage(&db, &c, [(&approved, &names), (&pending, &names)])?.len(),
+            2
+        );
         Ok(())
     }
 
