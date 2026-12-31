@@ -95,6 +95,7 @@ mod native {
                 checkout: None,
                 conflict: None,
                 check: None,
+                decisions: Default::default(),
                 detail: String::new(),
             })
         }

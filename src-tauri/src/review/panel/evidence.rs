@@ -72,7 +72,7 @@ impl Round {
     }
 
     // Recheck persisted evidence too. Older rounds have no ballots.
-    fn complete(&self) -> bool {
+    pub(crate) fn complete(&self) -> bool {
         !self.members.is_empty()
             && self.ballots.len() == self.members.len()
             && self.members.iter().enumerate().all(|(i, id)| {
@@ -81,6 +81,25 @@ impl Round {
                         votes.len() == self.paths.len() && votes.iter().all(|d| valid(d))
                     })
             })
+    }
+
+    pub(crate) fn vote(&self, member: &str, index: usize) -> Option<&str> {
+        let votes = self.ballots.get(member)?;
+        let vote = votes.get(index)?;
+        (votes.len() == self.paths.len() && valid(vote)).then_some(vote)
+    }
+
+    // Only the structured fields describe scope. Free text cannot prove
+    // that an undispatched proposal is independent of the selected repairs.
+    pub(crate) fn proposal<'a>(&self, prompt: &'a str) -> Option<Vec<(&'a str, &'a str)>> {
+        let (_, paths) = super::scope(prompt)?;
+        let keys = super::remedies(prompt)?;
+        (keys.len() == paths.len()
+            && keys.iter().all(|key| valid(key))
+            && paths
+                .iter()
+                .all(|path| self.paths.iter().any(|p| p == path)))
+        .then(|| paths.into_iter().zip(keys).collect())
     }
 
     fn unanimous(&self, index: usize) -> Option<&str> {

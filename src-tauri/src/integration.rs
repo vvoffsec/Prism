@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 #[cfg(not(feature = "webview"))]
 pub mod capture;
 pub mod checks;
+pub mod findings;
 #[cfg(not(feature = "webview"))]
 pub mod merge;
 pub mod operations;
@@ -97,6 +98,8 @@ pub struct Candidate {
     pub conflict: Option<Conflict>,
     #[serde(default)]
     pub check: Option<checks::CheckResult>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub decisions: std::collections::BTreeMap<usize, findings::Decision>,
     pub detail: String,
 }
 
