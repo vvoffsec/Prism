@@ -160,6 +160,21 @@ fn check_names<'a>(paths: impl Iterator<Item = &'a String>) -> Result<()> {
 }
 
 fn check_attrs(g: Git, paths: &BTreeSet<&String>) -> Result<()> {
+    // check-attr prints these exact words for both absent attributes and
+    // literal driver names. Resolve that ambiguity before any filtered read.
+    match g.raw(
+        &[
+            "config",
+            "--name-only",
+            "--get-regexp",
+            r"^filter\.(unset|unspecified)\.",
+        ],
+        &[],
+        4096,
+    )? {
+        (1, data) if data.is_empty() => (),
+        _ => return Err("Ambiguous Git filter configuration.".into()),
+    }
     let mut input = Vec::new();
     for path in paths {
         input.extend_from_slice(path.as_bytes());
@@ -397,6 +412,71 @@ fn patch(g: Git, from: &str, to: Option<&str>, path: &str) -> Result<String> {
     Ok(text.to_owned())
 }
 
+// An untracked path has no index entry for Git to compare with the original.
+// Compute its actual hunks from the exact canonical bytes without writing a
+// Git object. Replace scratch/pipe labels with the verified path and modes.
+fn untracked_patch(g: Git, old: Option<&[u8]>, bytes: &[u8]) -> Result<String> {
+    let scratch = if let Some(data) = old {
+        use std::io::Write;
+        let mut file = tempfile::NamedTempFile::new().map_err(err)?;
+        file.write_all(data).map_err(err)?;
+        Some(file)
+    } else {
+        None
+    };
+    let from = match &scratch {
+        Some(file) => crate::git::path(file.path())?,
+        None => "/dev/null",
+    };
+    let (status, patch) = g.raw(
+        &[
+            "-c",
+            "core.autocrlf=false",
+            "diff",
+            "--no-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--unified=3",
+            "--",
+            from,
+            "-",
+        ],
+        bytes,
+        FILE_LIMIT,
+    )?;
+    if status != 1 && !(status == 0 && old == Some(bytes)) {
+        return Err("Could not compare the untracked file.".into());
+    }
+    let text = validate_text(&patch)?;
+    if old.unwrap_or_default() != bytes && !text.contains("\n@@ ") {
+        return Err("Incomplete untracked patch.".into());
+    }
+    Ok(text.into())
+}
+
+fn canonical_patch(path: &str, base: Option<&Entry>, target: &Entry, raw: &str) -> String {
+    let mut body = format!("diff --git a/{path} b/{path}\n");
+    match base {
+        None => body.push_str(&format!("new file mode {}\n", target.mode)),
+        Some(old) if old.mode != target.mode => body.push_str(&format!(
+            "old mode {}\nnew mode {}\n",
+            old.mode, target.mode
+        )),
+        _ => (),
+    }
+    if let Some(start) = raw.find("\n@@ ") {
+        if base.is_some() {
+            body.push_str(&format!("--- a/{path}\n"));
+        } else {
+            body.push_str("--- /dev/null\n");
+        }
+        body.push_str(&format!("+++ b/{path}"));
+        body.push_str(&raw[start..]);
+    }
+    body
+}
+
 fn project(
     g: Git,
     c: &Candidate,
@@ -437,8 +517,8 @@ fn project(
             return Err("Accepted checkout or evidence changed.".into());
         }
     }
-    let mut patches = BTreeMap::<String, String>::new();
-    let mut additions = BTreeMap::<String, String>::new();
+    let mut tracked = BTreeMap::new();
+    let mut additions = BTreeSet::new();
     for file in snap.files {
         let path = file.path;
         if !final_paths.contains(&path) || !file.omitted.is_empty() || file.patch.is_empty() {
@@ -447,45 +527,40 @@ fn project(
         if let Some(old) = file.renamed_from {
             if !final_paths.contains(&old)
                 || !scope.paths.contains(&old)
-                || patches
-                    .insert(old.clone(), patch(g, &c.base, None, &old)?)
-                    .is_some()
-                || patches
-                    .insert(path.clone(), patch(g, &c.base, None, &path)?)
-                    .is_some()
+                || tracked.insert(old, true).is_some()
+                || tracked.insert(path.clone(), false).is_some()
             {
                 return Err(format!("Unapproved or ambiguous rename at {path}."));
             }
         } else {
-            let target = if file.new {
-                &mut additions
+            let unique = if file.new {
+                additions.insert(path.clone())
             } else {
-                &mut patches
+                let deleted = file
+                    .patch
+                    .lines()
+                    .nth(1)
+                    .is_some_and(|s| s.starts_with("deleted file mode "));
+                tracked.insert(path.clone(), deleted).is_none()
             };
-            if target.insert(path.clone(), file.patch).is_some() {
+            if !unique {
                 return Err(format!("Conflicting projections at {path}."));
             }
         }
     }
     let mut files = Vec::new();
     for path in final_paths {
-        let mut body = patches.remove(path).unwrap_or_default();
         let new = wt.untracked.contains(path);
-        if let Some(add) = additions.remove(path) {
-            // D + ? is one recreation. Display both hunks, save one final blob.
+        if additions.contains(path) {
+            // D + ? is one recreation. Use the staged deletion for disclosure
+            // and show the actual modification relative to the original.
             if !new
                 || wt.index.contains_key(path)
-                || base.contains_key(path) != !body.is_empty()
-                || !body.is_empty()
-                    && !body
-                        .lines()
-                        .nth(1)
-                        .is_some_and(|s| s.starts_with("deleted file mode "))
+                || tracked.get(path).copied() != base.contains_key(path).then_some(true)
             {
                 return Err(format!("Conflicting projections at {path}."));
             }
-            body.push_str(&add);
-        } else if new || body.is_empty() {
+        } else if new || !tracked.contains_key(path) {
             return Err(format!("Missing final patch at {path}."));
         }
         let staged_patch = if staged.contains(path) {
@@ -496,19 +571,31 @@ fn project(
         } else {
             String::new()
         };
+        let old = base
+            .get(path)
+            .map(|e| g.bytes(&["cat-file", "blob", &e.blob], &[], FILE_LIMIT))
+            .transpose()?;
+        if let Some(old) = &old {
+            validate_text(old)?;
+        }
+        let target = wt.disk.get(path).cloned();
+        let (bytes, converted) = match &target {
+            Some(e) => content(g, path, e)?,
+            None => (Vec::new(), false),
+        };
+        let body = if new {
+            let target = target.as_ref().ok_or("Missing new file.")?;
+            let raw = untracked_patch(g, old.as_deref(), &bytes)?;
+            canonical_patch(path, base.get(path), target, &raw)
+        } else {
+            // Keep the existing checked snapshot/packet binding. Its display
+            // helper trims CR/LF, so read raw bytes for the consent comparison.
+            patch(g, &c.base, None, path)?
+        };
         if body.len() > FILE_LIMIT || body.len() + staged_patch.len() > *budget {
             return Err("Patches exceed the display budget.".into());
         }
         *budget -= body.len() + staged_patch.len();
-        if let Some(e) = base.get(path) {
-            validate_text(&g.bytes(&["cat-file", "blob", &e.blob], &[], FILE_LIMIT)?)?;
-        }
-        let target = wt.disk.get(path).cloned();
-        let converted = if let Some(e) = &target {
-            content(g, path, e)?.1
-        } else {
-            false
-        };
         files.push(Change {
             path: path.clone(),
             patch: body,
@@ -673,6 +760,7 @@ fn build(
     };
     alt.text(&["read-tree", &c.base])?;
     let mut expected = tree(g, &c.base)?;
+    let mut originals = Tree::new();
     let mut records = Vec::new();
     for file in &input.files {
         let path = &file.path;
@@ -686,7 +774,9 @@ fn build(
             if converted != file.converted || blob.strip_suffix(b"\n") != Some(e.blob.as_bytes()) {
                 return Err(format!("Changed content at {path}."));
             }
-            expected.insert(path.clone(), e.clone());
+            if let Some(old) = expected.insert(path.clone(), e.clone()) {
+                originals.insert(path.clone(), old);
+            }
             format!("{} {}\t{path}\0", e.mode, e.blob)
         } else {
             expected.remove(path);
@@ -701,12 +791,21 @@ fn build(
     }
     for file in &input.files {
         let stored = patch(g, &c.base, Some(&id), &file.path)?;
-        // The full tree check above also binds opt-in additions and D + ?
-        // recreations, whose review patches have different presentation.
-        if !file.untracked && stored != file.patch || stored.len() > *budget {
+        let size = stored.len();
+        let canonical = if file.untracked {
+            canonical_patch(
+                &file.path,
+                originals.get(&file.path),
+                file.target.as_ref().ok_or("Missing new blob.")?,
+                &stored,
+            )
+        } else {
+            stored
+        };
+        if canonical != file.patch || size > *budget {
             return Err(format!("Frozen patch changed at {}.", file.path));
         }
-        *budget -= stored.len();
+        *budget -= size;
     }
     let commit = commit(g, &id, &c.base, author)?;
     Ok(Frozen {
@@ -974,6 +1073,108 @@ pub(crate) mod integration_capture {
     }
 
     #[test]
+    fn integration_capture_exact_crlf_patches_and_blobs() -> Result<()> {
+        let f = Fixture::new(&[&["a.txt", "c.txt", "new.txt", "lf.txt"], &["b.txt"]])?;
+        fs::write(
+            f.repo.join(".git/info/attributes"),
+            "a.txt -text\nc.txt -text\nnew.txt -text\n",
+        )
+        .unwrap();
+        let wt = f.wt(0);
+        git::run(&wt, &["rm", "c.txt"])?;
+        for path in ["a.txt", "c.txt", "new.txt", "lf.txt"] {
+            f.write(0, path, "first\r\nlast\r\n");
+        }
+        f.write(1, "b.txt", "other\n");
+        let mut p = f.preview()?;
+        for file in &p.inputs[0].files {
+            let lf = file.path == "lf.txt";
+            assert_eq!(file.converted, lf);
+            assert!(
+                file.patch.ends_with(if lf {
+                    "+first\n+last\n"
+                } else {
+                    "+first\r\n+last\r\n"
+                }),
+                "{}: {:?}",
+                file.path,
+                file.patch
+            );
+            if file.path == "c.txt" {
+                assert!(file.staged.contains("deleted file mode"));
+                assert!(!file.patch.contains("deleted file mode"));
+            }
+        }
+        for path in ["c.txt", "new.txt", "lf.txt"] {
+            p.include(0, path, true)?;
+        }
+        let c = f.capture(&p)?;
+        let stop = AtomicBool::new(false);
+        let g = Git::new(&f.repo, &stop);
+        for file in &p.inputs[0].files {
+            let bytes = g.bytes(
+                &[
+                    "cat-file",
+                    "blob",
+                    &format!("{}:{}", c.frozen[0].commit, file.path),
+                ],
+                &[],
+                FILE_LIMIT,
+            )?;
+            assert_eq!(
+                bytes,
+                if file.converted {
+                    "first\nlast\n"
+                } else {
+                    "first\r\nlast\r\n"
+                }
+                .as_bytes()
+            );
+        }
+        // The blob IDs and modes still match. The canonical hunk comparison
+        // must independently catch a different displayed addition.
+        let changed = p.inputs[0]
+            .files
+            .iter_mut()
+            .find(|f| f.path == "new.txt")
+            .unwrap();
+        changed.patch = changed.patch.replace("\r\n", "\n");
+        let mut budget = PATCH_LIMIT;
+        assert!(build(
+            Git::new(&wt, &stop),
+            &c,
+            &p.inputs[0],
+            &p.author,
+            &mut budget
+        )
+        .unwrap_err()
+        .contains("new.txt"));
+        Ok(())
+    }
+
+    #[test]
+    fn integration_capture_ambiguous_filter_names_are_not_ignored() -> Result<()> {
+        let f = Fixture::pair()?;
+        let stop = AtomicBool::new(false);
+        let g = Git::new(&f.repo, &stop);
+        let path = "a.txt".to_string();
+        for name in ["unset", "unspecified"] {
+            fs::write(
+                f.repo.join(".git/info/attributes"),
+                format!("a.txt filter={name}\n"),
+            )
+            .unwrap();
+            git::run(&f.repo, &["config", &format!("filter.{name}.clean"), "cat"])?;
+            assert!(check_attrs(g, &BTreeSet::from([&path])).is_err(), "{name}");
+            git::run(
+                &f.repo,
+                &["config", "--unset", &format!("filter.{name}.clean")],
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn integration_capture_final_bytes_and_consent_preserve_all_checkouts() -> Result<()> {
         let f = Fixture::new(&[&["a.txt", "c.txt", "résumé [1].txt"], &["b.txt", "d.txt"]])?;
         let a = f.wt(0);
@@ -1033,11 +1234,18 @@ pub(crate) mod integration_capture {
         p.include(0, "c.txt", true)?;
         let c = f.capture(&p)?;
         let commit = &c.frozen[0].commit;
-        let show = |name: &str| git::run(&f.repo, &["show", &format!("{commit}:{name}")]);
+        let stop = AtomicBool::new(false);
+        let show = |name: &str| {
+            Git::new(&f.repo, &stop).bytes(
+                &["cat-file", "blob", &format!("{commit}:{name}")],
+                &[],
+                FILE_LIMIT,
+            )
+        };
         let captured_bytes = show("a.txt")?;
-        assert_eq!(captured_bytes, working_b);
-        assert_eq!(show("c.txt")?, "recreated");
-        assert_eq!(show("résumé [1].txt")?, "added B");
+        assert_eq!(captured_bytes, working_b.as_bytes());
+        assert_eq!(show("c.txt")?, b"recreated\n");
+        assert_eq!(show("résumé [1].txt")?, b"added B\n");
         assert!(show("ignored").is_err());
         assert!(git::run(&f.repo, &["show", &format!("{}:d.txt", c.frozen[1].commit)]).is_err());
         for (i, input) in c.frozen.iter().enumerate() {
