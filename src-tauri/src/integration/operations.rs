@@ -4,11 +4,12 @@ use super::Phase;
 use crate::state::Db;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Operation {
     Capture,
     Build,
     Inspect,
+    Test(super::checks::TestCommand),
     Remove,
 }
 
@@ -29,6 +30,9 @@ pub fn recover(db: &mut Db) {
             db.revision += 1;
             candidate.revision = db.revision;
             candidate.phase = Phase::Interrupted;
+            if let Some(check) = &mut candidate.check {
+                check.verified = false;
+            }
             candidate.detail =
                 "Interrupted. Inspect the saved local work before continuing.".into();
         }
@@ -45,7 +49,7 @@ mod native {
         chat,
         core::Host,
         err,
-        integration::{eligible, Candidate},
+        integration::{checks, eligible, Candidate},
         state::{self, Db},
         Result,
     };
@@ -90,6 +94,7 @@ mod native {
                 frozen: Vec::new(),
                 checkout: None,
                 conflict: None,
+                check: None,
                 detail: String::new(),
             })
         }
@@ -151,12 +156,16 @@ mod native {
             {
                 return Err("Integration changed or busy. Check the current attempt.".into());
             }
-            let phase = match (op, c.phase) {
+            let phase = match (&op, c.phase) {
                 (Operation::Capture, Phase::Selected) => Phase::Capturing,
                 (Operation::Build, Phase::Combining)
                     if !c.frozen.is_empty() && c.checkout.is_none() && c.conflict.is_none() =>
                 {
                     Phase::Combining
+                }
+                (Operation::Test(command), Phase::Inspectable) => {
+                    checks::validate_command(c, command)?;
+                    Phase::Inspectable
                 }
                 (Operation::Inspect | Operation::Remove, phase)
                     if c.checkout.is_some() && phase != Phase::Removed =>
@@ -176,6 +185,9 @@ mod native {
             let token = state::id();
             db.integrating.insert(id.into(), token.clone());
             let c = db.candidates.get_mut(id).unwrap();
+            if matches!(op, Operation::Test(_)) {
+                c.check = None;
+            }
             c.revision = db.revision;
             c.phase = phase;
             c.intent = Some(Intent {
@@ -214,17 +226,30 @@ mod native {
             } else if result.is_err() {
                 (Phase::Failed, result)
             } else {
-                match intent.op {
+                match &intent.op {
                     Operation::Capture => (Phase::Combining, Ok(())),
                     Operation::Build if c.conflict.is_some() => (Phase::Conflict, Ok(())),
                     Operation::Build | Operation::Inspect if c.checkout.is_some() => {
                         (Phase::Inspectable, Ok(()))
                     }
                     Operation::Remove => (Phase::Removed, Ok(())),
+                    Operation::Test(command)
+                        if c.check
+                            .as_ref()
+                            .is_some_and(|r| r.command == *command && r.complete) =>
+                    {
+                        (Phase::Inspectable, Ok(()))
+                    }
+                    Operation::Test(_) => (Phase::Failed, Err("Missing test result.".into())),
                     _ => (Phase::Failed, Err("Missing combined checkout.".into())),
                 }
             };
             let c = db.candidates.get_mut(id).unwrap();
+            if let Some(check) = &mut c.check {
+                if outcome.is_err() || phase == Phase::Removed {
+                    check.verified = false;
+                }
+            }
             c.phase = phase;
             c.intent = None;
             c.revision = db.revision;

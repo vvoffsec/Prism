@@ -254,16 +254,40 @@ fn patch_checks_use_real_worktree_and_leave_every_file_alone() {
 }
 
 #[test]
+fn integration_checks_timeout_stops_a_running_node_suite() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("wait.test.cjs"),
+        "require('node:test')('wait', () => new Promise(done => setTimeout(done, 30000)));",
+    )
+    .unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let result = run_suite(
+        dir.path(),
+        Suite::Node,
+        &stop,
+        None,
+        None,
+        Duration::from_millis(300),
+    );
+    assert!(result.unwrap_err().contains("timed out"));
+}
+
+#[test]
 fn real_node_rejects_zero_tests_and_honors_cancellation() {
     let dir = tempfile::tempdir().unwrap();
     let stop = std::sync::atomic::AtomicBool::new(false);
-    assert!(run_suite(dir.path(), Suite::Node, &stop, None)
-        .unwrap_err()
-        .contains("no passing tests"));
+    assert!(
+        run_suite(dir.path(), Suite::Node, &stop, None, None, SUITE_TIMEOUT)
+            .unwrap_err()
+            .contains("no passing tests")
+    );
     stop.store(true, Ordering::Relaxed);
-    assert!(run_suite(dir.path(), Suite::Node, &stop, None)
-        .unwrap_err()
-        .contains("cancelled"));
+    assert!(
+        run_suite(dir.path(), Suite::Node, &stop, None, None, SUITE_TIMEOUT)
+            .unwrap_err()
+            .contains("cancelled")
+    );
 }
 
 #[test]
@@ -290,7 +314,15 @@ fn real_offline_cargo_runs_only_from_the_fixture_checkout() {
     let stop = std::sync::atomic::AtomicBool::new(false);
     let private = tempfile::tempdir().unwrap();
     assert_eq!(
-        run_suite(path, Suite::Cargo, &stop, Some(private.path())).unwrap(),
+        run_suite(
+            path,
+            Suite::Cargo,
+            &stop,
+            Some(private.path()),
+            None,
+            SUITE_TIMEOUT
+        )
+        .unwrap(),
         (0, 1)
     );
     assert!(private.path().join("target").is_dir());

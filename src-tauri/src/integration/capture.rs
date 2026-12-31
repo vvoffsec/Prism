@@ -207,7 +207,7 @@ pub(super) fn check_attrs(g: Git, paths: &BTreeSet<&String>, tree: Option<&str>)
     Ok(())
 }
 
-fn regular(root: &Path, path: &str) -> Result<Option<fs::File>> {
+pub(super) fn regular(root: &Path, path: &str) -> Result<Option<fs::File>> {
     let mut cur = root.to_owned();
     for part in path.split('/') {
         cur.push(part);
@@ -962,6 +962,10 @@ pub(crate) mod integration_capture {
 
     impl Fixture {
         pub fn new(scopes: &[&[&str]]) -> Result<Self> {
+            Self::with_files(scopes, &[])
+        }
+
+        pub fn with_files(scopes: &[&[&str]], files: &[(&str, &str)]) -> Result<Self> {
             let home = tempfile::tempdir().map_err(err)?;
             let dir = dunce::canonicalize(home.path())
                 .map_err(err)?
@@ -989,6 +993,11 @@ pub(crate) mod integration_capture {
                     format!("original {name}\n"),
                 )
                 .map_err(err)?;
+            }
+            for (name, body) in files {
+                let path = repo.join(name);
+                fs::create_dir_all(path.parent().unwrap()).map_err(err)?;
+                fs::write(path, body).map_err(err)?;
             }
             run(&["add", "."])?;
             run(&["commit", "-m", "Original"])?;

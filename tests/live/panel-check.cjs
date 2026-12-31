@@ -1,13 +1,17 @@
-// Run only after inspecting the two generated diffs. Arguments are the author,
-// packing repair and scheduling repair checkouts, in that order.
+// Inspect every diff first. Supply the author, packing repair, scheduling
+// repair and optionally the combined checkout, in that order.
 const assert = require("node:assert/strict");
 const path = require("node:path");
-const { readFileSync } = require("node:fs");
+const { readFileSync, realpathSync } = require("node:fs");
 
-const roots = process.argv.slice(2).map((arg) => path.resolve(arg));
-assert.equal(roots.length, 3, "Expected exactly three worktrees");
-assert.equal(new Set(roots).size, 3, "Supply three different inspected worktrees");
-const [author, packing, scheduling] = roots;
+const roots = process.argv.slice(2).map((arg) => realpathSync.native(arg));
+assert([3, 4].includes(roots.length), "Expected three or four worktrees");
+assert.equal(new Set(roots).size, roots.length, "Supply different inspected worktrees");
+const [author, packing, scheduling, combined] = roots;
+if (combined) {
+  const priority = (root) => readFileSync(path.join(root, "priority.cjs"));
+  assert.deepEqual(priority(combined), priority(author), "Combined checkout changed held priority");
+}
 const files = ["carton", "manifest", "clock", "window", "priority"];
 function source(root, name) {
   return readFileSync(path.join(root, name + ".cjs"), "utf8");
@@ -64,4 +68,6 @@ for (const [name, own, sibling] of [
   const after = measure(own, name);
   console.log(name, { before, after });
   assert.deepEqual(after, { checks: before.checks, failures: 0 });
+  if (combined) assert.deepEqual(measure(combined, name), after,
+    `Combined checkout failed ${name}`);
 }

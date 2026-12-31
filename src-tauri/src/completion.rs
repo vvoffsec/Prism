@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Default, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Suite {
     #[default]
     Off,
@@ -62,34 +62,55 @@ pub(crate) fn inspect(p: &Project, j: &Job, wt: &Path) -> Result<Evidence> {
     checkout(p, j, wt)?;
     let head = git::head(wt)?;
     let snap = review::diff::checked(wt, &j.base)?;
+    if !j.fix_paths.is_empty()
+        && snap.files.iter().any(|file| {
+            file.renamed_from
+                .as_ref()
+                .is_some_and(|old| !j.fix_paths.contains(old))
+        })
+    {
+        return Err("This fix renamed a file outside the reviewed scope.".into());
+    }
+    check_patch(
+        git::Git::new(wt, &std::sync::atomic::AtomicBool::new(false)),
+        &j.base,
+        &snap,
+    )?;
+    let committed = git::status(wt, &head)?.is_empty();
+    if git::head(wt)? != head {
+        return Err("Commit changed during checks.".into());
+    }
+    Ok(Evidence {
+        at: now(),
+        head,
+        committed,
+        snapshot: snap.id,
+        files: snap.files.into_iter().map(|file| file.path).collect(),
+        ..Default::default()
+    })
+}
+
+pub(crate) fn check_patch(g: git::Git, base: &str, snap: &review::diff::Snapshot) -> Result<()> {
     if snap.files.is_empty() {
         return Err("No patch to verify against the task base.".into());
     }
-    if git::run(
-        wt,
+    if g.bytes(
         &[
             "diff",
             "--check",
             "--no-ext-diff",
             "--no-textconv",
-            &j.base,
+            base,
             "--",
         ],
+        &[],
+        0,
     )
     .is_err()
     {
         return Err("Git patch check failed. Inspect whitespace and conflict markers with git diff --check against the task base.".into());
     }
-    let mut files = Vec::new();
-    for file in snap.files {
-        if !j.fix_paths.is_empty()
-            && file
-                .renamed_from
-                .as_ref()
-                .is_some_and(|old| !j.fix_paths.contains(old))
-        {
-            return Err("This fix renamed a file outside the reviewed scope.".into());
-        }
+    for file in &snap.files {
         if !file.omitted.is_empty() || file.patch.is_empty() {
             return Err(format!(
                 "Incomplete patch for {}. {}",
@@ -104,20 +125,8 @@ pub(crate) fn inspect(p: &Project, j: &Job, wt: &Path) -> Result<Evidence> {
                 return Err(format!("Trailing whitespace in {}", file.path));
             }
         }
-        files.push(file.path);
     }
-    let committed = git::status(wt, &head)?.is_empty();
-    if git::head(wt)? != head {
-        return Err("Commit changed during checks.".into());
-    }
-    Ok(Evidence {
-        at: now(),
-        head,
-        committed,
-        snapshot: snap.id,
-        files,
-        ..Default::default()
-    })
+    Ok(())
 }
 
 pub fn automatic(p: &Project, j: &Job, wt: &Path) -> Evidence {
@@ -314,18 +323,36 @@ fn passed_tests(suite: Suite, stdout: impl std::io::Read) -> std::io::Result<u64
 }
 
 #[cfg(any(test, not(feature = "webview")))]
-fn run_suite(
+pub(crate) const SUITE_TIMEOUT: Duration = Duration::from_secs(300);
+
+#[cfg(any(test, not(feature = "webview")))]
+pub(crate) fn suite_argv(suite: Suite, manifest: Option<&str>) -> Result<Vec<String>> {
+    let mut args = match suite {
+        Suite::Node if manifest.is_none() => vec!["node", "--test", "--test-reporter=tap"],
+        Suite::Cargo => vec!["cargo", "test", "--locked", "--offline"],
+        Suite::Node => return Err("Only Cargo accepts a manifest.".into()),
+        Suite::Off => return Err("Select a test suite first.".into()),
+    };
+    if let Some(path) = manifest {
+        args.extend(["--manifest-path", path]);
+    }
+    Ok(args.into_iter().map(String::from).collect())
+}
+
+#[cfg(any(test, not(feature = "webview")))]
+pub(crate) fn run_suite(
     wt: &Path,
     suite: Suite,
     stop: &std::sync::atomic::AtomicBool,
     scratch: Option<&Path>,
+    manifest: Option<&str>,
+    timeout: Duration,
 ) -> Result<(i32, u64)> {
-    let (program, args): (&str, &[&str]) = match suite {
-        Suite::Node => ("node", &["--test", "--test-reporter=tap"]),
-        Suite::Cargo => ("cargo", &["test", "--locked", "--offline"]),
-        Suite::Off => return Err("Select a test suite first.".into()),
-    };
-    let path = git::binary(program)?;
+    let argv = suite_argv(suite, manifest)?;
+    if stop.load(Ordering::Acquire) {
+        return Err("Test run cancelled.".into());
+    }
+    let path = git::binary(&argv[0])?;
     if path.starts_with(wt) {
         return Err("Install the test runner outside this checkout.".into());
     }
@@ -340,7 +367,7 @@ fn run_suite(
         }
     }
     let mut child = crate::runner::Managed(
-        cmd.args(args)
+        cmd.args(&argv[1..])
             .current_dir(wt)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -358,7 +385,7 @@ fn run_suite(
         if stop.load(Ordering::Relaxed) {
             return Err("Test run cancelled.".into());
         }
-        if start.elapsed() >= Duration::from_secs(300) {
+        if start.elapsed() >= timeout {
             return Err("Test command timed out after five minutes.".into());
         }
         if let Some(status) = child.0.try_wait().map_err(err)? {
@@ -439,6 +466,8 @@ pub fn start_suite(core: &Host, id: &str, suite: Suite, snapshot: &str, head: &s
             suite,
             &pipes.stop,
             observation.report.scratch.as_deref(),
+            None,
+            SUITE_TIMEOUT,
         )
         .and_then(|code| {
             if !checked.same(&inspect(&p, &j, &wt)?) {

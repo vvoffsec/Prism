@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 #[cfg(not(feature = "webview"))]
 pub mod capture;
+pub mod checks;
 #[cfg(not(feature = "webview"))]
 pub mod merge;
 pub mod operations;
@@ -94,6 +95,8 @@ pub struct Candidate {
     pub checkout: Option<Checkout>,
     #[serde(default)]
     pub conflict: Option<Conflict>,
+    #[serde(default)]
+    pub check: Option<checks::CheckResult>,
     pub detail: String,
 }
 
