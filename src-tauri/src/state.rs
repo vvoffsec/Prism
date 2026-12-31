@@ -83,6 +83,8 @@ pub struct Project {
     pub suite: crate::completion::Suite,
     #[serde(default)]
     pub direct: bool,
+    #[serde(default)]
+    pub chat_detail: String,
     pub id: String,
     pub name: String,
     pub root: PathBuf,

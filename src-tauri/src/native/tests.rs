@@ -181,6 +181,40 @@ fn click(c: &Host, d: &mut Desk, op: &str) {
     handle(d, &f, c, &event(&f, op, "", "")).unwrap_or_else(|e| panic!("{op} · {e}"));
 }
 
+fn select_chat_detail(c: &Host, d: &mut Desk, mode: &str) {
+    click(c, d, "panel:settings");
+    click(c, d, &format!("chat-detail:{mode}"));
+    click(c, d, "panel:");
+}
+
+#[test]
+fn chat_detail_defaults_to_standard_and_persists_per_project() {
+    let (dir, c, mut d) = fixture();
+    d.thread.clear();
+    let mut legacy = serde_json::to_value(Project {
+        id: id(),
+        direct: true,
+        ..Default::default()
+    })
+    .unwrap();
+    legacy.as_object_mut().unwrap().remove("chat_detail");
+    let folder: Project = serde_json::from_value(legacy).unwrap();
+    let folder_id = folder.id.clone();
+    c.db.lock().unwrap().projects.push(folder);
+    let frame = render(&c, &d);
+    assert!(!frame.buttons.contains("chat-detail:summary"));
+    click(&c, &mut d, "panel:settings");
+    assert!(render(&c, &d).data.contains("Chat detail · Standard"));
+    click(&c, &mut d, "chat-detail:summary");
+    d.open(&folder_id, "");
+    click(&c, &mut d, "panel:settings");
+    assert!(render(&c, &d).data.contains("Chat detail · Standard"));
+    click(&c, &mut d, "chat-detail:detailed");
+    let db = Db::open(dir.path()).unwrap();
+    assert_eq!(db.projects[0].chat_detail, "summary");
+    assert_eq!(db.project(&folder_id).unwrap().chat_detail, "detailed");
+}
+
 #[test]
 fn transcript_groups_only_adjacent_successes_on_the_current_page() {
     let (_dir, c, mut d) = fixture();
@@ -230,6 +264,24 @@ fn transcript_groups_only_adjacent_successes_on_the_current_page() {
     assert!(!frame.data.contains("third command"));
     click(&c, &mut d, "expand:entry-group-0");
     assert!(!render(&c, &d).data.contains("output 1"));
+    select_chat_detail(&c, &mut d, "summary");
+    let summary = render(&c, &d);
+    assert!(summary.data.contains("Show 1 completed tool call"));
+    assert!(!summary.data.contains("single command"));
+    for (_, _, text) in &entries[2..7] {
+        assert!(summary.data.contains(text), "{text}");
+    }
+    assert!(summary.data.contains("change direction") && summary.data.contains("final answer"));
+    click(&c, &mut d, "expand:entry-group-7");
+    click(&c, &mut d, "expand:entry-7");
+    assert!(render(&c, &d).data.contains("output 7"));
+    select_chat_detail(&c, &mut d, "detailed");
+    let detailed = render(&c, &d);
+    assert!(!detailed.data.contains("completed tool calls"));
+    for i in [0, 1, 7, 9, 10] {
+        assert!(detailed.buttons.contains(&format!("expand:entry-{i}")));
+    }
+    select_chat_detail(&c, &mut d, "standard");
     // One call from the original pair now falls on either side of a page boundary.
     let log = chat["entries"].as_array_mut().unwrap();
     log.resize(37, log.last().unwrap().clone());
@@ -265,10 +317,13 @@ fn claude_tool_requests_and_results_stay_visible_without_double_counting() {
     let path = c.chat_path(&d.thread).unwrap();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, chat.to_string()).unwrap();
-    let frame = render(&c, &d);
-    assert!(!frame.data.contains("completed tool calls"));
-    assert!(frame.data.contains("Used\x1fRead") && frame.data.contains("Used\x1fBash"));
-    assert!(frame.data.contains("Failed\x1fOutput"));
+    for mode in ["standard", "summary", "detailed"] {
+        select_chat_detail(&c, &mut d, mode);
+        let frame = render(&c, &d);
+        assert!(!frame.data.contains("completed tool call"));
+        assert!(frame.data.contains("Used\x1fRead") && frame.data.contains("Used\x1fBash"));
+        assert!(frame.data.contains("Failed\x1fOutput"));
+    }
     click(&c, &mut d, "expand:entry-2");
     click(&c, &mut d, "expand:entry-3");
     let expanded = render(&c, &d);

@@ -624,6 +624,17 @@ impl Desk {
             "detach" => {
                 self.attachments.remove(&arg.parse::<usize>().map_err(err)?);
             }
+            "chat-detail" if matches!(arg, "summary" | "standard" | "detailed") => {
+                core.change(|db| {
+                    let project = db
+                        .projects
+                        .iter_mut()
+                        .find(|p| p.id == pid)
+                        .ok_or("Project missing.")?;
+                    project.chat_detail = arg.into();
+                    Ok(())
+                })?;
+            }
             "settings" => {
                 let p = db.project(&pid)?;
                 let limit = self

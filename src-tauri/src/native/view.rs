@@ -1222,7 +1222,7 @@ impl Desk {
             if let Some(record) = &j.review {
                 self.verdict(f, j, record);
             }
-            self.chat(f, j, core)?;
+            self.chat(f, j, core, &project.chat_detail)?;
         }
         f.zone = "feed";
         if !project.direct {
@@ -1318,7 +1318,7 @@ impl Desk {
         }
         Ok(())
     }
-    fn chat(&self, f: &mut Frame, j: &Job, core: &Host) -> Result<()> {
+    fn chat(&self, f: &mut Frame, j: &Job, core: &Host, detail: &str) -> Result<()> {
         let log = match commands::read_chat(core, &j.id) {
             Ok(log) => log,
             Err(error) => {
@@ -1346,21 +1346,23 @@ impl Desk {
         // Claude saves requests and results as separate tool rows without a
         // shared ID. A "completed" request may still have a failed result.
         let separate_results = j.route.cli() == "claude";
-        let completed = |e: &crate::chat::Entry| {
-            e.status == "completed"
+        let foldable = |e: &crate::chat::Entry| {
+            detail != "detailed"
+                && e.status == "completed"
                 && (e.kind == "command" || e.kind == "tool" && !separate_results)
         };
         let mut next = first;
-        for group in log.entries[first..end].chunk_by(|a, b| completed(a) && completed(b)) {
+        for group in log.entries[first..end].chunk_by(|a, b| foldable(a) && foldable(b)) {
             let index = next;
             next += group.len();
-            if group.len() > 1 {
+            if group.len() > 1 || (detail == "summary" && foldable(&group[0])) {
                 let key = format!("entry-group-{index}");
                 let open = self.expanded.contains(&key);
                 let verb = if open { "Hide" } else { "Show" };
+                let noun = if group.len() == 1 { "call" } else { "calls" };
                 f.button(
                     &format!("expand:{key}"),
-                    &format!("{verb} {} completed tool calls", group.len()),
+                    &format!("{verb} {} completed tool {noun}", group.len()),
                 );
                 if !open {
                     continue;
@@ -1657,6 +1659,17 @@ impl Desk {
                 f.text("title", "Project settings");
                 f.text("head", &p.name);
                 f.text("copy", p.root.to_string_lossy());
+                let detail = match p.chat_detail.as_str() {
+                    "summary" => "Summary",
+                    "detailed" => "Detailed",
+                    _ => "Standard",
+                };
+                f.text("label", format!("Chat detail · {detail}"));
+                f.row(&[
+                    ("chat-detail:summary", "Summary"),
+                    ("chat-detail:standard", "Standard"),
+                    ("chat-detail:detailed", "Detailed"),
+                ]);
                 if !p.direct {
                     self.review_settings(f, db, p);
                 }
