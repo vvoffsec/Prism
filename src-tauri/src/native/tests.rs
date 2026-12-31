@@ -329,7 +329,7 @@ fn review_round_requires_confirmation_and_links_individual_opinions() {
     })
     .unwrap();
     let f = render(&c, &d);
-    assert!(f.buttons.contains("review-check-commit") && f.data.contains("Fix the fruit."));
+    assert!(f.buttons.contains("review-check-commit") && !f.data.contains("Fix the fruit."));
     assert!(f.data.contains("Planner’s interpretation"));
     assert!(f
         .data
@@ -337,6 +337,36 @@ fn review_round_requires_confirmation_and_links_individual_opinions() {
     click(&c, &mut d, "review-cancel");
     assert_eq!(c.db.lock().unwrap().job(&lead).unwrap().state, "Stopped");
 }
+#[test]
+fn empty_synthesis_preserves_the_dispute_without_authorizing_work() {
+    let (_dir, core, desk) = fixture();
+    core.change(|db| {
+        let lead = db.update(&desk.thread, "Running", "")?;
+        lead.round = Some(
+            serde_json::from_value(serde_json::json!({
+                "members": ["one", "two"], "paths": ["fruit.txt"],
+                "ballots": {"one": ["fix:fifo"], "two": ["fix:lifo"]},
+                "automatic": true, "ai": false, "snapshot": "patch", "content": "content",
+                "revision": 1, "settings": {}
+            }))
+            .unwrap(),
+        );
+        Ok(())
+    })
+    .unwrap();
+    crate::review::panel::finish(&core, &desk.thread, Plan::default()).unwrap();
+    let frame = render(&core, &desk);
+    assert!(frame.data.contains("fruit.txt · Unresolved"));
+    assert!(frame.data.contains("fix:fifo") && frame.data.contains("fix:lifo"));
+    assert!(!frame
+        .buttons
+        .iter()
+        .any(|op| op.starts_with("approve:") || op.starts_with("risk:")));
+    let db = core.db.lock().unwrap();
+    assert_eq!(db.jobs.len(), 1);
+    assert!(!db.jobs[0].approved && db.jobs[0].detail.contains("Unresolved reviews"));
+}
+
 #[test]
 fn review_decisions_are_paged_and_conflicts_require_confirmation_even_at_low_risk() {
     let (_dir, c, mut d) = fixture();
@@ -369,20 +399,39 @@ fn review_decisions_are_paged_and_conflicts_require_confirmation_even_at_low_ris
     .unwrap();
     let f = render(&c, &d);
     assert!(f.data.contains("file1.txt · All reviewers · keep"));
+    assert!(f.data.contains("One task") && !f.buttons.contains("expand:interpretation"));
     assert!(!f.data.contains("file9.txt") && !f.data.contains("Unresolved reviews"));
+    let false_claim = "All reviewers agree. There is no disagreement.";
     c.change(|db| {
-        let round = db.jobs[0].round.as_mut().unwrap();
+        let lead = db.update(&d.thread, "Proposed", "")?;
+        lead.plan.as_mut().unwrap().reply = false_claim.into();
+        let round = lead.round.as_mut().unwrap();
         round.ballots.get_mut(&members[0]).unwrap()[8] = "fix:trim".into();
         round.ballots.get_mut(&members[1]).unwrap()[8] = "hold".into();
         Ok(())
     })
     .unwrap();
     assert!(render(&c, &d).data.contains("Unresolved reviews"));
+    let home = render(&c, &Desk::default());
+    assert!(home.data.contains("Unresolved reviews") && !home.data.contains(false_claim));
     click(&c, &mut d, "older");
     let f = render(&c, &d);
     assert!(f.data.contains("file9.txt · Unresolved"));
     assert!(f.data.contains("1 · Hosted · GPT-6 Luna · fix:trim"));
     assert!(f.data.contains("2 · Hosted · Gemini Helium Low · hold"));
+    assert!(f.data.contains("may misstate reviewer consensus") && !f.data.contains(false_claim));
+    assert!(f.inputs.contains_key(&format!("task-{}-0", d.thread)));
+    click(&c, &mut d, "expand:interpretation");
+    let expanded = render(&c, &d);
+    assert!(expanded.data.contains(false_claim));
+    assert!(expanded.data.contains("file9.txt · Unresolved"));
+    for member in &members {
+        let link = format!("thread:{member}");
+        assert!(f.buttons.contains(&link) && expanded.buttons.contains(&link));
+    }
+    click(&c, &mut d, "expand:interpretation");
+    let f = render(&c, &d);
+    assert!(!f.data.contains(false_claim));
     assert_eq!(f.decisions[0].risk_level, "low");
     let approve = f
         .buttons

@@ -981,6 +981,9 @@ impl Desk {
                 let sub = last.map_or_else(
                     || p.root.to_string_lossy().into_owned(),
                     |j| {
+                        if j.plan.is_some() && j.round.as_ref().is_some_and(|r| r.conflicted()) {
+                            return format!("{} · Unresolved reviews", j.state);
+                        }
                         format!(
                             "{} · {}",
                             j.state,
@@ -1162,7 +1165,22 @@ impl Desk {
                         "Project brief"
                     },
                 );
-                f.prose(&plan.reply);
+                let disputed = j.round.as_ref().is_some_and(|r| r.conflicted());
+                let open = self.expanded.contains("interpretation");
+                if disputed && !plan.reply.trim().is_empty() {
+                    f.text("warn", "The planner may misstate reviewer consensus. Check the decisions and original replies above.");
+                    f.button(
+                        "expand:interpretation",
+                        if open {
+                            "Hide interpretation"
+                        } else {
+                            "Show interpretation"
+                        },
+                    );
+                }
+                if !disputed || open {
+                    f.prose(&plan.reply);
+                }
                 if j.state == "Proposed" && !j.archived && !plan.tasks.is_empty() {
                     self.batch(f, j, db)?;
                 }

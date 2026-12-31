@@ -2,6 +2,24 @@
 
 Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Prism. [Live test instructions](tests/live/README.md) are separate from credential-free CI.
 
+## Phase 4L reviewer decisions
+
+Two Windows desktop runs sent a five-file synthetic patch to GPT-6 Luna, Claude Haiku 5.5, Gemini Helium Low and the qualified local Qwen3 4B Q4_K_M profile. The local engine was llama.cpp b13810 Vulkan. All four replies came from fresh reviewer sessions. Luna also planned the repairs.
+
+The first run did not produce the intended split. All hosted reviewers favored FIFO. Qwen used different remedy keys on three files and misread parts of the patch. The planner answered as another reviewer and returned no tasks. Nothing launched. The planner request now separates the decisions from the response-format instructions. An offline regression verifies that unresolved positions stay visible even when the plan is empty.
+
+The second run used explicit keys in the criteria to exercise a controlled dispute. Luna, Gemini and Qwen chose FIFO. Haiku chose LIFO. The saved decisions matched all four transcripts. Only `priority.cjs` required approval. The planner falsely claimed consensus and proposed a low-severity FIFO edit. The original fixture stopped before committing because it expected the planner itself to request a hold. The revised test checks the review evidence and actual dispatch independently of that claim.
+
+After reopening the same disposable round, we checked the matching commit with the original proposal unchanged. Prism kept the FIFO proposal pending and unapproved, and launched two independent Luna jobs on separate branches. The planner's disputed summary was hidden by default. The two workers overlapped across 22 samples spanning 19.7 seconds, but neither edited files on that attempt because the Codex Windows command runner could not provision a process.
+
+We resumed those two Luna sessions with the original file contents supplied. The first retry stopped at a Codex edit approval prompt. On the final retry we inspected and approved each exact patch once in its disposable checkout. Codex requested these edits outside its sandbox. No permission was granted for the disputed file. The resumed jobs overlapped in seven process samples. Each edited only its own two files, and the original checkout and sibling files stayed intact. The [behavioral checker](tests/live/panel-check.cjs) reproduced 52,913 failures in the original code and zero failures across 119,242 checks of the repairs. The FIFO proposal remained unchanged and unapproved.
+
+This was a staged live test. Temporary test code reopened the saved round and drove the approval controls. The code was removed afterward. The four-reviewer stage peaked at 5,588.2 MiB including local inference. After the final repairs the window stayed open for 15 seconds of settling and one idle minute. The process tree averaged **89.0 MiB** of private working set across 61 idle samples, peaking at **115.0 MiB**. Sixteen samples reached or exceeded 100 MiB. This passed the 100 MiB mean and 200 MiB spike gates. It does not demonstrate a continuous ceiling of 100 MiB or a fully unattended run.
+
+The offline desktop fixture delivered three replies out of order. A low-risk disputed repair remained pending after the first click and cancellation, then queued once after explicit confirmation. Stale confirmation and changed decision records failed validation. A separate unanimous round with provider launches disabled averaged **65.0 MiB** of idle private working set across 46 samples, peaking at **67.7 MiB**.
+
+These are controlled routing and approval tests. Agreement on keys cannot establish whether a suggested repair is semantically correct. See [the Windows test instructions](tests/live/README.md).
+
 ## Phase 4K multi-model review
 
 ### Five-file stress test

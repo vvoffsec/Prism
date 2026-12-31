@@ -32,6 +32,8 @@ Append `-Stress` to the live review command above to seed a five-file CommonJS p
 
 The fixture compares saved decisions with each original response. Only the queue policy should require approval in the synthesis packet. The planner must retain that proposal unchanged for approval while the two agreed repairs run in parallel in separate worktrees. The disputed file must stay untouched. The sampler and idle thresholds are the same as for the label case. The offline Rust tests in `review::panel::tests` also exercise competing proposals for the same files, including indirect overlaps.
 
+The opposed case accepts a planner that proposes FIFO or LIFO despite disagreement. The test requires Prism to flag the dispute, hide the interpretation by default and retain the proposal unapproved. The standard live driver stops on a CLI approval request. It does not grant edit permissions or resume an interrupted panel. See [Phase 4L results](../../VALIDATION.md#phase-4l-reviewer-decisions) for the staged Windows run.
+
 For an independent behavioral check, inspect the generated code first. Identify the three worktrees in the printed run's `state.json`. Use the paths under `wt` corresponding to the author and to the jobs with `carton.cjs` and `clock.cjs` in `fix_paths`. Only run this command on a trusted, inspected fixture. It loads the generated modules.
 
 ```powershell

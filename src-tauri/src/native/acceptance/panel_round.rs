@@ -277,6 +277,13 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
         stress::check_ballots(round, opposed);
         stress::check_plan(plan, opposed);
         if opposed {
+            let frame = w.frame();
+            assert!(frame.data.contains("priority.cjs · Unresolved"));
+            assert!(frame.data.contains("fix:fifo") && frame.data.contains("fix:lifo"));
+            assert!(
+                frame.buttons.contains("expand:interpretation")
+                    && frame.data.contains("Show interpretation")
+            );
             // No unrelated routing gate should explain the policy hold.
             let routes = db
                 .preview(

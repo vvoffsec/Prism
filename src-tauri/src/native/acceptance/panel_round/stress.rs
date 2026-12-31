@@ -119,10 +119,15 @@ pub(super) fn check_plan(plan: &Plan, opposed: bool) {
             "Disputed proposal must otherwise be eligible for automatic repair"
         );
     }
-    assert_eq!(remedies(held), "hold");
-    // The planner may spell out the alternatives in the held proposal.
-    let summary = format!("{}\n{}", plan.reply, held.prompt).to_lowercase();
-    assert!(mentions_both_policies(&summary), "{summary}");
+    // The planner can mistakenly choose a winner. Only the saved decisions
+    // establish disagreement, and check_pending requires the exact task to survive.
+    if opposed {
+        assert!(matches!(remedies(held), "hold" | "fix:fifo" | "fix:lifo"));
+    } else {
+        assert_eq!(remedies(held), "hold");
+        let summary = format!("{}\n{}", plan.reply, held.prompt).to_lowercase();
+        assert!(mentions_both_policies(&summary), "{summary}");
+    }
     for (pair, key) in PAIRS.into_iter().zip(KEYS) {
         let repair = plan
             .tasks
