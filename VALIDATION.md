@@ -4,7 +4,32 @@ Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Pri
 
 ## Phase 4M review recovery and Vellum
 
-### Interrupted requests
+### Follow-up investigation
+
+The original 2,038.3 MiB sample occurred at 02:33:21 UTC, after Haiku's answer at 02:33:18 and before Gemini's prompt at 02:33:36. The Qwen prompt arrived at 02:34:01. The sample had no CLI or engine working set. Among 42 older QA traces inspected, only one had an app-group peak above 600 MiB.
+
+The old Windows sampler trusted a numeric parent PID after Windows had reassigned it. A system snapshot contained two parent links where the supposed child was older than its current parent. In a deterministic test, a 65 MiB host and UI inherited an unrelated 1,900 MiB parent and 73 MiB child in the measurement. The old sampler reported 2,038 MiB and the corrected sampler reported 65 MiB. A separate simulated 2,108 MiB app peak remained visible. This reproduces a measurement defect. The original aggregate-only CSV cannot prove what allocated those bytes.
+
+The sampler now checks process start times, tracks surviving descendants by identity, and saves per-process memory counters. The live recovery gate covers the entire app trace, including intervals between workers. It rejects app peaks of 200 MiB or more and gaps over three seconds. The existing all-process 100 MiB idle mean remains in force. Sampling can miss a process that starts and exits between observations.
+
+The old Qwen transcript contained a newline inside one assistant entry immediately after `BALLOT`. The new review prompt illustrates the required first line with a neutral placeholder per path and separates the requested body format. The parser still rejects split markers, invalid keys, copied placeholders and incomplete ballots. The original saved review remained unresolved when replayed with no new sends. Two local probes produced correct ballots but returned JSON objects in the body. The spelling fixture now illustrates the requested plain-text format using an unrelated file. The expected decisions and correction lines remain unchanged.
+
+### Full reruns
+
+Qwen passed the local-only test with both exact correction lines. The first fresh four-model test then passed its application checks in 405.11 seconds. All four ballots were valid, four replies recovered and Luna combined the review once. The app group peaked at 75.1 MiB. Idle averaged 63.9 MiB across 61 samples. **The full memory check failed** because a 3.78-second gap occurred during Qwen inference. The host and UI lifetime peaks did not change across that interval. No samples were interpolated.
+
+Recovery tests now read Windows process performance counters directly when available. On this machine, four CIM queries took 496–673 ms each. Three direct reads after warmup took 72–98 ms each. The runner warms up the counter before starting the desktop, with CIM as a fallback. The three-second limit, peak limits and idle target are unchanged.
+
+The second fresh live round **passed in 373.51 seconds**. Four real reviews (GPT-6 Luna, Claude Haiku 5.5, Gemini Helium Low, Qwen3 4B Q4_K_M) each had a valid one-line ballot and both expected plain-text corrections. All four original replies were restored across five window and scheduler restarts. Each round recorded four reviewer sends and one Luna synthesis, with zero duplicates within a round. The local probes made no hosted requests. Both live rounds stopped at **Awaiting commit**.
+
+| Direct Windows counter trace | Samples | Maximum gap | App peak | Idle mean | Idle peak |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Entire second run | 559 | 1.17 s | 74.6 MiB | 64.2 MiB | 66.0 MiB |
+| Independent overlapping trace from before local inference through idle | 379 | 0.94 s | 68.1 MiB | 64.2 MiB | 65.9 MiB |
+
+The full trace timestamped each processed process snapshot. The second trace used the final Windows counter capture timestamps and separate output files. All aggregate samples reconciled with 3,345 and 2,376 per-process records respectively. The full idle minute included 93 samples. The Haiku-to-Gemini interval peaked at 67.9 MiB across 35 samples. The independently measured lifetime resident high-water marks, including shared pages, were at most 13.9 MiB for the Rust host and 125.7 MiB for any Blood window. The local inference engine group peaked separately at 5,347.2 MiB while active.
+
+### Original interrupted requests
 
 On Windows, the disposable live fixture made four individual review requests and one GPT-6 Luna synthesis. Each reviewer caught both spelling errors. The driver capped sends by job ID, closed the Blood window and dropped its host after each reply, restored the database revision from just before the answer was recorded, then rebuilt the scheduler and window in the same test process. It compared original session IDs, transcript bytes and decisions after each recovery. The fifth restart had four answered jobs and only synthesis queued. No completed reviewer was called again. This simulated a lost final database write. It did not kill a provider mid-request or test a power failure.
 
