@@ -137,12 +137,11 @@ impl Core {
     }
     pub fn before_send(&self, job: &Job, stop: &std::sync::atomic::AtomicBool) -> Result<()> {
         crate::review::panel::verify_fix(self, job)?;
-        if job.round.is_some() || job.review.as_ref().is_some_and(|r| !r.round.is_empty()) {
-            let db = self.db.lock().map_err(err)?;
-            crate::review::panel::validate_dispatch(&db, job)?;
-        }
         if stop.load(Ordering::Relaxed) {
             return Err("Stopped before sending.".into());
+        }
+        if job.round.is_some() || job.review.as_ref().is_some_and(|r| !r.round.is_empty()) {
+            crate::review::panel::recovery::before_send(self, job)?;
         }
         Ok(())
     }
@@ -247,7 +246,9 @@ impl Core {
             if git::identity(&p.root)?.1 != p.common {
                 return Err("Project identity changed. Verify the checkout.".into());
             }
-            if job.session.is_some() && !job.planner {
+            if job.attempt.is_some() && wt.try_exists().map_err(err)? {
+                crate::review::panel::recovery::clean_checkout(&p, &job, &wt)?;
+            } else if job.session.is_some() && !job.planner {
                 git::verify(&p.root, &wt, &job.branch())?;
             } else {
                 if !job.after.is_empty() {
@@ -321,12 +322,17 @@ impl Core {
                     "Answered",
                     "Review complete. Record findings before sharing.",
                 )?;
-                crate::review::panel::answered(db, &job, &log.review_reply())
+                if job.attempt.is_some() {
+                    let reply = log.verified_review(db.job(id)?)?;
+                    crate::review::panel::answered(db, &job, &reply)?;
+                }
+                Ok(())
             });
         }
         if job.planner {
             let (plan, session) = chat::plan(self, &job, &wt, &pipes, &context)?;
             if job.round.is_some() {
+                crate::review::panel::recovery::save_plan(self, &job, &plan)?;
                 if pipes.stop.load(Ordering::Relaxed) {
                     return Err("Stopped.".into());
                 }

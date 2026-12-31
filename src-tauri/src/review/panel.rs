@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 
 mod evidence;
+pub(crate) mod recovery;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -299,8 +300,15 @@ pub fn pending(j: &Job) -> bool {
         && (j.live()
             || matches!(
                 j.state.as_str(),
-                "Collecting" | "Queued" | "Awaiting commit" | "Proposed" | "Waiting" | "Held"
+                "Collecting"
+                    | "Queued"
+                    | "Awaiting commit"
+                    | "Proposed"
+                    | "Waiting"
+                    | "Held"
+                    | "Recovering"
             ))
+        || recovery::uncertain(j) && j.round.is_some()
 }
 impl Batch {
     fn enqueue(&self, db: &mut Db, snapshot: &diff::Snapshot) -> Result<String> {
@@ -331,6 +339,7 @@ impl Batch {
                 r.created = j.at;
                 j.approved = true;
             }
+            j.attempt = Some(recovery::Attempt::approved(&j)?);
             db.jobs.push(j)
         }
         Ok(lead.id.clone())
@@ -345,14 +354,18 @@ pub fn cancel(core: &Host, id: &str) -> Result<()> {
     let _queue = core.queue.lock().map_err(err)?;
     core.change(|db| {
         let j = db.job(id)?;
-        if j.round.is_none() || !matches!(j.state.as_str(), "Collecting" | "Awaiting commit") {
+        if j.round.is_none()
+            || !(matches!(j.state.as_str(), "Collecting" | "Awaiting commit")
+                || recovery::uncertain(j))
+        {
             return Err("Review state changed.".into());
         }
-        db.update(
+        let cancelled = db.update(
             id,
             "Stopped",
             "Combined review cancelled. Individual reviews remain available.",
         )?;
+        cancelled.attempt = None;
         Ok(())
     })
 }
@@ -480,7 +493,11 @@ pub fn synthesis(core: &Core, lead: &Job) -> Result<String> {
     let mut replies = vec![];
     for (index, reader) in readers.iter().enumerate() {
         let chat = Chat::load(&core.chat_path(&reader.id)?)?;
-        let text = chat.review_reply();
+        let text = if reader.attempt.as_ref().is_some_and(|a| a.sent) {
+            chat.verified_review(reader)?
+        } else {
+            chat.review_reply()
+        };
         if chat.cut || text.trim().is_empty() || text.len() > 24000 || &reader.prompt != packet {
             return Err("A review is missing, incomplete, over 24 KB or mismatched. Read replies separately.".into());
         }
@@ -766,6 +783,9 @@ pub fn finish(core: &Core, id: &str, plan: Plan) -> Result<()> {
             ("Answered", "Combined review · No fixes proposed")
         };
         let j = d.update(id, state, detail)?;
+        if let Some(attempt) = j.attempt.as_mut() {
+            attempt.result = None;
+        }
         j.round.as_mut().ok_or("Missing review.")?.watching = watching;
         j.plan = Some(plan);
         Ok(())

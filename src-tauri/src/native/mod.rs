@@ -353,7 +353,7 @@ fn close(core: &Host) -> Result<()> {
         {
             core.change(|db| {
                 for j in &mut db.jobs {
-                    if j.state == "Queued" {
+                    if j.state == "Queued" && j.attempt.is_none() {
                         j.state = "Held".into();
                         j.detail = "Paused on close".into()
                     }
@@ -402,6 +402,7 @@ pub fn run() -> Result<()> {
     });
     #[cfg(not(feature = "live-fixtures"))]
     core.releases();
+    crate::review::panel::recovery::restart(&core)?;
     loop {
         let mut child = crate::runner::Managed(
             git::hidden(&ui)

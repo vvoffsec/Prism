@@ -205,6 +205,8 @@ impl Plan {
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<crate::review::panel::recovery::Attempt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fix_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -389,6 +391,13 @@ impl Db {
                 j.evidence = None;
                 continue;
             }
+            if j.attempt.is_some() && (j.live() || j.state == "Queued" || j.state == "Recovering") {
+                db.revision += 1;
+                j.event = db.revision;
+                j.state = "Recovering".into();
+                j.detail = "Checking saved review".into();
+                continue;
+            }
             // Queued and checking jobs never reached git worktree add. Require an explicit retry.
             if matches!(j.state.as_str(), "Queued" | "Checking")
                 && !dir.join("wt").join(&j.id).exists()
@@ -470,6 +479,11 @@ impl Db {
     }
     pub fn queue_hold(&mut self, id: &str, pause: bool) -> Result<()> {
         let j = self.job(id)?;
+        if j.attempt.as_ref().is_some_and(|a| a.sent) {
+            return Err(
+                "Review may have been sent. Check its saved result before retrying.".into(),
+            );
+        }
         let (from, to, reason) = if pause {
             (
                 if j.state == "Waiting" {
@@ -490,6 +504,10 @@ impl Db {
         Ok(())
     }
     pub fn next(&self) -> Option<String> {
+        #[cfg(all(test, feature = "economy-tests", not(feature = "webview")))]
+        if !crate::review::panel::recovery::test_slot(self) {
+            return None;
+        }
         let live: Vec<_> = self.jobs.iter().filter(|j| j.live()).collect();
         if live.len() >= 4 {
             return None;

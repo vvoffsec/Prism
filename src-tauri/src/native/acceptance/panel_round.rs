@@ -329,6 +329,11 @@ fn reopen(w: Window, before_answer: Option<Db>, budget: usize) -> Window {
     let dir = w.core.dir.clone();
     let old = Arc::downgrade(&w.core);
     drop(w);
+    // The final worker drops its active entry just before its last pump.
+    let until = Instant::now() + Duration::from_secs(10);
+    while old.strong_count() != 0 && Instant::now() < until {
+        thread::sleep(Duration::from_millis(20));
+    }
     assert!(old.upgrade().is_none(), "Previous scheduler still active");
     let lock = crate::profile_lock(&dir).unwrap();
     if let Some(previous) = before_answer {

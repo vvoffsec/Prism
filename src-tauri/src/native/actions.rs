@@ -127,6 +127,10 @@ impl Desk {
             _ if op.starts_with("multi-") => {
                 self.review_preferences(core, &db, op, arg, &confirm)?
             }
+            "review-retry" => self.confirm = format!("review-retry:{arg}"),
+            "review-retry-now" if confirm == format!("review-retry:{arg}") => {
+                crate::review::panel::recovery::retry(core, &id, arg)?;
+            }
             _ if op.starts_with("review-") => self.review_action(core, &db, op, arg)?,
             "home" => self.open("", ""),
             "back" | "forward" => {
