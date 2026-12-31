@@ -148,7 +148,10 @@ impl Core {
         if stop.load(Ordering::Relaxed) {
             return Err("Stopped before sending.".into());
         }
-        if job.round.is_some() || job.review.as_ref().is_some_and(|r| !r.round.is_empty()) {
+        if job.candidate.is_some()
+            || job.round.is_some()
+            || job.review.as_ref().is_some_and(|r| !r.round.is_empty())
+        {
             crate::review::panel::recovery::before_send(self, job, stop)?;
             if stop.load(Ordering::Relaxed) {
                 return Err("Stopped before sending.".into());
@@ -193,6 +196,10 @@ impl Core {
         }
         if job.round.is_some() {
             job.prompt = crate::review::panel::synthesis(self, &job)?;
+        }
+        #[cfg(not(feature = "webview"))]
+        if job.candidate.is_some() {
+            job.prompt = crate::review::integration::checked_packet(self, &job, &pipes.stop)?;
         }
         if job.route.local {
             let actual = crate::profiles::inspect(&job.route)?;
@@ -335,7 +342,14 @@ impl Core {
                 )?;
                 if job.attempt.is_some() {
                     let reply = log.verified_review(db.job(id)?)?;
-                    crate::review::panel::answered(db, &job, &reply)?;
+                    if job.candidate.is_some() {
+                        #[cfg(not(feature = "webview"))]
+                        crate::review::integration::validate(db, db.job(id)?)?;
+                        #[cfg(feature = "webview")]
+                        return Err("Use the native app to complete combined reviews.".into());
+                    } else {
+                        crate::review::panel::answered(db, &job, &reply)?;
+                    }
                 }
                 Ok(())
             });

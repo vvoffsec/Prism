@@ -211,6 +211,8 @@ impl Plan {
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<Box<crate::review::integration::Request>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repair: Option<Box<crate::integration::RepairScope>>,
     #[serde(default)]
     pub sharing: crate::integration::Sharing,
@@ -601,6 +603,7 @@ impl Db {
             .iter()
             .filter(|j| {
                 j.state == "Queued"
+                    && (!cfg!(feature = "webview") || j.candidate.is_none())
                     && self.installing.as_deref() != Some(j.route.cli())
                     && !j.archived
                     && j.after.iter().all(|d| done.contains(d))

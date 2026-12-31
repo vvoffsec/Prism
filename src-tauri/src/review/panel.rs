@@ -127,7 +127,7 @@ pub(super) fn restricted(db: &Db, p: &Project, author: &Job, text: &str) -> bool
             .any(|s| is_ai(s))
         || is_ai(text)
 }
-fn allowed_host(db: &Db, route: &Route) -> Result<()> {
+pub(super) fn allowed_host(db: &Db, route: &Route) -> Result<()> {
     if !HOSTED.contains(&route.model.as_str()) {
         return Err("Unsupported review model.".into());
     }
@@ -136,7 +136,7 @@ fn allowed_host(db: &Db, route: &Route) -> Result<()> {
     }
     Ok(())
 }
-fn cached_usage(db: &Db, route: &Route) -> Result<()> {
+pub(super) fn cached_usage(db: &Db, route: &Route) -> Result<()> {
     if let Some(cap) = db.allowance(route.cli()).filter(|_| !route.local) {
         cap.check(Some(&route.model))?
     }

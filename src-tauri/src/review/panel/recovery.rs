@@ -18,7 +18,7 @@ impl Attempt {
         self.sent && self.result.is_some()
     }
 
-    pub(super) fn approved(j: &Job) -> Result<Self> {
+    pub(in crate::review) fn approved(j: &Job) -> Result<Self> {
         let consent = binding(j)?;
         Ok(Self {
             consent,
@@ -32,6 +32,26 @@ impl Attempt {
 // prompt is its title. Its actual input is regenerated from verified replies.
 fn binding(j: &Job) -> Result<String> {
     let r = j.review.as_ref().map(|r| (&r.round, &r.snapshot, &r.files));
+    // The candidate's packet is transient. Its digest and publisher
+    // declarations are part of consent. Preserve the original 4M tuple below.
+    if let Some(request) = &j.candidate {
+        let bytes = serde_json::to_vec(&(
+            &j.id,
+            &j.parent,
+            &j.project,
+            &j.base,
+            &j.route,
+            j.sharing,
+            r,
+            request,
+            &j.review
+                .as_ref()
+                .ok_or("Missing reviewer.")?
+                .reviewer_publisher,
+        ))
+        .map_err(err)?;
+        return Ok(format!("{:x}", Sha256::digest(bytes)));
+    }
     let p = j.round.as_ref().map(|p| {
         (
             &p.members,
@@ -51,7 +71,7 @@ fn binding(j: &Job) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
-pub(super) fn consent(j: &Job) -> Result<&Attempt> {
+pub(crate) fn consent(j: &Job) -> Result<&Attempt> {
     let a = j
         .attempt
         .as_ref()
@@ -78,6 +98,24 @@ fn lead_for<'a>(db: &'a Db, j: &'a Job) -> Result<&'a Job> {
     Ok(lead)
 }
 
+pub(crate) fn matches_packet(job: &Job, text: &str) -> bool {
+    match &job.candidate {
+        Some(request) => request.matches(text) && (job.prompt.is_empty() || job.prompt == text),
+        None => job.prompt == text,
+    }
+}
+
+// Resolve candidate readers through their own consent. A completed panel
+// lead is their parent for navigation only, never a pending synthesis job.
+#[cfg(not(feature = "webview"))]
+fn target<'a>(db: &'a Db, job: &'a Job) -> Result<&'a str> {
+    if let Some(request) = &job.candidate {
+        crate::review::integration::validate(db, job)?;
+        return Ok(&request.id);
+    }
+    Ok(&lead_for(db, job)?.id)
+}
+
 pub(crate) fn clean_checkout(p: &Project, j: &Job, wt: &Path) -> Result<()> {
     git::verify(&p.root, wt, &j.branch())?;
     if git::head(wt)? != j.base || !git::status(wt, &j.base)?.is_empty() {
@@ -99,16 +137,36 @@ pub(crate) fn before_send(
     job: &Job,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {
-    let lead = {
-        let db = core.db.lock().map_err(err)?;
-        lead_for(&db, db.job(&job.id)?)?.clone()
-    };
-    if job.round.is_some() {
-        if synthesis(core, &lead)? != job.prompt {
-            return Err("Review input changed.".into());
+    if job.candidate.is_some() {
+        #[cfg(feature = "webview")]
+        return Err("Use the native app for combined reviews.".into());
+        #[cfg(not(feature = "webview"))]
+        {
+            {
+                let db = core.db.lock().map_err(err)?;
+                if consent(db.job(&job.id)?)?.sent {
+                    return Err("Combined review already sent.".into());
+                }
+            }
+            if crate::review::integration::checked_packet(core, job, stop)? != job.prompt {
+                return Err("Combined review input changed.".into());
+            }
+            let p = core.db.lock().map_err(err)?.project(&job.project)?.clone();
+            let _git = core.git.lock().map_err(err)?;
+            clean_checkout(&p, job, &core.wt(&job.id)?)?;
         }
     } else {
-        same_patch(core, &lead)?;
+        let lead = {
+            let db = core.db.lock().map_err(err)?;
+            lead_for(&db, db.job(&job.id)?)?.clone()
+        };
+        if job.round.is_some() {
+            if synthesis(core, &lead)? != job.prompt {
+                return Err("Review input changed.".into());
+            }
+        } else {
+            same_patch(core, &lead)?;
+        }
     }
     core.change(|db| {
         if db.closing || stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -116,7 +174,15 @@ pub(crate) fn before_send(
         }
         validate_dispatch(db, job)?;
         let current = db.job(&job.id)?;
-        if consent(current)?.sent || (job.review.is_some() && current.prompt != job.prompt) {
+        #[cfg(not(feature = "webview"))]
+        if job.candidate.is_some() {
+            target(db, current)?;
+            if consent(current)?.consent != consent(job)?.consent {
+                return Err("Combined review approval changed.".into());
+            }
+        }
+        if consent(current)?.sent || (job.review.is_some() && !matches_packet(current, &job.prompt))
+        {
             return Err("Review already sent or changed. No request repeated.".into());
         }
         let j = db.update(&job.id, "Running", "Waiting for the review result")?;
@@ -157,12 +223,18 @@ fn reconcile(core: &Core, job: &Job, repeat: bool) -> Result<()> {
     let attempt = consent(job)?;
     let (lead, p) = {
         let db = core.db.lock().map_err(err)?;
-        (
-            lead_for(&db, job)?.clone(),
-            db.project(&job.project)?.clone(),
-        )
+        let lead = if job.candidate.is_some() {
+            None
+        } else {
+            Some(lead_for(&db, job)?.clone())
+        };
+        (lead, db.project(&job.project)?.clone())
     };
-    same_patch(core, &lead)?;
+    if let Some(lead) = &lead {
+        same_patch(core, lead)?;
+    } else {
+        crate::review::integration::packet(core, job)?;
+    }
     let path = core.wt(&job.id)?;
     let exists = path.try_exists().map_err(err)?;
     if exists {
@@ -173,8 +245,9 @@ fn reconcile(core: &Core, job: &Job, repeat: bool) -> Result<()> {
     }
     let mut reply = None;
     let mut plan = None;
+    let mut session = job.session.clone();
     if job.planner {
-        synthesis(core, &lead)?;
+        synthesis(core, lead.as_ref().ok_or("Missing round.")?)?;
         if let Some(saved) = &attempt.result {
             saved.check()?;
             plan = Some(saved.clone());
@@ -183,7 +256,15 @@ fn reconcile(core: &Core, job: &Job, repeat: bool) -> Result<()> {
         // Only the terminal output saved by the official adapter can complete
         // an attempt. Never launch a CLI conversation just to discover status.
         let chat = Chat::load(&core.chat_path(&job.id)?)?;
-        reply = chat.verified_review(job).ok();
+        if job.candidate.is_some() && session.is_none() {
+            session = chat.review_session.clone();
+        }
+        if exists {
+            reply = chat.verified_review(job).ok();
+        }
+        if job.candidate.is_some() && chat.review_session.is_some() && reply.is_none() {
+            return Err("Saved combined review does not match the approved session. Inspect it before retrying.".into());
+        }
         // A restored database may predate the final transcript. Never replace
         // a saved answer, even if the older state still says "unsent".
         if !attempt.sent
@@ -192,7 +273,7 @@ fn reconcile(core: &Core, job: &Job, repeat: bool) -> Result<()> {
                 || chat
                     .entries
                     .iter()
-                    .any(|e| e.kind != "user" || e.text != job.prompt))
+                    .any(|e| e.kind != "user" || !matches_packet(job, &e.text)))
         {
             return Err("Saved output does not match the original request. Review it before starting a new round.".into());
         }
@@ -204,17 +285,19 @@ fn reconcile(core: &Core, job: &Job, repeat: bool) -> Result<()> {
         let current = db.job(&job.id)?;
         if current.state != job.state
             || current.event != job.event
+            || consent(current)?.consent != attempt.consent
             || consent(current)?.sent != attempt.sent
         {
             return Err("Review changed while recovering.".into());
         }
-        lead_for(db, current)?;
+        target(db, current)?;
         if let Some(reply) = reply {
-            db.update(&job.id, "Answered", "Restored saved review")?
-                .attempt
-                .as_mut()
-                .unwrap()
-                .sent = true;
+            let restored = db.update(&job.id, "Answered", "Restored saved review")?;
+            restored.attempt.as_mut().unwrap().sent = true;
+            if job.candidate.is_some() {
+                restored.session = session;
+                return Ok(());
+            }
             return answered(db, job, &reply);
         }
         if let Some(plan) = plan {
@@ -295,7 +378,7 @@ pub(crate) fn retry(core: &Host, lead: &str, member: &str) -> Result<()> {
         let j = {
             let db = core.db.lock().map_err(err)?;
             let j = db.job(member)?;
-            if db.closing || !uncertain(j) || lead_for(&db, j)?.id != lead {
+            if db.closing || !uncertain(j) || target(&db, j)? != lead {
                 return Err("This review is no longer awaiting a retry.".into());
             }
             j.clone()

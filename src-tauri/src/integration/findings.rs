@@ -257,6 +257,7 @@ mod native {
     fn dismissed(j: &Job, current: Option<&str>) -> Result<bool> {
         let record = j.review.as_ref().ok_or("Missing review record.")?;
         if j.live()
+            || review::panel::recovery::uncertain(j)
             || matches!(
                 j.state.as_str(),
                 "Queued" | "Held" | "Waiting" | "Interrupted" | "Recovering"
@@ -302,7 +303,18 @@ mod native {
             let Some(r) = &j.review else { continue };
             // A reader under the lead needs an explicit candidate binding.
             if j.parent == c.lead {
-                return Err("Missing combined review identity.".into());
+                let request = j
+                    .candidate
+                    .as_ref()
+                    .ok_or("Missing combined review identity.")?;
+                if db
+                    .candidates
+                    .get(&request.id)
+                    .is_none_or(|owner| owner.lead != c.lead || owner.id != request.id)
+                {
+                    return Err("Unknown combined review identity.".into());
+                }
+                continue;
             }
             if j.parent == c.original && r.round.is_empty() {
                 // An untracked addition can acquire a new snapshot ID when
@@ -408,8 +420,14 @@ mod native {
             return Err("Confirm each selected remedy and resolve open findings.".into());
         }
         independent_work(db, c)?;
-        // No candidate reader can be identified by parent or snapshot alone.
-        let covered = coverage(db, c, std::iter::empty())?;
+        let mut readers = Vec::new();
+        for j in &db.jobs {
+            if let Some(request) = j.candidate.as_ref().filter(|r| r.id == c.id) {
+                review::integration::validate(db, j)?;
+                readers.push((j, &request.authors));
+            }
+        }
+        let covered = coverage(db, c, readers)?;
         if required(db, c)? && covered.len() != files.len() {
             return Err(format!(
                 "Independent approval needed for {} of {} files.",

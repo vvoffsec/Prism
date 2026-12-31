@@ -63,6 +63,15 @@ fn weights(route: &Route) -> Option<&str> {
         .map(|s| s.rsplit(':').next().unwrap_or(s))
 }
 pub fn validate_job(d: &Db, j: &Job) -> Result<()> {
+    if j.candidate.is_some() {
+        if j.session.is_some() {
+            return Err("Combined review requires a fresh session.".into());
+        }
+        #[cfg(feature = "webview")]
+        return Err("Open the native app to validate combined reviews.".into());
+        #[cfg(not(feature = "webview"))]
+        return integration::validate(d, j);
+    }
     let Some(r) = &j.review else { return Ok(()) };
     let author = d.job(&j.parent)?;
     let project = d.project(&j.project)?;
@@ -123,6 +132,7 @@ pub fn validate_job(d: &Db, j: &Job) -> Result<()> {
 }
 
 pub mod diff;
+pub mod integration;
 pub mod panel;
 #[cfg(test)]
 mod tests {

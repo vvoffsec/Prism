@@ -65,6 +65,10 @@ pub struct Chat {
     pub(crate) cut: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     completion: Option<String>,
+    // A restored DB can predate the session assignment. This ID is covered
+    // by the transcript stamp and is only used to restore such an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) review_session: Option<String>,
 }
 impl Chat {
     pub fn review_reply(&self) -> String {
@@ -83,7 +87,7 @@ impl Chat {
         let review = job
             .review
             .as_ref()
-            .filter(|r| !r.round.is_empty())
+            .filter(|r| !r.round.is_empty() || job.candidate.is_some())
             .ok_or("Missing review round.")?;
         let session = session
             .filter(|id| uuid::Uuid::parse_str(id).is_ok())
@@ -93,7 +97,7 @@ impl Chat {
             || !self.requests.is_empty()
             || packet.kind != "user"
             || packet.status != "completed"
-            || packet.text != job.prompt
+            || !crate::review::panel::recovery::matches_packet(job, &packet.text)
             || replies.is_empty()
             || replies.iter().any(|e| {
                 e.kind != "assistant" || e.status != "completed" || e.text.trim().is_empty()
@@ -105,13 +109,18 @@ impl Chat {
             );
         }
         let mut hash = Sha256::new();
+        if let Some(request) = &job.candidate {
+            crate::review::panel::recovery::consent(job)?;
+            serde_json::to_writer(&mut hash, &(request, &review.reviewer_publisher))
+                .map_err(err)?;
+        }
         serde_json::to_writer(
             &mut hash,
             &(
                 &job.id,
                 &job.project,
                 &review.round,
-                &job.prompt,
+                &packet.text,
                 &job.route,
                 &job.parent,
                 &job.base,
@@ -130,7 +139,12 @@ impl Chat {
             .completion
             .as_ref()
             .ok_or("Missing review completion record.")?;
-        if saved != &self.review_stamp(job, job.session.as_deref())? {
+        let session = if job.candidate.is_some() {
+            job.session.as_deref().or(self.review_session.as_deref())
+        } else {
+            job.session.as_deref()
+        };
+        if saved != &self.review_stamp(job, session)? {
             return Err("Review session, packet or reply changed.".into());
         }
         Ok(self.review_reply())
@@ -138,7 +152,14 @@ impl Chat {
 
     #[cfg(test)]
     pub(crate) fn mark_test_review(&mut self, job: &Job) -> Result<()> {
-        self.completion = Some(self.review_stamp(job, job.session.as_deref())?);
+        self.complete_review(job, job.session.as_deref())
+    }
+
+    fn complete_review(&mut self, job: &Job, session: Option<&str>) -> Result<()> {
+        self.completion = Some(self.review_stamp(job, session)?);
+        if job.candidate.is_some() {
+            self.review_session = session.map(String::from);
+        }
         Ok(())
     }
 
@@ -150,8 +171,8 @@ impl Chat {
         outcome: Result<()>,
     ) -> Result<()> {
         let outcome = outcome.and_then(|()| {
-            if job.review.as_ref().is_some_and(|r| !r.round.is_empty()) {
-                self.completion = Some(self.review_stamp(job, session)?);
+            if job.candidate.is_some() || job.review.as_ref().is_some_and(|r| !r.round.is_empty()) {
+                self.complete_review(job, session)?;
             }
             Ok(())
         });
@@ -208,6 +229,7 @@ impl Chat {
     }
     fn put(&mut self, id: &str, kind: &str, text: &str, detail: &str, status: &str) {
         self.completion = None;
+        self.review_session = None;
         // A review packet can be 96 KiB. Keep the whole input for comparison.
         let limit = if kind == "user" { MAX_CHAT } else { MAX_TEXT };
         let entry = Entry {
