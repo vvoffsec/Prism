@@ -26,6 +26,21 @@ The driver seeds two misspelled fruit labels, confirms the review packet and che
 
 The Rust driver checks overlapping repair jobs. The sampler also requires two running repair sessions and two Codex processes in the desktop process tree in a single sample. The same 100 MiB idle mean and 200 MiB spike gates apply after workers exit. Each invocation starts a new round and can consume more provider allowance.
 
+### Multi-file stress cases
+
+Append `-Stress` to the live review command above to seed a five-file CommonJS project. The reviewers get the same acceptance criteria covering carton arithmetic, overnight shifts and a high-severity disagreement about serving the oldest or newest request. Add `-Opposed` as well to assign opposing positions on the last question. This controlled variant requires both votes from distinct real replies. It tests handling of prescribed disagreement. It does not measure natural provider preferences. Each invocation uses a new profile and spends live allowance.
+
+The fixture checks the two repair scopes before commit. It verifies separate branches and simultaneous sessions, unchanged unrelated files, and that no worker edits the disputed file. The planner can retain that issue for approval or explain it without proposing an edit. The sampler and idle thresholds are the same as for the label case. The separate offline Rust tests in `review::panel::tests` exercise competing proposals for the same files, including indirect overlaps.
+
+For an independent behavioral check, inspect the generated code first. Identify the three worktrees in the printed run's `state.json`. Use the paths under `wt` corresponding to the author and to the jobs with `carton.cjs` and `clock.cjs` in `fix_paths`. Only run this command on a trusted, inspected fixture. It loads the generated modules.
+
+```powershell
+$check = (Resolve-Path tests/live/panel-check.cjs).Path
+node --permission "--allow-fs-read=$check" "--allow-fs-read=$author" "--allow-fs-read=$packing" "--allow-fs-read=$times" $check $author $packing $times
+```
+
+The checker reproduces both original defects, tests the repaired modules over 16,416 packing inputs and 8,641 signed minutes with nine window shapes, and verifies each sibling still reproduces the unrelated defect.
+
 ## Phase 4J recovered file retention
 
 Use the same setup as Phase 4I. Run `./tests/live/acceptance.ps1 -Case file_expiry_ui` offline or `./tests/live/acceptance.ps1 -Case file_expiry -Live` for four GPT-6 Luna workers. Both cases first exercise Phase 4I, including restoration of all eight files. They move the four build outputs into recovery again, verify early protection, and backdate only disposable test records. Each workspace type covers an automatic deletion and a cancelled then confirmed manual deletion. The memory gate waits for four deleted copies and four restored temporary tests. The driver verifies unrelated content, staged and unstaged edits, restored tests and scratch files.

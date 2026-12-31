@@ -4,6 +4,21 @@ Windows x64, Codex CLI 0.180.0, Git 2.48.1, Rust 1.94 and a release build of Pri
 
 ## Phase 4K multi-model review
 
+### Five-file stress test
+
+GPT-6 Luna, Claude Haiku 5.5, Gemini Helium Low and the qualified local Qwen3 4B Q4_K_M reviewed the same seeded patch in each of two live rounds. Luna combined duplicate reports and waited for the reviewed commit. Two Luna workers then fixed carton counts and overnight time windows in parallel, each in a separate Git worktree. Each changed exactly its assigned pair of modules. The disputed queue policy remained unchanged and pending approval in both rounds.
+
+| Live round | Simultaneous repair samples | Desktop idle mean / peak | Active process tree peak |
+| --- | --- | --- | --- |
+| Free choice, uninterrupted | 40 over 26.0 s | 67.7 / 67.7 MiB | 5,598.3 MiB |
+| Assigned opposing votes, reopened before commit | 36 over 23.8 s | 64.0 / 64.0 MiB | 5,632.9 MiB |
+
+The desktop stayed open after repairs for 15 seconds of settling and 60 seconds of idle measurement (91 and 90 samples respectively). Active peaks include local inference. The second fixture initially rejected a valid standalone vote because it omitted the filename. After correcting the assertion, the test reopened the saved round and checked the commit explicitly, preserving all four original responses. Only the first run measured the full sequence in one process.
+
+After inspecting each diff, we ran the [behavioral checker](tests/live/panel-check.cjs). In each round the original modules failed 52,913 of 119,242 checks. The repaired modules passed all checks, while each sibling still reproduced the unrelated defect. The separate offline scheduler tests held all competing proposals across six orderings of an overlap chain. They also checked high-risk overlaps, contradicting edits to a single file, the four-fix limit and a late dependency.
+
+**Review limitation.** In the controlled round Luna voted LIFO, Haiku and Gemini voted FIFO, and Qwen requested a decision without choosing a side. Luna's synthesis credited its own review with requesting a hold and incorrectly said Gemini omitted that request. Gemini explicitly requested human approval. The planner rejected Qwen's incomplete negative-minute correction. The prompt explicitly marked the dispute high severity, so this test does not establish that Prism can detect unmarked disagreements. See [reproduction instructions](tests/live/README.md).
+
 ### Live desktop check
 
 The Windows economy build used the official Codex 0.180.0, Claude Code 2.1.358 and Antigravity 1.6.6 CLIs. The local reviewer used Qwen3 4B Q4_K_M with llama.cpp b13810 Vulkan. Prism rehashed the installed engine and model and matched the existing capability result. The author was a seeded two-file spelling patch in a disposable Git project. All review, planning and repair responses were live.

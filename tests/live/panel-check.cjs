@@ -5,6 +5,7 @@ const path = require("node:path");
 const { readFileSync } = require("node:fs");
 
 const roots = process.argv.slice(2).map((arg) => path.resolve(arg));
+assert.equal(roots.length, 3, "Expected exactly three worktrees");
 assert.equal(new Set(roots).size, 3, "Supply three different inspected worktrees");
 const [author, packing, scheduling] = roots;
 const files = ["carton", "manifest", "clock", "window", "priority"];

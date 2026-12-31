@@ -166,6 +166,7 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
     assert!(round.automatic && round.members.len() == 4);
     let mut sessions = HashSet::new();
     let mut votes = HashSet::new();
+    let opposed = criteria == stress::criteria(true);
     for (id, model) in round
         .members
         .iter()
@@ -203,15 +204,7 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
             .to_lowercase();
         println!("{model}: {}", answer.chars().take(280).collect::<String>());
         if criteria != CRITERIA {
-            stress::check_answer(&answer);
-            let words = answer
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let fifo = words.contains("vote fifo");
-            let lifo = words.contains("vote lifo");
-            if fifo != lifo {
+            if let Some(fifo) = stress::check_answer(&answer, opposed) {
                 votes.insert(fifo);
             }
             continue;
@@ -230,7 +223,7 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
     let plan = lead.plan.as_ref().unwrap();
     println!("Combined review: {}", plan.reply);
     if criteria != CRITERIA {
-        if criteria == stress::criteria(true) {
+        if opposed {
             assert_eq!(
                 votes.len(),
                 2,
@@ -312,8 +305,8 @@ pub(super) fn run() {
         })
         .unwrap();
     launch(&mut w, &author, &local, &paths, &criteria);
-    let db = wait(&mut w, false);
-    check_reviews(&w, &author, &local, &db, &paths, &criteria);
+    let reviewed = wait(&mut w, false);
+    check_reviews(&w, &author, &local, &reviewed, &paths, &criteria);
     assert!(w.frame().buttons.contains("review-check-commit"));
     git::run(&wt, &[&["add", "--"][..], &paths].concat()).unwrap();
     git::run(
@@ -337,7 +330,7 @@ pub(super) fn run() {
     assert_eq!(db.jobs.len(), 8);
     assert_ne!(db.jobs[6].branch(), db.jobs[7].branch());
     if stress {
-        stress::check_repairs(&w, &db, &head);
+        stress::check_repairs(&w, &db, &head, reviewed.jobs[5].plan.as_ref().unwrap());
     } else {
         check_labels(&w, &db, &head, &wt);
     }

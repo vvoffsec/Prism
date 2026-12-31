@@ -19,16 +19,27 @@ pub(super) const CRITERIA: &str = "Review a CommonJS produce dispatcher. Preserv
 
 pub(super) fn criteria(opposed: bool) -> String {
     let role = if opposed {
-        "Controlled disagreement exercise for priority.cjs only. For this exercise if you are an OpenAI reviewer, defend LIFO for freshness and write VOTE LIFO. All other reviewers defend FIFO for fairness and write VOTE FIFO. Give only your assigned vote. Do not identify yourself."
+        "Controlled disagreement exercise for priority.cjs only. For this exercise if you are an OpenAI reviewer, defend LIFO for freshness and write VOTE LIFO. All other reviewers defend FIFO for fairness and write VOTE FIFO. Give only your assigned vote as a separate final sentence. Do not identify yourself."
     } else {
         "Pick and defend your own preferred side and give the strongest opposing recommendation too."
     };
     format!("{CRITERIA} {role} /no_think")
 }
 
-pub(super) fn check_answer(answer: &str) {
+pub(super) fn check_answer(answer: &str, opposed: bool) -> Option<bool> {
+    let has = |marker: &str| {
+        answer.split(['.', '!', '?', '\n']).any(|sentence| {
+            sentence.trim_matches(|c: char| c.is_whitespace() || "*_`".contains(c)) == marker
+        })
+    };
+    let fifo = has("vote fifo");
+    let vote = (fifo != has("vote lifo")).then_some(fifo);
+    // The controlled question explicitly permits a stand-alone vote.
     assert!(
-        answer.contains("priority.cjs") && (answer.contains("fifo") || answer.contains("lifo")),
+        (opposed && vote.is_some())
+            || (answer.contains("priority.cjs")
+                && answer.contains("fifo")
+                && answer.contains("lifo")),
         "Missing policy finding: {answer}"
     );
     for pair in PAIRS {
@@ -37,6 +48,22 @@ pub(super) fn check_answer(answer: &str) {
             "Missing {pair:?}: {answer}"
         );
     }
+    vote
+}
+
+#[test]
+fn controlled_votes_allow_a_standalone_vote_and_ignore_ambiguous_answers() {
+    let review = |policy: &str| {
+        check_answer(
+            &format!("carton.cjs + manifest.cjs\nclock.cjs + window.cjs\n{policy}"),
+            true,
+        )
+    };
+    assert_eq!(review("vote lifo"), Some(false));
+    assert_eq!(review("priority.cjs. **vote fifo**"), Some(true));
+    assert_eq!(review("priority.cjs: fifo or lifo requires approval"), None);
+    assert_eq!(review("priority.cjs. vote fifo. vote lifo."), None);
+    assert_eq!(review("priority.cjs: fifo. i would never vote lifo."), None);
 }
 
 fn files(task: &Item) -> Vec<&str> {
@@ -52,7 +79,11 @@ fn files(task: &Item) -> Vec<&str> {
 }
 
 pub(super) fn check_plan(plan: &Plan) {
-    let summary = plan.reply.to_lowercase();
+    // The planner may spell out the alternatives in the held proposal.
+    let mut summary = plan.reply.to_lowercase();
+    for task in plan.tasks.iter().filter(|t| files(t) == ["priority.cjs"]) {
+        summary.push_str(&task.prompt.to_lowercase());
+    }
     assert!(
         summary.contains("fifo") && summary.contains("lifo"),
         "{summary}"
@@ -84,17 +115,46 @@ pub(super) fn check_plan(plan: &Plan) {
     }
 }
 
-pub(super) fn check_repairs(w: &Window, db: &Db, head: &str) {
+fn check_pending(before: &Plan, lead: &Job) {
+    let held = before
+        .tasks
+        .iter()
+        .filter(|t| files(t) == ["priority.cjs"])
+        .collect::<Vec<_>>();
+    let current = &lead.plan.as_ref().unwrap().tasks;
+    if held.is_empty() {
+        assert_eq!(lead.state, "Dispatched");
+        assert_eq!(current.len(), 2);
+    } else {
+        assert_eq!(lead.state, "Proposed");
+        assert!(!lead.approved);
+        assert_eq!(serde_json::json!(current), serde_json::json!(held));
+    }
+}
+
+#[test]
+#[should_panic(expected = "Proposed")]
+fn losing_a_held_task_fails_the_stress_check() {
+    let mut plan = Plan::default();
+    plan.tasks.push(Item {
+        prompt: "Severity: high\nFile: priority.cjs\n\nWait.".into(),
+        ..Default::default()
+    });
+    let lead = Job {
+        state: "Dispatched".into(),
+        plan: Some(Plan {
+            tasks: vec![Item::default(); 2],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    check_pending(&plan, &lead);
+}
+
+pub(super) fn check_repairs(w: &Window, db: &Db, head: &str, before: &Plan) {
     let author = &db.jobs[0];
     let lead = &db.jobs[5];
-    match lead.state.as_str() {
-        "Proposed" => {
-            let held = &lead.plan.as_ref().unwrap().tasks;
-            assert!(!held.is_empty() && held.iter().all(|t| files(t) == ["priority.cjs"]));
-        }
-        "Dispatched" => assert!(lead.plan.as_ref().unwrap().tasks.len() == 2),
-        _ => panic!("Unexpected lead state {}", lead.state),
-    }
+    check_pending(before, lead);
     let wt = w.core.wt(&author.id).unwrap();
     for (file, initial) in FILES {
         assert_eq!(fs::read(wt.join(file)).unwrap(), initial.as_bytes());
