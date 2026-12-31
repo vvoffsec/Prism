@@ -340,7 +340,7 @@ fn serve(core: &Host, child: &mut std::process::Child) -> Result<()> {
     }
     Ok(())
 }
-fn close(core: &Host) -> Result<()> {
+pub(crate) fn close(core: &Host) -> Result<()> {
     {
         let _guard = core.queue.lock().map_err(err)?;
         // The last exiting worker pumps again. Preserve eligible queued

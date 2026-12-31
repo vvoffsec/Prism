@@ -338,6 +338,7 @@ type Log = Arc<Mutex<Chat>>;
 #[derive(Clone)]
 pub struct Control {
     pub stop: Arc<AtomicBool>,
+    pub user_stopped: Arc<AtomicBool>,
     pub chat: Log,
     tx: SyncSender<(String, bool)>,
 }
@@ -362,6 +363,7 @@ pub fn controls() -> (Control, Pipes) {
     (
         Control {
             stop: stop.clone(),
+            user_stopped: Default::default(),
             chat: chat.clone(),
             tx,
         },
@@ -953,15 +955,24 @@ pub fn worker(
     }
     drop(chat);
     let _ = core.app.emit("chat", &job.id);
-    let outcome = if job.route.cli() == "codex" {
+    let outcome = if pipes.stop.load(Ordering::Relaxed) {
+        Err("Stopped before CLI startup.".into())
+    } else if job.route.cli() == "codex" {
         exchange(core, job, dir, &pipes, observation)
     } else {
         vendors::worker(core, job, dir, &pipes, observation)
     };
     // The worker started with no session. Both adapters bind the returned ID in
     // the database before finishing. Read it before taking the chat lock.
-    let session = if outcome.is_ok() && job.review.is_some() {
-        core.db.lock().map_err(err)?.job(&job.id)?.session.clone()
+    let session = if job.review.is_some() {
+        let db = core.db.lock().map_err(err)?;
+        let current = db.job(&job.id)?;
+        // Leave only the original prompt if shutdown interrupted CLI startup.
+        // A synthetic failure notice would look like unverified provider output.
+        if db.closing && outcome.is_err() && current.attempt.as_ref().is_some_and(|a| !a.sent) {
+            return outcome;
+        }
+        current.session.clone()
     } else {
         None
     };

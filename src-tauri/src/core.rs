@@ -48,14 +48,29 @@ impl Core {
         Ok(self.dir.join("chats").join(format!("{id}.json")))
     }
     pub fn stop(&self, id: &str) -> Result<()> {
-        self.active
-            .lock()
-            .map_err(err)?
-            .get(id)
-            .ok_or("Task is no longer active.")?
-            .stop
-            .store(true, Ordering::Relaxed);
+        let active = self.active.lock().map_err(err)?;
+        let c = active.get(id).ok_or("Task is no longer active.")?;
+        c.user_stopped.store(true, Ordering::Relaxed);
+        c.stop.store(true, Ordering::Release);
         Ok(())
+    }
+    pub(crate) fn record_failure(&self, id: &str, c: &Control, reason: &str) -> Result<()> {
+        self.change(|db| {
+            let j = db.job(id)?;
+            let stopped = c.stop.load(Ordering::Acquire);
+            let state =
+                if db.closing && j.attempt.is_some() && !c.user_stopped.load(Ordering::Relaxed) {
+                    "Recovering"
+                } else if stopped {
+                    "Stopped"
+                } else if j.state == "Checking" {
+                    "Held"
+                } else {
+                    "Failed"
+                };
+            db.update(id, state, reason)?;
+            Ok(())
+        })
     }
     pub fn capacity(&self, cli: &str, fresh: bool) -> Result<Capacity> {
         let _guard = self.checking.lock().map_err(err)?;
@@ -115,18 +130,7 @@ impl Core {
             thread::spawn(move || {
                 let result = core.run(job, pipes);
                 if let Err(e) = result {
-                    let stopped = c.stop.load(Ordering::Relaxed);
-                    let _ = core.change(|d| {
-                        let phase = if stopped {
-                            "Stopped"
-                        } else if d.job(&id)?.state == "Checking" {
-                            "Held"
-                        } else {
-                            "Failed"
-                        };
-                        d.update(&id, phase, &e)?;
-                        Ok(())
-                    });
+                    let _ = core.record_failure(&id, &c, &e);
                 }
                 core.active.lock().unwrap().remove(&id);
                 if let Err(e) = core.pump() {

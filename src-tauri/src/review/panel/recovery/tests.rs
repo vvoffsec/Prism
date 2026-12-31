@@ -201,6 +201,65 @@ fn delayed_resumption_cannot_overwrite_a_newer_receipt() {
     }
 }
 #[test]
+fn closing_during_review_startup_does_not_turn_a_notice_into_a_response() {
+    let mut f = Fixture::new();
+    let j = f.begin(&f.reader);
+    let (control, pipes) = crate::chat::controls();
+    crate::native::close(&f.c).unwrap();
+    control
+        .stop
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let error = crate::chat::worker(&f.c, &j, &f.wt, pipes, None).unwrap_err();
+    assert_eq!(error, "Stopped before CLI startup.");
+    f.c.record_failure(&j.id, &control, &error).unwrap();
+    let log = Chat::load(&f.c.chat_path(&j.id).unwrap()).unwrap();
+    assert_eq!(log.entries.len(), 1);
+    assert_eq!(log.entries[0].kind, "user");
+    f.reopen();
+    assert_eq!(f.job(&j.id).state, "Queued");
+    assert!(!f.job(&j.id).attempt.unwrap().sent);
+}
+#[test]
+fn closing_during_capacity_check_resumes_only_if_not_stopped_by_user() {
+    for explicit in [false, true] {
+        let mut f = Fixture::new();
+        let id = f.reader.clone();
+        let c = f.c.clone();
+        c.change(|db| {
+            db.update(&id, "Checking", "")?;
+            Ok(())
+        })
+        .unwrap();
+        let (control, _pipes) = crate::chat::controls();
+        c.active.lock().unwrap().insert(id.clone(), control.clone());
+        if explicit {
+            c.stop(&id).unwrap();
+        }
+        let worker = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while !c.db.lock().unwrap().closing
+                || !control.stop.load(std::sync::atomic::Ordering::Acquire)
+            {
+                if start.elapsed().as_secs() > 5 {
+                    c.active.lock().unwrap().remove(&id);
+                    panic!("Shutdown did not stop the worker");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let result = c.record_failure(&id, &control, "Stopped before launch");
+            c.active.lock().unwrap().remove(&id);
+            result.unwrap();
+            c.pump().unwrap();
+        });
+        crate::native::close(&f.c).unwrap();
+        worker.join().unwrap();
+        f.reopen();
+        let j = f.job(&f.reader);
+        assert_eq!(j.state, if explicit { "Stopped" } else { "Queued" });
+        assert!(!j.attempt.unwrap().sent);
+    }
+}
+#[test]
 fn shutdown_stops_the_last_pump_and_does_not_consume_approval() {
     let mut f = Fixture::new();
     let mut db = f.c.db.lock().unwrap().clone();
