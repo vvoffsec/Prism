@@ -25,13 +25,23 @@ if count > 0 && s.testing {
         }
         i += 4
     }
-    if action == "@narrow" {
-        win.set_logical_size(1000u32,660u32)
+    if action == "@narrow" || action == "@wide" || action == "@normal" {
+        let width = if action=="@wide" {1920u32}else if action=="@narrow" {1000u32}else{1160u32}
+        let height = if action=="@narrow" {660u32}else{720u32}
+        // Win32 clamps set_logical_size to the monitor's available space.
+        if action=="@wide" {
+            let _=win.set_min_size(width.to_f32(),height.to_f32())
+        }else{
+            let _=win.set_min_size(990.0,620.0)
+            win.set_logical_size(width,height)
+        }
         // Programmatic Win32 sizing may not queue a new viewport event.
-        scene.input_with(mut s,.Resize {width:1000.0,height:660.0},draw,on)
+        scene.input_with(mut s,.Resize {width:width.to_f32(),height:height.to_f32()},draw,on)
     } else if action == "@scroll" || action == "@restored" || action == "@activate" {
-        let feed = ui.key("root").child("page").child("panes").child("document").child("feed${s.rows[3]}")
+        let feed = feed_id(s.rows[3])
         if action == "@scroll" {
+            let .Some(rect) = scene.rect_of(feed) else {return 16}
+            if rect.x<=380.0 {return 17}
             scene.input_with(mut s,.Key { key:.Tab,mods:ui.Mods {} },draw,on)
             scene.input_with(mut s,.Key { key:.PageDown,mods:ui.Mods {} },draw,on)
         } else if action == "@restored" {

@@ -40,6 +40,17 @@ try{
     $s.UseShellExecute=$false
     $s.CreateNoWindow=$true
     $s.Environment['PRISM_QA_RUN']=$run
+    if($Case -in 'integration_ui','integration_idle'){
+        # The local receive-pack drops command overrides. Keep inherited hook
+        # settings and templates out of both sides of the disposable push.
+        $null=$s.Environment.Remove('GIT_CONFIG_PARAMETERS')
+        $s.Environment['GIT_CONFIG_GLOBAL']='NUL'
+        $s.Environment['GIT_CONFIG_NOSYSTEM']='1'
+        $s.Environment['GIT_TEMPLATE_DIR']=''
+        $s.Environment['GIT_CONFIG_COUNT']='1'
+        $s.Environment['GIT_CONFIG_KEY_0']='core.hooksPath'
+        $s.Environment['GIT_CONFIG_VALUE_0']='NUL'
+    }
     if($Engine){$s.Environment['PRISM_LLAMA']=(Resolve-Path -LiteralPath $Engine).Path}
     if($SecondWeights){$s.Environment['PRISM_SECOND_GGUF']=(Resolve-Path -LiteralPath $SecondWeights).Path}
     if($Weights){$s.Environment['PRISM_GGUF']=(Resolve-Path -LiteralPath $Weights).Path}

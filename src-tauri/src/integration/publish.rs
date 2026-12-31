@@ -140,6 +140,8 @@ mod native {
         stop: &AtomicBool,
     ) -> Result<()> {
         let mut cmd = git::transport(root)?;
+        #[cfg(test)]
+        integration_publication::isolate_hooks(&mut cmd, Path::new(url))?;
         let reference = format!("refs/heads/{branch}");
         cmd.env(
             "GIT_ALLOW_PROTOCOL",
@@ -648,6 +650,29 @@ pub(crate) mod integration_publication {
 
     static RUN: AtomicBool = AtomicBool::new(false);
 
+    // The sender gets a controlled hook directory outside both template
+    // locations. The local receive-pack drops command overrides, so its
+    // repository also starts without templates or inherited hook settings.
+    fn sender_hooks(bare: &Path) -> PathBuf {
+        bare.join("fixture-sender-hooks")
+    }
+
+    fn init_bare(bare: &Path) -> Result<()> {
+        fs::create_dir(bare).map_err(err)?;
+        git::run(bare, &["init", "--bare", "--template="])?;
+        fs::create_dir(sender_hooks(bare)).map_err(err)
+    }
+
+    pub(super) fn isolate_hooks(cmd: &mut std::process::Command, bare: &Path) -> Result<()> {
+        let hooks = sender_hooks(bare);
+        cmd.env_remove("GIT_CONFIG_PARAMETERS")
+            .env_remove("GIT_CONFIG_COUNT")
+            .env("GIT_CONFIG_GLOBAL", "NUL")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", &format!("core.hooksPath={}", git::path(&hooks)?)]);
+        Ok(())
+    }
+
     // Real pre-push hooks and receive-pack, restricted to a disposable file transport.
     pub struct Offline {
         pub bare: PathBuf,
@@ -662,8 +687,7 @@ pub(crate) mod integration_publication {
 
     impl Offline {
         pub fn new(root: &Path, bare: PathBuf, branch: &str, base: &str) -> Result<Self> {
-            fs::create_dir(&bare).map_err(err)?;
-            git::run(&bare, &["init", "--bare"])?;
+            init_bare(&bare)?;
             send(root, git::path(&bare)?, branch, base, &RUN)?;
             Ok(Self {
                 bare,
@@ -771,9 +795,9 @@ pub(crate) mod integration_publication {
         )?;
         let oid = git::head(repo)?;
         let bare = repo.join("protected.git");
-        git::run(repo, &["init", "--bare", git::path(&bare)?])?;
+        init_bare(&bare)?;
         fs::write(
-            repo.join(".git/hooks/pre-push"),
+            sender_hooks(&bare).join("pre-push"),
             "#!/bin/sh\necho started > hook-started\nsleep 2\necho leaked > hook-survived\n",
         )
         .map_err(err)?;
@@ -814,7 +838,7 @@ pub(crate) mod integration_publication {
         run(&["tag", "-a", "unapproved", "-m", "private"])?;
         let remote = |args: &[&str]| git::run(&fake.bare, args);
         let push = || send(repo, git::path(&fake.bare)?, "approved", &oid, &RUN);
-        let hook = repo.join(".git/hooks/pre-push");
+        let hook = sender_hooks(&fake.bare).join("pre-push");
         fs::write(&hook, "#!/bin/sh\nexit 1\n").map_err(err)?;
         assert!(push().is_err());
         fs::remove_file(hook).map_err(err)?;

@@ -20,6 +20,8 @@ npm run build
 
 Both integration cases accept only `-Case`. The harness selects one exact ignored release test with a zero-send budget and requires a fresh driver receipt. Each run creates a separate directory under `%LOCALAPPDATA%\PrismHybridQA\<run>`. Review replies and worker edits are synthetic. The fixture checks final versus staged content, a two-fix partial result, a four-fix failure, keyboard operation, both themes and a large paged patch. It uses real worktrees and a Node suite. The only pushes target a disposable bare repository. A simulated GitHub CLI reports a moved target and an existing draft after interrupted writes. No real GitHub authentication, model inference or live allowance is needed.
 
+Use the PowerShell launcher for both integration cases. It disables Git hooks in the child environment, and the fixture checks the effective transport setting before any push. Other cases and your Git configuration are unchanged.
+
 The idle case writes `integration-idle.txt` with UTC epoch milliseconds after final Git, suite and simulated transport checks. The host and Blood window stay open. The Windows sampler includes the UI's console in memory. Extra children, a missing UI or pending integration work count as activity. Any provider or engine sample, activity at or after the marker, gaps over three seconds or a short trace fail the report. After 15 seconds settling, the next 60 seconds need at least 30 samples, a mean below 100 MiB and every sample below 200 MiB. Review the matching `processes-<pid>.csv` for active peaks. To replay the report from the repository root with the printed run ID in `$run`, use
 
 ```powershell

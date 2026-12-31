@@ -924,6 +924,16 @@ fn draw(s: Desktop, mut v: ui.View<Msg>) {
         }
     }
 }
+fn feed_id(page: str) -> ui.Id {
+    ui.key("root").child("page").child("panes").child("document").child("feed${page}")
+}
+
+fn scroll_feed(mut scene: ui.Scene<Msg>, mut s: Desktop, dy: f32) {
+    if scene.rect_of(feed_id(s.rows[3])) is .Some(r) {
+        scene.input_with(mut s,.Wheel {x:r.x+r.w*0.5,y:r.y+r.h*0.5,dy:dy},draw,on)
+    }
+}
+
 pub fn main() -> u8 {
     provide { Wire, ui.WindowHost } {
         let s = Desktop { rows: Vec.with_capacity<str>(0) }
@@ -999,8 +1009,7 @@ pub fn main() -> u8 {
                 if entering {
                     review_focus = scene.focused()
                     review_page = old_page.clone()
-                    let feed = ui.key("root").child("page").child("panes").child("document").child("feed${old_page}")
-                    review_scroll = scene.scroll_of(feed)
+                    review_scroll = scene.scroll_of(feed_id(old_page))
                 }
                 if (s.rows[2]=="light")!=light {
                     light=!light
@@ -1012,7 +1021,7 @@ pub fn main() -> u8 {
                 if tag(s,"history")>0 && tag(s,"modal")==0 {
                     follow = old_page!=s.rows[3]
                     if !follow && (streaming || (waiting_patch && tag(s,"patch-picked")>0)) {
-                        let feed = ui.key("root").child("page").child("panes").child("document").child("feed${s.rows[3]}")
+                        let feed = feed_id(s.rows[3])
                         if scene.scroll_range_of(feed) is .Some(range) {
                             follow = range.most-scene.scroll_of(feed)<48.0
                         }
@@ -1026,7 +1035,7 @@ pub fn main() -> u8 {
                 let dy = s.page
                 s.page = 0.0
                 if scene.field_route(scene.focused()) is .None {
-                    scene.input_with(mut s,.Wheel {x:380.0,y:180.0,dy:dy},draw,on)
+                    scroll_feed(mut scene,mut s,dy)
                 }
             }
             if s.action != "" {
@@ -1047,16 +1056,14 @@ pub fn main() -> u8 {
                     }
                     if returning {
                         ui.dispatch_with(mut scene,mut s,.Focus(review_focus),draw,on)
-                        let feed = ui.key("root").child("page").child("panes").child("document").child("feed${review_page}")
-                        let delta = review_scroll-scene.scroll_of(feed)
-                        if delta!=0.0 {scene.input_with(mut s,.Wheel {x:380.0,y:180.0,dy:delta},draw,on)}
+                        let delta = review_scroll-scene.scroll_of(feed_id(review_page))
+                        if delta!=0.0 {scroll_feed(mut scene,mut s,delta)}
                     }
                     if search_focus {
                         let input=ui.key("root").child("overlay").child("drawer${s.rows[3]}").child("inputcommand-query").child("command-query")
                         ui.dispatch_with(mut scene,mut s,.Focus(input),draw,on)
                     }
-                    // This point is inside the document at every supported window size.
-                    if follow {scene.input_with(mut s,.Wheel {x:380.0,y:180.0,dy:1000000.0},draw,on)}
+                    if follow {scroll_feed(mut scene,mut s,1000000.0)}
                     if s.testing && count > 0 && !Wire.send("@seen") { return 6 }
                 }
             }

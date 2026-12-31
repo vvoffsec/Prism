@@ -60,6 +60,20 @@ const PATHS: [&str; 4] = ["a.txt", "b.txt", "c.txt", "d.txt"];
 
 fn prepare(w: &Window) -> Result<()> {
     let root = &w.source;
+    // Publication deliberately uses the raw transport, unlike git::run.
+    // A direct invocation must also fail before a hook could run on push.
+    let hooks = git::transport(root)?
+        .args(["config", "--get", "core.hooksPath"])
+        .output()
+        .map_err(err)?;
+    if !hooks.status.success()
+        || String::from_utf8_lossy(&hooks.stdout).trim() != "NUL"
+        || std::env::var("GIT_CONFIG_GLOBAL").as_deref() != Ok("NUL")
+        || std::env::var("GIT_CONFIG_NOSYSTEM").as_deref() != Ok("1")
+        || std::env::var("GIT_TEMPLATE_DIR").as_deref() != Ok("")
+    {
+        return Err("Use tests/live/acceptance.ps1 to isolate Git hooks on both ends.".into());
+    }
     for (key, value) in [
         ("user.name", "Fixture"),
         ("user.email", "fixture@example.invalid"),
@@ -235,6 +249,7 @@ fn exercise(w: &mut Window, lead: &str, count: usize) -> Result<Candidate> {
     if count == 2 {
         let task = format!("task-{lead}-0");
         w.submit("expand:reviewers", &task, "Unfinished instructions");
+        w.drive("@wide", "");
         w.drive("@scroll", "");
         w.click("combine-open");
         w.submit("combine-close", "", "@escape");
@@ -245,6 +260,7 @@ fn exercise(w: &mut Window, lead: &str, count: usize) -> Result<Candidate> {
     assert!(w.frame().data.contains(&format!("{count} selected")));
     if count == 2 {
         assert!(w.frame().data.contains("On hold"));
+        w.drive("@normal", "");
         w.drive("", "integration-chooser");
     } else {
         w.drive("@narrow", "");
