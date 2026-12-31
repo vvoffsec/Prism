@@ -583,21 +583,26 @@ pub(crate) mod integration_destination {
         fake.response["data"]["viewer"]["id"] = json!("account-2");
         assert!(verify_with(&f.core, &preview, Step::Push, &fake, STOP).is_err());
         fake.response["data"]["viewer"]["id"] = json!("account-1");
-        f.write(0, "left.cjs", "module.exports=false\n");
-        assert!(verify_with(&f.core, &preview, Step::Push, &fake, STOP).is_err());
-        f.core.change(|db| {
-            db.candidates
-                .get_mut(&c.id)
-                .unwrap()
-                .check
-                .as_mut()
-                .unwrap()
-                .verified = false;
-            Ok(())
-        })?;
-        let stale = f.core.db.lock().unwrap().candidates[&c.id].clone();
+
+        let set_verified = |verified| {
+            f.core.change(|db| {
+                let current = db.candidates.get_mut(&c.id).unwrap();
+                current.check.as_mut().unwrap().verified = verified;
+                Ok(current.clone())
+            })
+        };
+        let stale = set_verified(false)?;
         let before = fake.calls.borrow().len();
-        assert!(preview_with(&f.core, &stale, &t, &draft, Step::Push, &fake, STOP).is_err());
+        let reason = preview_with(&f.core, &stale, &t, &draft, Step::Push, &fake, STOP)
+            .err()
+            .expect("Unverified tests must block a clean checkout");
+        assert!(reason.contains("Passing tests"), "{reason}");
+        assert_eq!(before, fake.calls.borrow().len());
+
+        assert!(set_verified(true)? == c);
+        f.write(0, "left.cjs", "module.exports=42\n");
+        let reason = verify_with(&f.core, &preview, Step::Push, &fake, STOP).unwrap_err();
+        assert!(reason.contains(&f.workers[0]), "{reason}");
         assert_eq!(before, fake.calls.borrow().len());
         Ok(())
     }
