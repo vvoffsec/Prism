@@ -6,7 +6,10 @@ pub(super) fn request(paths: &[String]) -> String {
     format!(
         "{}\nFirst line format (replace each placeholder with your own decision, one per path):\n\
          BALLOT {example}\n\
-         Use exactly one space after BALLOT. Keep the entire array on that same line. Start the review on the next line.",
+         Use exactly one space after BALLOT. Keep the entire array on that same line.\n\
+         The review body starts on the next line, outside the ballot array. \
+         Follow the exact format requested in the acceptance criteria. \
+         Use plain text unless the criteria explicitly request JSON.",
         legacy_request(paths)
     )
 }
@@ -120,6 +123,9 @@ mod tests {
         assert!(prompt.contains(r#"["z,\"","a"]"#));
         assert!(prompt.contains("\nBALLOT [\"<decision>\",\"<decision>\"]\n"));
         assert!(request(&["a".into()]).contains("\nBALLOT [\"<decision>\"]\n"));
+        assert!(prompt.contains("outside the ballot array"));
+        assert!(prompt.contains("exact format requested in the acceptance criteria"));
+        assert!(prompt.contains("plain text unless the criteria explicitly request JSON"));
     }
 
     #[test]
