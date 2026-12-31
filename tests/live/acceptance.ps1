@@ -5,6 +5,7 @@ param(
     [string]$SecondWeights, [string]$Engine, [string]$Weights, [string]$Kev, [string]$Evidence, [switch]$Stress, [switch]$Opposed, [switch]$Recovery, [switch]$LocalBallot
 )
 $ErrorActionPreference='Stop'
+$Case=$Case.ToLowerInvariant()
 if($Case -in 'hosted','blind_review','observation','verification','cleanup','retention','project_files','ownership','sources','toolchains','auto_files','file_expiry','panel_live' -and !$Live){throw 'The hosted run uses allowance. Pass -Live to opt in.'}
 if($Opposed -and !$Stress){throw '-Opposed requires -Stress.'}
 if($LocalBallot -and ($Case -ne 'panel_live' -or $Stress -or $Recovery)){throw '-LocalBallot requires -Case panel_live -Live without other panel modes.'}
@@ -62,7 +63,7 @@ try{
     $p=[Diagnostics.Process]::Start($s)
     if ($LocalBallot -or $Case -in 'artifact_ui','completion_ui','cleanup_ui','retention_ui','project_files_ui','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui') {
         $p.WaitForExit()
-        if($p.ExitCode){throw "Offline UI test failed, review $dir"}
+        if($p.ExitCode -or !(Test-Path -LiteralPath "$dir/driver.json")){throw "Desktop test failed or did not start, review $dir"}
         return
     }
     while(!$p.HasExited){

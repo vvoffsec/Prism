@@ -521,9 +521,12 @@ pub(super) fn run() {
         let lead = panel::start(&w.core, &batch).unwrap();
         w.core.pump().unwrap();
         w.finish();
+        // The budget is process-local. Do not leave a hosted request eligible
+        // for automatic restart if this disposable profile is opened again.
+        w.core.change(|db| db.queue_hold(&lead, true)).unwrap();
         let db = w.db();
         assert_eq!(recovery::test_sends(), [reader.id.clone()]);
-        assert_eq!(db.job(&lead).unwrap().state, "Queued");
+        assert_eq!(db.job(&lead).unwrap().state, "Held");
         let reply = commands::read_chat(&w.core, &reader.id)
             .unwrap()
             .verified_review(db.job(&reader.id).unwrap())
