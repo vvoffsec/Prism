@@ -42,13 +42,16 @@ fn setup() -> (Db, Job, diff::Snapshot) {
     let snap = diff::Snapshot {
         id: "patch".into(),
         content: "bytes".into(),
-        files: ["a.txt", "b.txt", "c.txt", "d.txt"]
-            .map(|name| diff::File {
-                path: name.into(),
-                patch: format!("+{name}\n"),
-                ..Default::default()
-            })
-            .into(),
+        files: [
+            "a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt", "h.txt", "i.txt",
+            "j.txt",
+        ]
+        .map(|name| diff::File {
+            path: name.into(),
+            patch: format!("+{name}\n"),
+            ..Default::default()
+        })
+        .into(),
     };
     (db, author, snap)
 }
@@ -57,7 +60,7 @@ fn round(db: &Db, j: &Job, s: &diff::Snapshot) -> Result<Batch> {
         db,
         j,
         s,
-        &BTreeSet::from([0, 1, 2, 3]),
+        &(0..s.files.len()).collect(),
         "Check labels.",
         &db.projects[0].reviews.models,
     )
@@ -257,6 +260,91 @@ fn dispatch(tasks: Vec<Item>, enabled: bool) -> (Db, String) {
     });
     auto_queue(&mut d, &id).unwrap();
     (d, id)
+}
+fn pair(first: &str, second: &str) -> Item {
+    Item {
+        title: format!("Align {first} and {second}"),
+        prompt: format!(
+            "Severity: low\nFile: {first}\nFile: {second}\n\nAlign the labels and test both files."
+        ),
+        after: vec![],
+    }
+}
+fn assert_held(db: &Db, id: &str, expected: &[Item]) {
+    let lead = db.job(id).unwrap();
+    assert_eq!(lead.state, "Proposed");
+    assert!(!lead.approved);
+    assert_eq!(
+        serde_json::json!(lead.plan.as_ref().unwrap().tasks),
+        serde_json::json!(expected)
+    );
+}
+#[test]
+fn overlapping_repairs_stay_held_in_every_chain_order() {
+    let chain = [
+        pair("a.txt", "b.txt"),
+        pair("b.txt", "c.txt"),
+        pair("c.txt", "d.txt"),
+    ];
+    let mut high = pair("e.txt", "f.txt");
+    high.prompt = high.prompt.replace("low", "high");
+    let rename = |label: &str| Item {
+        title: format!("Use {label}"),
+        prompt: format!(
+            "Severity: medium\nFile: h.txt\n\nChange the label to {label} and test it."
+        ),
+        after: vec![],
+    };
+    for [a, b, c] in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let held = vec![
+            chain[a].clone(),
+            rename("Pear"),
+            pair("g.txt", "f.txt"),
+            chain[b].clone(),
+            high.clone(),
+            rename("Plum"),
+            chain[c].clone(),
+        ];
+        let mut tasks = held.clone();
+        tasks.insert(3, pair("i.txt", "j.txt"));
+        let (db, id) = dispatch(tasks, true);
+        let fixes: Vec<_> = db.jobs.iter().filter(|j| j.parent == id).collect();
+        assert_eq!(fixes.len(), 1, "chain order {a}, {b}, {c}");
+        assert_eq!(fixes[0].state, "Queued");
+        assert_eq!(fixes[0].fix_paths, ["i.txt", "j.txt"]);
+        assert_held(&db, &id, &held);
+    }
+}
+#[test]
+fn independent_repairs_stop_at_four_and_a_late_dependency_holds_the_whole_plan() {
+    let paths = [
+        ("a.txt", "b.txt"),
+        ("c.txt", "d.txt"),
+        ("e.txt", "f.txt"),
+        ("g.txt", "h.txt"),
+        ("i.txt", "j.txt"),
+    ];
+    let mut tasks = paths.map(|(a, b)| pair(a, b)).to_vec();
+    let (db, id) = dispatch(tasks.clone(), true);
+    let fixes: Vec<_> = db.jobs.iter().filter(|j| j.parent == id).collect();
+    assert_eq!(fixes.len(), 4);
+    for (fix, (a, b)) in fixes.iter().zip(paths) {
+        assert_eq!(fix.state, "Queued");
+        assert_eq!(fix.fix_paths, [a, b]);
+    }
+    assert_held(&db, &id, &tasks[4..]);
+
+    tasks[4].after.push(0);
+    let (db, id) = dispatch(tasks.clone(), true);
+    assert!(db.jobs.iter().all(|j| j.parent != id));
+    assert_held(&db, &id, &tasks);
 }
 #[test]
 fn revoking_auto_fixes_during_startup_blocks_the_first_prompt() {
