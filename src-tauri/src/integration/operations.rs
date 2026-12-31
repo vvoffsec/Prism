@@ -95,6 +95,7 @@ mod native {
                 checkout: None,
                 conflict: None,
                 check: None,
+                publication: None,
                 decisions: Default::default(),
                 detail: String::new(),
             })
@@ -144,23 +145,48 @@ mod native {
         })
     }
 
+    pub(crate) fn available<'a>(
+        db: &'a Db,
+        active: &std::collections::HashMap<String, chat::Control>,
+        id: &str,
+        expected: u64,
+    ) -> Result<&'a Candidate> {
+        let c = db.candidates.get(id).ok_or("Missing integration.")?;
+        if c.id != id
+            || c.revision != expected
+            || c.intent.is_some()
+            || active.contains_key(id)
+            || db.integrating.contains_key(id)
+            || db.installing.as_deref() == Some("Prism")
+        {
+            return Err("Integration changed or busy. Check the current attempt.".into());
+        }
+        db.check_slot(db.project(&c.project)?)?;
+        for job in c.events.keys() {
+            db.ensure_source_free(job)?;
+            if active.contains_key(job) {
+                return Err("A source task is still finishing.".into());
+            }
+        }
+        Ok(c)
+    }
+
     // Admission only. The caller does the work without any of these locks
     // and must pass this operation's saved intent back to finish.
     pub fn start(core: &Host, id: &str, expected: u64, op: Operation) -> Result<()> {
         let _queue = core.queue.lock().map_err(err)?;
-        // Exclude an already-started checkout removal, inspection or reply.
         let _git = core.git.lock().map_err(err)?;
         let mut active = core.active.lock().map_err(err)?;
         core.change(|db| {
-            let c = db.candidates.get(id).ok_or("Missing integration.")?;
-            if c.id != id
-                || c.revision != expected
-                || c.intent.is_some()
-                || active.contains_key(id)
-                || db.integrating.contains_key(id)
-                || db.installing.as_deref() == Some("Prism")
+            let c = available(db, &active, id, expected)?;
+            if op == Operation::Remove
+                && c.publication.as_ref().is_some_and(|p| {
+                    p.shared || p.outcome != super::super::publish::Outcome::Absent
+                })
             {
-                return Err("Integration changed or busy. Check the current attempt.".into());
+                return Err(
+                    "Retain the checkout for inspection of shared or uncertain work.".into(),
+                );
             }
             let phase = match (&op, c.phase) {
                 (Operation::Capture, Phase::Selected) => Phase::Capturing,
@@ -180,14 +206,7 @@ mod native {
                 }
                 _ => return Err("Integration is not ready for this operation.".into()),
             };
-            db.check_slot(db.project(&c.project)?)?;
             c.validate_sources(db)?;
-            for job in c.events.keys() {
-                db.ensure_source_free(job)?;
-                if active.contains_key(job) {
-                    return Err("A source task is still finishing.".into());
-                }
-            }
             let token = state::id();
             db.integrating.insert(id.into(), token.clone());
             let c = db.candidates.get_mut(id).unwrap();

@@ -16,6 +16,7 @@ pub mod github;
 #[cfg(not(feature = "webview"))]
 pub mod merge;
 pub mod operations;
+pub mod publish;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
@@ -103,6 +104,8 @@ pub struct Candidate {
     pub conflict: Option<Conflict>,
     #[serde(default)]
     pub check: Option<checks::CheckResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<Box<publish::Receipt>>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub decisions: std::collections::BTreeMap<usize, findings::Decision>,
     pub detail: String,

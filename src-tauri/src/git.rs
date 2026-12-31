@@ -23,7 +23,7 @@ pub fn hidden(exe: impl AsRef<Path>) -> Command {
     cmd.creation_flags(0x08000000);
     cmd
 }
-fn command(repo: &Path) -> Result<Command> {
+pub(crate) fn transport(repo: &Path) -> Result<Command> {
     let mut cmd = hidden(binary("git")?);
     for key in [
         "GIT_DIR",
@@ -36,8 +36,12 @@ fn command(repo: &Path) -> Result<Command> {
     }
     cmd.current_dir(repo)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(["-c", "core.hooksPath=NUL", "-c", "core.fsmonitor=false"]);
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    Ok(cmd)
+}
+fn command(repo: &Path) -> Result<Command> {
+    let mut cmd = transport(repo)?;
+    cmd.args(["-c", "core.hooksPath=NUL", "-c", "core.fsmonitor=false"]);
     Ok(cmd)
 }
 pub(crate) fn run(repo: &Path, args: &[&str]) -> Result<String> {

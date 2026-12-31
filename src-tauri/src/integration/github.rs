@@ -22,11 +22,7 @@ const BAD_REMOTE: &str =
 const UNVERIFIED: &str =
     "Could not verify GitHub. Check the installed GitHub CLI, signed-in account and repository access.";
 
-#[derive(Clone, PartialEq, Eq)]
-pub struct Target {
-    pub remote: String,
-    pub branch: String,
-}
+pub use super::publish::{Destination, Step, Target};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Draft {
@@ -65,23 +61,6 @@ impl Draft {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Step {
-    Push,
-    OpenDraft,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub struct Destination {
-    pub host: String,
-    pub account: String,
-    pub account_id: String,
-    pub repository: String,
-    pub repository_id: String,
-    pub fetch: String,
-    pub push: String,
-}
-
 // Keep full patches and editable text out of the database. No mutable
 // references escape, including through a cloned confirmation in the UI.
 #[derive(Clone, PartialEq)]
@@ -111,6 +90,14 @@ impl std::ops::Deref for Publication {
 }
 
 impl Publication {
+    pub(super) fn current_readers(&self, db: &crate::state::Db) -> bool {
+        db.jobs
+            .iter()
+            .filter(|j| j.review.is_some() && self.candidate.events.contains_key(&j.parent))
+            .map(|j| (&j.id, j.event))
+            .eq(self.readers.iter().map(|(id, event)| (id, *event)))
+    }
+
     pub fn matches(&self, target: &Target, draft: &Draft) -> bool {
         &self.target == target && &self.draft == draft
     }
@@ -118,12 +105,36 @@ impl Publication {
 
 pub(crate) trait Transport {
     fn gh(&self, args: &[&str], stop: &AtomicBool) -> Result<Vec<u8>>;
+    fn push(
+        &self,
+        _root: &std::path::Path,
+        _url: &str,
+        _branch: &str,
+        _oid: &str,
+        _stop: &AtomicBool,
+    ) -> Result<()> {
+        Err("Push unavailable.".into())
+    }
 }
 
 pub(crate) struct Installed;
 
 impl Transport for Installed {
+    fn push(
+        &self,
+        root: &std::path::Path,
+        url: &str,
+        branch: &str,
+        oid: &str,
+        stop: &AtomicBool,
+    ) -> Result<()> {
+        repository(url)?;
+        super::publish::send(root, url, branch, oid, stop)
+    }
     fn gh(&self, args: &[&str], stop: &AtomicBool) -> Result<Vec<u8>> {
+        if cfg!(test) {
+            return Err(UNVERIFIED.into());
+        }
         let mut cmd = git::hidden(updates::gh().map_err(|_| UNVERIFIED)?);
         cmd.env("GH_HOST", HOST)
             .env("GH_PROMPT_DISABLED", "1")
@@ -213,6 +224,26 @@ pub(crate) fn urls(g: Git, remote: &str) -> Result<(String, String)> {
     };
     exact(&["remote", "get-url", "--all", remote], &fetch)?;
     exact(&["remote", "get-url", "--push", "--all", remote], &push)?;
+    // A URL-specific setting can outrank the command-line default.
+    // Git for Windows also ships overrides for unrelated hosts.
+    if g.bytes(
+        &[
+            "-c",
+            "http.followRedirects=false",
+            "config",
+            "--type=bool",
+            "--get-urlmatch",
+            "http.followRedirects",
+            &push,
+        ],
+        &[],
+        16,
+    )
+    .map_err(|_| BAD_REMOTE)?
+        != b"false\n"
+    {
+        return Err(BAD_REMOTE.into());
+    }
     // A literal URL can itself name a remote. Explicit pushurl can also
     // mask a pushInsteadOf rule that would apply to the literal URL.
     // A zero-byte cap rejects any match without retaining config names.
@@ -222,7 +253,7 @@ pub(crate) fn urls(g: Git, remote: &str) -> Result<(String, String)> {
                 "config",
                 "--name-only",
                 "--get-regexp",
-                r"^remote\.https://|^url\..*\.pushinsteadof$"
+                r"^remote\.https://|^url\..*\.(push)?insteadof$"
             ],
             &[],
             0,
@@ -244,7 +275,7 @@ const QUERY: &str =
     }
 }";
 
-fn matches_ref(value: &Value, branch: &str, oid: &str) -> bool {
+pub(super) fn matches_ref(value: &Value, branch: &str, oid: &str) -> bool {
     value["prefix"] == "refs/heads/"
         && value["name"] == branch
         && value["target"]["__typename"] == "Commit"
@@ -258,16 +289,13 @@ fn field<'a>(object: &'a Value, name: &str) -> Result<&'a str> {
         .ok_or_else(|| UNVERIFIED.into())
 }
 
-fn check_remote(
+pub(super) fn observe(
     transport: &dyn Transport,
     stop: &AtomicBool,
     repo: &str,
     base: &str,
-    base_oid: &str,
     head: &str,
-    head_oid: &str,
-    step: Step,
-) -> Result<(String, String, String)> {
+) -> Result<Value> {
     let (owner, name) = repo.split_once('/').ok_or(BAD_REMOTE)?;
     let args = [
         "api",
@@ -286,7 +314,11 @@ fn check_remote(
         &format!("head=refs/heads/{head}"),
     ];
     let bytes = transport.gh(&args, stop).map_err(|_| UNVERIFIED)?;
-    let response: Value = serde_json::from_slice(&bytes).map_err(|_| UNVERIFIED)?;
+    verified(&bytes, repo)
+}
+
+pub(super) fn verified(bytes: &[u8], repo: &str) -> Result<Value> {
+    let response: Value = serde_json::from_slice(bytes).map_err(|_| UNVERIFIED)?;
     if response.get("errors").is_some() {
         return Err(UNVERIFIED.into());
     }
@@ -310,6 +342,25 @@ fn check_remote(
             "Select the same GitHub repository with write access. Forks are unsupported.".into(),
         );
     }
+    field(remote, "id")?;
+    field(viewer, "id")?;
+    Ok(response)
+}
+
+fn check_remote(
+    transport: &dyn Transport,
+    stop: &AtomicBool,
+    repo: &str,
+    base: &str,
+    base_oid: &str,
+    head: &str,
+    head_oid: &str,
+    step: Step,
+) -> Result<(String, String, String)> {
+    let response = observe(transport, stop, repo, base, head)?;
+    let remote = &response["data"]["repository"];
+    let viewer = &response["data"]["viewer"];
+    let canonical = field(remote, "nameWithOwner")?;
     if !matches_ref(&remote["base"], base, base_oid) {
         return Err(
             "The published original branch is missing or changed. Check the original revision."
@@ -343,7 +394,7 @@ pub fn preview(
         candidate,
         target,
         draft,
-        Step::Push,
+        super::publish::next(candidate)?,
         &Installed,
         &AtomicBool::new(false),
     )
@@ -359,6 +410,9 @@ pub(crate) fn preview_with(
     stop: &AtomicBool,
 ) -> Result<Publication> {
     draft.validate()?;
+    if super::publish::next(c)? != step {
+        return Err("Review the current publication step.".into());
+    }
     let checkout = c.checkout.as_ref().ok_or("Missing combined checkout.")?;
     let author = c.author.as_ref().ok_or("Missing author.")?;
     if !safe(&author.name, 256, false)
@@ -411,7 +465,7 @@ pub(crate) fn preview_with(
             .collect();
         (omissions, readers)
     };
-    Ok(Publication(Arc::new(Details {
+    let publication = Publication(Arc::new(Details {
         candidate: c.clone(),
         step,
         target: target.clone(),
@@ -435,7 +489,9 @@ pub(crate) fn preview_with(
             .collect(),
         omissions,
         readers,
-    })))
+    }));
+    super::publish::check_binding(&publication)?;
+    Ok(publication)
 }
 
 pub fn verify(core: &Core, preview: &Publication, step: Step) -> Result<()> {
@@ -493,7 +549,7 @@ pub(crate) mod integration_destination {
             Ok(self.response.to_string().into_bytes())
         }
     }
-    fn fake(branch: &str, base: &str) -> Fake {
+    pub fn fake(branch: &str, base: &str) -> Fake {
         let response = json!({"data":{
             "viewer":{"login":"vvoffsec","id":"account-1"},
             "repository":{"nameWithOwner":"vvoffsec/Prism","id":"repo-1",
@@ -696,6 +752,7 @@ pub(crate) mod integration_destination {
             ("remote.origin.pushurl", "git@github.com:vvoffsec/Prism"),
             ("remote.origin.url", URL),
             ("remote.origin.mirror", "true"),
+            ("http.https://github.com/.followRedirects", "true"),
             (
                 "url.https://github.com/other/.pushInsteadOf",
                 "https://github.com/vvoffsec/",
