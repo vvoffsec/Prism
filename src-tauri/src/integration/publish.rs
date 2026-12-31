@@ -40,6 +40,14 @@ pub struct PullRequest {
     pub url: String,
     pub state: String,
     pub draft: bool,
+    #[serde(default)]
+    pub base: String,
+    #[serde(default)]
+    pub base_oid: String,
+    #[serde(default)]
+    pub head: String,
+    #[serde(default)]
+    pub head_oid: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +57,10 @@ pub struct Receipt {
     pub base_oid: String,
     pub head: String,
     pub head_oid: String,
+    #[serde(default)]
+    pub observed_base_oid: Option<String>,
+    #[serde(default)]
+    pub observed_head_oid: Option<String>,
     pub step: Step,
     pub outcome: Outcome,
     pub shared: bool,
@@ -69,7 +81,8 @@ mod native {
         core::Core,
         err, git,
         integration::{
-            findings,
+            capture::object_id,
+            checks, findings,
             github::{self, Installed, Publication, Transport},
             operations, Candidate,
         },
@@ -268,22 +281,33 @@ mod native {
                 if node["url"] != url || !matches!(state, "OPEN" | "CLOSED" | "MERGED") {
                     return Err(UNKNOWN.into());
                 }
-                if node["baseRefName"] != r.target.branch
-                    || node["headRefOid"] != r.head_oid
-                    || node["baseRefOid"] != r.base_oid
-                    || found.is_some()
+                if found.is_some()
                     || r.created_url.as_ref().is_some_and(|u| *u != url)
                     || r.pr.as_ref().is_some_and(|p| p.number != number)
                 {
                     divergent = true;
                     continue;
                 }
-                found = Some(PullRequest {
+                let pr = PullRequest {
                     number,
                     url,
                     state: state.into(),
                     draft: node["isDraft"].as_bool().ok_or(UNKNOWN)?,
-                });
+                    base: node["baseRefName"]
+                        .as_str()
+                        .filter(|s| {
+                            !s.is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control)
+                        })
+                        .ok_or(UNKNOWN)?
+                        .into(),
+                    base_oid: object_id(node["baseRefOid"].as_str().ok_or(UNKNOWN)?)?.into(),
+                    head: r.head.clone(),
+                    head_oid: object_id(node["headRefOid"].as_str().ok_or(UNKNOWN)?)?.into(),
+                };
+                divergent |= pr.base != r.target.branch
+                    || pr.head_oid != r.head_oid
+                    || pr.base_oid != r.base_oid;
+                found = Some(pr);
             }
             let info = &page["pageInfo"];
             if !info["hasNextPage"].as_bool().ok_or(UNKNOWN)? {
@@ -295,7 +319,13 @@ mod native {
                         || found.is_none()
                             && (r.created || r.created_url.is_some() || r.pr.is_some())
                     {
-                        (Outcome::Divergent, None)
+                        // Refresh a known PR even if it was subsequently
+                        // closed or retargeted. Do not adopt an ambiguous PR.
+                        let known = found.filter(|p| {
+                            r.pr.as_ref().is_some_and(|old| old.number == p.number)
+                                || r.created_url.as_ref() == Some(&p.url)
+                        });
+                        (Outcome::Divergent, known)
                     } else if found.is_some() {
                         (Outcome::Confirmed, found)
                     } else {
@@ -321,11 +351,22 @@ mod native {
         Err(UNKNOWN.into())
     }
 
+    fn observed_oid(reference: &Value, branch: &str) -> Result<Option<String>> {
+        if reference.is_null() {
+            return Ok(None);
+        }
+        let oid = object_id(reference["target"]["oid"].as_str().ok_or(PAUSED)?)?;
+        if !github::matches_ref(reference, branch, oid) {
+            return Err(PAUSED.into());
+        }
+        Ok(Some(oid.into()))
+    }
+
     // Observe the original and shared refs independently. A moved original
     // must not erase evidence of a successful write.
     fn observe(r: &mut Receipt, transport: &dyn Transport, stop: &AtomicBool) -> Result<Outcome> {
         let pulls = if r.step == Step::OpenDraft {
-            let (outcome, pr) = search(transport, r, stop)?;
+            let (outcome, pr) = search(transport, r, stop).unwrap_or((Outcome::Unknown, None));
             if let Some(pr) = pr {
                 r.pr = Some(pr);
             }
@@ -341,15 +382,16 @@ mod native {
             &r.head,
         )?;
         let repo = remote(&data, &r.destination)?;
-        let head = repo.get("head").ok_or(PAUSED)?;
-        let exact = github::matches_ref(head, &r.head, &r.head_oid);
+        r.observed_head_oid = observed_oid(repo.get("head").ok_or(PAUSED)?, &r.head)?;
+        let exact = r.observed_head_oid.as_ref() == Some(&r.head_oid);
         r.shared |= exact;
-        if !github::matches_ref(&repo["base"], &r.target.branch, &r.base_oid) {
+        r.observed_base_oid = observed_oid(repo.get("base").ok_or(PAUSED)?, &r.target.branch)?;
+        if r.observed_base_oid.as_ref() != Some(&r.base_oid) {
             return Ok(Outcome::Divergent);
         }
         if exact {
             Ok(pulls)
-        } else if head.is_null() && !r.shared && r.step == Step::Push {
+        } else if r.observed_head_oid.is_none() && !r.shared && r.step == Step::Push {
             Ok(Outcome::Absent)
         } else {
             Ok(Outcome::Divergent)
@@ -470,6 +512,8 @@ mod native {
                 base_oid: p.base_oid.clone(),
                 head: p.head.clone(),
                 head_oid: p.head_oid.clone(),
+                observed_head_oid: None,
+                observed_base_oid: None,
                 step,
                 outcome: Outcome::Unknown,
                 shared: step == Step::OpenDraft,
@@ -489,32 +533,12 @@ mod native {
                     };
                 }
                 r.outcome = Outcome::Unknown;
-                let g = git::Git::new(&c.root, stop);
-                if github::urls(g, &p.target.remote)?
-                    != (p.destination.fetch.clone(), p.destination.push.clone())
-                {
-                    return Err(CHANGED.into());
-                }
             }
-            // A slow GitHub response can span a local edit. Close the
-            // gap on the tested worktree, including hidden index flags.
-            let checkout = c.checkout.as_ref().ok_or(CHANGED)?;
-            let g = git::Git::new(&checkout.path, stop);
-            if g.text(&["rev-parse", "--verify", "HEAD"])? != p.head_oid
-                || g.text(&["symbolic-ref", "HEAD"])? != format!("refs/heads/{}", p.head)
-                || !g
-                    .text(&[
-                        "status",
-                        "--porcelain",
-                        "-z",
-                        "--ignored",
-                        "--untracked-files=all",
-                        "--ignore-submodules=none",
-                    ])?
-                    .is_empty()
-                || g.text(&["ls-files", "-v", "-z"])?
-                    .split_terminator('\0')
-                    .any(|row| !row.starts_with("H "))
+            // Recheck every live source and the exact registered checkout
+            // after potentially slow GitHub reads, before saving consent.
+            checks::inspect(core, c, stop)?;
+            if github::urls(git::Git::new(&c.root, stop), &p.target.remote)?
+                != (p.destination.fetch.clone(), p.destination.push.clone())
             {
                 return Err(CHANGED.into());
             }
@@ -615,6 +639,7 @@ pub(crate) mod integration_publication {
         pub creates: Mutex<Vec<Vec<String>>>,
         pub pushes: Mutex<usize>,
         pub fail_save: Mutex<Option<PathBuf>>,
+        pub edit_during_read: Mutex<Option<PathBuf>>,
         pub cancel_create: AtomicBool,
     }
 
@@ -630,6 +655,7 @@ pub(crate) mod integration_publication {
                 creates: Default::default(),
                 pushes: Default::default(),
                 fail_save: Default::default(),
+                edit_during_read: Default::default(),
                 cancel_create: Default::default(),
             })
         }
@@ -684,6 +710,9 @@ pub(crate) mod integration_publication {
                 return Ok(b"https://github.com/vvoffsec/Prism/pull/17\n".to_vec());
             }
             assert!(args.starts_with(&["api", "graphql"]));
+            if let Some(path) = self.edit_during_read.lock().unwrap().take() {
+                fs::write(path, "module.exports=42\n").map_err(err)?;
+            }
             let mut response = self.response.lock().unwrap().clone();
             if args.iter().any(|s| s.contains("pullRequests(")) {
                 let pages = self.pages.lock().unwrap();
@@ -699,6 +728,56 @@ pub(crate) mod integration_publication {
             }
             Ok(response.to_string().into_bytes())
         }
+    }
+
+    #[test]
+    fn integration_publication_bounded_push_stops_a_blocking_hook() -> Result<()> {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+        let dir = tempfile::tempdir().map_err(err)?;
+        let repo = dir.path();
+        git::run(repo, &["init"])?;
+        git::run(
+            repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "test",
+            ],
+        )?;
+        let oid = git::head(repo)?;
+        let bare = repo.join("protected.git");
+        git::run(repo, &["init", "--bare", git::path(&bare)?])?;
+        fs::write(
+            repo.join(".git/hooks/pre-push"),
+            "#!/bin/sh\necho started > hook-started\nsleep 2\necho leaked > hook-survived\n",
+        )
+        .map_err(err)?;
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let push = scope.spawn(|| send(repo, git::path(&bare)?, "test", &oid, &stop));
+            let start = Instant::now();
+            while !repo.join("hook-started").exists()
+                && !push.is_finished()
+                && start.elapsed() < Duration::from_secs(15)
+            {
+                thread::sleep(Duration::from_millis(20));
+            }
+            stop.store(true, Ordering::Release);
+            assert!(push.join().unwrap().is_err());
+        });
+        assert!(repo.join("hook-started").exists());
+        thread::sleep(Duration::from_millis(2600));
+        assert!(!repo.join("hook-survived").exists());
+        assert!(git::run(&bare, &["for-each-ref"])?.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -778,6 +857,13 @@ pub(crate) mod integration_publication {
             git::run(path, &["update-index", &format!("--no-{flag}"), "left.cjs"])?;
         }
         assert_eq!(*fake.pushes.lock().unwrap(), 0);
+        let worker = f.wt(0).join("left.cjs");
+        let original = fs::read(&worker).map_err(err)?;
+        *fake.edit_during_read.lock().unwrap() = Some(worker.clone());
+        let reason = push().err().expect("worker edit during verification");
+        assert!(reason.contains(&f.workers[0]), "{reason}");
+        assert_eq!(*fake.pushes.lock().unwrap(), 0);
+        fs::write(&worker, &original).map_err(err)?;
         let backup = core.dir.join("state.previous.json");
         fs::remove_file(&backup).map_err(err)?;
         fs::create_dir(&backup).map_err(err)?;
@@ -800,6 +886,13 @@ pub(crate) mod integration_publication {
         change_base(&"d".repeat(40));
         assert_eq!(check()?, Outcome::Divergent);
         assert!(saved().publication.as_ref().unwrap().shared);
+        let drift = Db::open(&core.dir)?.candidates[&c.id]
+            .publication
+            .clone()
+            .unwrap();
+        assert_eq!(drift.observed_base_oid, Some("d".repeat(40)));
+        assert_eq!(drift.observed_head_oid.as_ref(), Some(&p.head_oid));
+        assert_eq!(drift.base_oid, c.base);
         assert!(preview(Step::OpenDraft).is_err());
         assert!(fake.creates.lock().unwrap().is_empty());
         change_base(&c.base);
@@ -813,6 +906,25 @@ pub(crate) mod integration_publication {
         other["headRepository"]["nameWithOwner"] = json!("another/Prism");
         let first = page(json!([other]), 2, true);
         let interrupted = preview(Step::OpenDraft)?;
+        *fake.edit_during_read.lock().unwrap() = Some(worker.clone());
+        let reason = write_with(core, &interrupted, Step::OpenDraft, &fake, &RUN)
+            .err()
+            .expect("worker edit during PR verification");
+        assert!(reason.contains(&f.workers[0]), "{reason}");
+        assert!(fake.creates.lock().unwrap().is_empty());
+        fs::write(&worker, &original).map_err(err)?;
+
+        // Split the existing-PR case from the lost-response case using
+        // the same disposable checkout and approved pre-create state.
+        let before_existing = core.db.lock().unwrap().clone();
+        pages(vec![
+            first.clone(),
+            page(json!([fake.pr("CLOSED")]), 2, false),
+        ]);
+        let existing = write_with(core, &interrupted, Step::OpenDraft, &fake, &RUN)?;
+        assert_eq!(existing.pr.unwrap().state, "CLOSED");
+        assert!(fake.creates.lock().unwrap().is_empty());
+        *core.db.lock().unwrap() = before_existing;
         pages(vec![first.clone()]);
         assert!(write_with(core, &interrupted, Step::OpenDraft, &fake, &RUN).is_err());
         assert_eq!(saved().publication.unwrap().outcome, Outcome::Unknown);
@@ -866,6 +978,18 @@ pub(crate) mod integration_publication {
             ]
         );
         drop(calls);
+        let mut retargeted = fake.pr("CLOSED");
+        retargeted["baseRefName"] = json!("other");
+        retargeted["baseRefOid"] = json!("b".repeat(40));
+        pages(vec![page(json!([retargeted]), 1, false)]);
+        assert_eq!(check()?, Outcome::Divergent);
+        *core.db.lock().unwrap() = Db::open(&core.dir)?;
+        let observed = saved().publication.unwrap();
+        assert_eq!(observed.pr.as_ref().unwrap().state, "CLOSED");
+        assert_eq!(observed.pr.as_ref().unwrap().base, "other");
+        assert_eq!(observed.pr.as_ref().unwrap().base_oid, "b".repeat(40));
+        assert_eq!(observed.base_oid, c.base);
+        assert!(next(&saved()).is_err());
         pages(vec![first.clone()]);
         assert_eq!(check()?, Outcome::Unknown);
         pages(vec![page(json!([]), 1, false)]);

@@ -1,4 +1,5 @@
-//! Narrow Win32 interface to file operations on pinned handles.
+//! Narrow Win32 interfaces to files and processes on pinned handles.
+pub mod process;
 use std::{fs::File, io, mem::size_of_val, os::windows::io::AsRawHandle};
 use windows_sys::Win32::Storage::FileSystem::{
     FileDispositionInfo, FileStreamInfo, GetFileInformationByHandleEx, SetFileInformationByHandle,

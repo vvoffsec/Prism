@@ -114,32 +114,47 @@ impl<'a> Git<'a> {
                 "core.untrackedCache=false",
             ])
             .args(args);
-        bounded(cmd, input, cap, self.stop)
+        run_bounded(cmd, input, cap, self.stop, false)
     }
 }
 
 // Both Git and the installed GitHub CLI need cancellable, capped pipes.
 // Command construction stays separate. Only local reads override hooks.
 pub(crate) fn bounded(
-    mut cmd: Command,
+    cmd: Command,
     input: &[u8],
     cap: usize,
     stop: &AtomicBool,
 ) -> Result<(i32, Vec<u8>)> {
+    run_bounded(cmd, input, cap, stop, true)
+}
+
+fn run_bounded(
+    mut cmd: Command,
+    input: &[u8],
+    cap: usize,
+    stop: &AtomicBool,
+    publication: bool,
+) -> Result<(i32, Vec<u8>)> {
     if stop.load(Ordering::Acquire) {
         return Err("Operation cancelled.".into());
     }
-    let mut child = crate::runner::Managed(
-        cmd.stdin(if input.is_empty() {
-            Stdio::null()
-        } else {
-            Stdio::piped()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(err)?,
-    );
+    cmd.stdin(if input.is_empty() {
+        Stdio::null()
+    } else {
+        Stdio::piped()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    // Hold the private job until every exit path, including timeout and
+    // cancellation. Local read helpers still use the ordinary spawn path.
+    let (child, _job) = if publication {
+        let (child, job) = prism_disposition::process::spawn(&mut cmd).map_err(err)?;
+        (child, Some(job))
+    } else {
+        (cmd.spawn().map_err(err)?, None)
+    };
+    let mut child = crate::runner::Managed(child);
     let write = child.0.stdin.take().map(|mut stdin| {
         let input = input.to_vec();
         thread::spawn(move || stdin.write_all(&input))
