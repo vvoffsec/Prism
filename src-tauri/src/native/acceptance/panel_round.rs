@@ -13,7 +13,15 @@ const CRITERIA: &str = "Check two independent, low-severity spelling issues. \
     apple.txt must contain exactly apple and one LF (fix:spell-apple). \
     banana.txt must contain exactly banana and one LF (fix:spell-banana). \
     Use these exact decisions for the respective corrections. After the ballot write one short line \
-    per incorrect file in the form 'low path:1 replace ACTUAL with EXPECTED'. No tools. /no_think";
+    per incorrect file in the form 'low path:1 replace ACTUAL with EXPECTED'. No tools.";
+
+fn spelling_criteria() -> String {
+    format!(
+        "{CRITERIA}\n\nReview body format (plain text only, no JSON objects or Markdown). \
+        Example for a different file with a misspelling:\nlow peach.txt:1 replace pech with peach\n\
+        Use this exact line format for the actual errors in the patch. /no_think"
+    )
+}
 
 mod stress;
 
@@ -95,7 +103,7 @@ fn launch(w: &mut Window, author: &Job, local: &Route, paths: &[&str], criteria:
     {
         assert!(preview.contains(text), "Missing {text}");
     }
-    if criteria == CRITERIA {
+    if criteria.starts_with(CRITERIA) {
         assert!(preview.contains("+aple") && preview.contains("+bananna"));
     } else {
         for (file, _) in stress::FILES {
@@ -273,7 +281,7 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
         } else {
             review_body(&answer, &round.ballots[id]).to_lowercase()
         };
-        if criteria != CRITERIA {
+        if !criteria.starts_with(CRITERIA) {
             stress::check_answer(&answer, opposed);
             continue;
         }
@@ -285,7 +293,7 @@ fn check_reviews(w: &Window, author: &Job, local: &Route, db: &Db, paths: &[&str
         serde_json::from_str(synthesis.lines().nth(1).unwrap()).unwrap();
     let plan = lead.plan.as_ref().unwrap();
     println!("Combined review: {}", plan.reply);
-    if criteria != CRITERIA {
+    if !criteria.starts_with(CRITERIA) {
         assert_eq!(
             packet["requires_approval"],
             serde_json::json!(["priority.cjs"])
@@ -454,7 +462,7 @@ pub(super) fn run() {
     let criteria = if stress {
         stress::criteria(mode.as_deref() == Ok("opposed"))
     } else {
-        CRITERIA.into()
+        spelling_criteria()
     };
     assert!(std::env::var_os("PRISM_QA_CONTINUE").is_none());
     assert_eq!(CLAUDE, "claude-haiku-5-5");
@@ -511,7 +519,7 @@ pub(super) fn run() {
             &author,
             &snapshot,
             &[0, 1].into(),
-            CRITERIA,
+            &criteria,
             &[local.fingerprint.clone().unwrap()],
         )
         .unwrap();
