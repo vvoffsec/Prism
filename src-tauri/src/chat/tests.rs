@@ -1,6 +1,126 @@
 use super::*;
 use crate::state::{Db, Route};
 
+fn panel_chat() -> (Job, Chat) {
+    let job = Job {
+        id: state::id(),
+        parent: state::id(),
+        prompt: "π".repeat(48 * 1024),
+        base: "initial".into(),
+        review: Some(crate::review::Record {
+            round: state::id(),
+            snapshot: "snapshot".into(),
+            files: vec!["a.rs".into()],
+            ..Default::default()
+        }),
+        route: Route {
+            model: "gpt-6-luna".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut chat = Chat::default();
+    chat.put("packet", "user", &job.prompt, "", "completed");
+    chat.put("reply", "assistant", "No issues.", "", "completed");
+    (job, chat)
+}
+
+#[test]
+fn panel_receipt_survives_save_and_binds_the_dispatched_packet_and_actual_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("chat.json");
+    let (mut job, mut chat) = panel_chat();
+    let session = state::id();
+    chat.finish(&file, &job, Some(&session), Ok(())).unwrap();
+    let saved = Chat::load(&file).unwrap();
+    assert!(saved.verified_review(&job).is_err());
+    job.session = Some(session);
+    assert_eq!(saved.verified_review(&job).unwrap(), "No issues.");
+
+    let edits: &[fn(&mut Job)] = &[
+        |j| j.id = state::id(),
+        |j| j.parent = state::id(),
+        |j| j.session = Some(state::id()),
+        |j| j.prompt.push('!'),
+        |j| j.route.model = "different".into(),
+        |j| j.route.local = true,
+        |j| j.base.push('!'),
+        |j| j.review.as_mut().unwrap().snapshot.push('!'),
+        |j| j.review.as_mut().unwrap().files.push("b.rs".into()),
+        |j| j.review.as_mut().unwrap().round = state::id(),
+    ];
+    for edit in edits {
+        let mut changed = job.clone();
+        edit(&mut changed);
+        assert!(saved.verified_review(&changed).is_err());
+    }
+}
+
+#[test]
+fn panel_receipt_rejects_unmarked_forged_or_changed_history() {
+    let (mut job, mut chat) = panel_chat();
+    job.session = Some(state::id());
+    let legacy: Chat = serde_json::from_value(serde_json::to_value(&chat).unwrap()).unwrap();
+    assert!(legacy.verified_review(&job).is_err());
+    chat.completion = Some("0".repeat(64));
+    assert!(chat.verified_review(&job).is_err());
+    chat.mark_test_review(&job).unwrap();
+    let mut altered = chat.clone();
+    altered.entries[1].text.push('!');
+    assert!(altered.verified_review(&job).is_err());
+    chat.entries[0].at += 1;
+    assert!(chat.verified_review(&job).is_err());
+}
+
+#[test]
+fn panel_receipt_requires_complete_text_only_output_for_exactly_one_packet() {
+    let (mut job, chat) = panel_chat();
+    job.session = Some(state::id());
+    let edits: &[fn(&mut Chat)] = &[
+        |c| c.cut = true,
+        |c| c.entries.truncate(1),
+        |c| c.entries[0].text.push('!'),
+        |c| c.entries[1].text = "  ".into(),
+        |c| c.entries[1].text = "x".repeat(24_001),
+        |c| c.put("extra", "user", "another packet", "", "completed"),
+        |c| c.put("extra", "assistant", "partial", "", "running"),
+        |c| c.put("extra", "assistant", "partial", "", "incomplete"),
+        |c| c.put("extra", "notice", "failed", "", "failed"),
+        |c| c.put("extra", "command", "cmd", "", "completed"),
+        |c| c.put("extra", "tool", "read", "", "completed"),
+        |c| c.put("extra", "edit", "write", "", "completed"),
+    ];
+    for edit in edits {
+        let mut invalid = chat.clone();
+        edit(&mut invalid);
+        assert!(invalid.mark_test_review(&job).is_err());
+        assert!(invalid.verified_review(&job).is_err());
+    }
+}
+
+#[test]
+fn only_successful_panel_turns_receive_a_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("chat.json");
+    let (mut job, mut chat) = panel_chat();
+    let session = state::id();
+    let stopped = Err("Stopped.".to_string());
+    assert_eq!(
+        chat.finish(&file, &job, Some(&session), stopped.clone()),
+        stopped
+    );
+    assert!(Chat::load(&file).unwrap().completion.is_none());
+    let (_, mut chat) = panel_chat();
+    assert!(chat.finish(&file, &job, None, Ok(())).is_err());
+    assert!(Chat::load(&file).unwrap().completion.is_none());
+    for review in [Some(Default::default()), None] {
+        job.review = review;
+        let (_, mut chat) = panel_chat();
+        chat.finish(&file, &job, Some(&session), Ok(())).unwrap();
+        assert!(Chat::load(&file).unwrap().completion.is_none());
+    }
+}
+
 #[test]
 fn codex_worker_temp_is_private_and_preserves_scratch() {
     let home = tempfile::tempdir().unwrap();

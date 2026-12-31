@@ -63,6 +63,8 @@ pub struct Chat {
     #[serde(skip_deserializing)]
     pub(crate) requests: Vec<Request>,
     pub(crate) cut: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completion: Option<String>,
 }
 impl Chat {
     pub fn review_reply(&self) -> String {
@@ -72,6 +74,92 @@ impl Chat {
             .map(|x| x.text.as_str())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    // Bind the exact dispatched packet and saved transcript to the CLI session.
+    // This detects stale or mixed local records, not a malicious profile writer.
+    fn review_stamp(&self, job: &Job, session: Option<&str>) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let review = job
+            .review
+            .as_ref()
+            .filter(|r| !r.round.is_empty())
+            .ok_or("Missing review round.")?;
+        let session = session
+            .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+            .ok_or("Missing review session.")?;
+        let (packet, replies) = self.entries.split_first().ok_or("Missing review packet.")?;
+        if self.cut
+            || !self.requests.is_empty()
+            || packet.kind != "user"
+            || packet.status != "completed"
+            || packet.text != job.prompt
+            || replies.is_empty()
+            || replies.iter().any(|e| {
+                e.kind != "assistant" || e.status != "completed" || e.text.trim().is_empty()
+            })
+            || self.review_reply().len() > 24_000
+        {
+            return Err(
+                "Expected a complete, text-only review of the original packet within 24 KB.".into(),
+            );
+        }
+        let mut hash = Sha256::new();
+        serde_json::to_writer(
+            &mut hash,
+            &(
+                &job.id,
+                &job.project,
+                &review.round,
+                &job.prompt,
+                &job.route,
+                &job.parent,
+                &job.base,
+                &review.snapshot,
+                &review.files,
+                session,
+                &self.entries,
+            ),
+        )
+        .map_err(err)?;
+        Ok(format!("{:x}", hash.finalize()))
+    }
+
+    pub(crate) fn verified_review(&self, job: &Job) -> Result<String> {
+        let saved = self
+            .completion
+            .as_ref()
+            .ok_or("Missing review completion record.")?;
+        if saved != &self.review_stamp(job, job.session.as_deref())? {
+            return Err("Review session, packet or reply changed.".into());
+        }
+        Ok(self.review_reply())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_test_review(&mut self, job: &Job) -> Result<()> {
+        self.completion = Some(self.review_stamp(job, job.session.as_deref())?);
+        Ok(())
+    }
+
+    fn finish(
+        &mut self,
+        file: &Path,
+        job: &Job,
+        session: Option<&str>,
+        outcome: Result<()>,
+    ) -> Result<()> {
+        let outcome = outcome.and_then(|()| {
+            if job.review.as_ref().is_some_and(|r| !r.round.is_empty()) {
+                self.completion = Some(self.review_stamp(job, session)?);
+            }
+            Ok(())
+        });
+        if let Err(ref message) = outcome {
+            self.put(&state::id(), "notice", message, "", "failed")
+        }
+        self.save(file)?;
+        outcome
     }
 
     pub fn load(file: &Path) -> Result<Self> {
@@ -119,10 +207,13 @@ impl Chat {
         }
     }
     fn put(&mut self, id: &str, kind: &str, text: &str, detail: &str, status: &str) {
+        self.completion = None;
+        // A review packet can be 96 KiB. Keep the whole input for comparison.
+        let limit = if kind == "user" { MAX_CHAT } else { MAX_TEXT };
         let entry = Entry {
             id: id.into(),
             kind: kind.into(),
-            text: clipped(text, MAX_TEXT),
+            text: clipped(text, limit),
             detail: clipped(detail, MAX_TEXT),
             status: status.into(),
             at: state::now(),
@@ -861,12 +952,18 @@ pub fn worker(
     } else {
         vendors::worker(core, job, dir, &pipes, observation)
     };
-    let mut log = pipes.chat.lock().map_err(err)?;
-    if let Err(ref message) = outcome {
-        log.put(&state::id(), "notice", message, "", "failed")
-    }
-    log.save(&file)?;
-    drop(log);
+    // The worker started with no session. Both adapters bind the returned ID in
+    // the database before finishing. Read it before taking the chat lock.
+    let session = if outcome.is_ok() && job.review.is_some() {
+        core.db.lock().map_err(err)?.job(&job.id)?.session.clone()
+    } else {
+        None
+    };
+    let outcome = pipes
+        .chat
+        .lock()
+        .map_err(err)?
+        .finish(&file, job, session.as_deref(), outcome);
     let _ = core.app.emit("chat", &job.id);
     outcome
 }
