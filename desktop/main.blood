@@ -509,7 +509,7 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
     let key = s.rows[i+2]
     let value = s.rows[i+3]
     let area = s.rows[i]
-    if kind=="composer" || kind=="history" || kind=="modal" || kind=="child" {return}
+    if kind=="composer" || kind=="history" || kind=="modal" || kind=="child" || kind=="integration" {return}
     if kind=="date" || kind=="send" {return}
     if kind=="release" {
         let a=split(value,31)
@@ -591,6 +591,8 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
         }
     } else if kind=="buttons" && area=="prefs" {
         command(mut v,p,key,value,key)
+    } else if kind=="buttons" && key=="combine-close" && area=="heading" {
+        button(mut v,p,key,value,.Click(key.clone()),false)
     } else if kind == "buttons" {
         v.row("controls${i}",ui.Box { h: fixed(30.0), align: .Center, gap: 6.0 }) { mut v =>
             if key=="*reply" {v.spacer("push",.Fill,fixed(1.0))}
@@ -694,11 +696,12 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
 fn zone(mut v: ui.View<Msg>, s: Desktop, p: Palette, name: str) {
     let i = 4u64
     while i < s.rows.len() {
-        if s.rows[i]==name && s.rows[i+1]=="patch-head" {
+        if s.rows[i]==name && patch_kind(s.rows[i+1]) {
             let first=i
+            let summary=s.rows[i+1]=="patch-head"
             while i<s.rows.len() && s.rows[i]==name && patch_kind(s.rows[i+1]) {i+=4}
             let end=i
-            v.col("patch",ui.Box {pad:ui.Insets {top:7.0,left:0.0,right:0.0,bottom:0.0}}) {mut v =>
+            v.col(if summary {"patch"}else{"diff${first}"},ui.Box {pad:ui.Insets {top:if summary {7.0}else{0.0},left:0.0,right:0.0,bottom:0.0}}) {mut v =>
                 let j=first
                 while j<end {
                     patch_row(mut v,p,s,j)
@@ -823,6 +826,9 @@ fn draw(s: Desktop, mut v: ui.View<Msg>) {
     let compose = v.style(ui.Style { bg:.Some(color(p.field)),border_w:1.0,border:.Some(color(p.line)),radius:6.0 })
     v.stack("root",ui.Box {h:.Fill}) {mut v =>
         if tag(s,"modal")==0 {
+            if tag(s,"integration")>0 && !s.nav_open {
+                v.key(.Escape,ui.Mods {},.Click("combine-close"))
+            }
             v.key(.Char { ch: 'k' },ui.Mods {ctrl:true},.Click("panel:commands"))
             v.key(.Char { ch: 'k' },ui.Mods {cmd:true},.Click("panel:commands"))
             v.key(.Char { ch: 'p' },ui.Mods {ctrl:true,shift:true},.Click("panel:commands"))
@@ -924,6 +930,9 @@ pub fn main() -> u8 {
         let light=false
         let scene = ui.Scene.open<Msg>(512,1160.0,720.0)
         let previous = ui.Id.none()
+        let review_focus = ui.Id.none()
+        let review_page = ""
+        let review_scroll = 0.0
         let events = std.buf.filled<ui.engine.HostEvent>(32,ui.engine.HostEvent { kind: 0,mods: 0,a: 0,b: 0,t_ns: 0 })
         loop {
             Wire.frame(win.host_handle())
@@ -965,15 +974,26 @@ pub fn main() -> u8 {
             if count < 0 { return 3 }
             let search_focus = false
             let restore = false
+            let entering = false
+            let returning = false
             let follow = false
             if count > 0 {
                 let old_page = if s.rows.len()>0 {s.rows[3].clone()} else {""}
                 let was_dialog = tag(s,"modal")>0
+                let was_combining = tag(s,"integration")>0
                 // Git may finish during an unrelated click, including a theme
                 // switch. Keep a reader at the bottom pinned through that frame.
                 let waiting_patch = tag(s,"patch-head")>0 && tag(s,"patch-picked")==0 && tag(s,"patch-file")==0
                 let streaming = !s.pending
                 if !receive(mut s,data.view_range(0,count.to_u64())) { return 4 }
+                entering = !was_combining && tag(s,"integration")>0
+                returning = was_combining && tag(s,"integration")==0 && s.rows[3]==review_page
+                if entering {
+                    review_focus = scene.focused()
+                    review_page = old_page.clone()
+                    let feed = ui.key("root").child("page").child("panes").child("document").child("feed${old_page}")
+                    review_scroll = scene.scroll_of(feed)
+                }
                 if (s.rows[2]=="light")!=light {
                     light=!light
                     let _=win.set_theme(if light {.Light}else{.Dark})
@@ -1006,6 +1026,16 @@ pub fn main() -> u8 {
                 if !(kind is ui.engine.FrameKind.Idle) || win.has_pending_submit() {
                     let _ = win.present(mut scene,kind,scene.wants_frame())
                     if restore {ui.dispatch_with(mut scene,mut s,.Focus(previous),draw,on)}
+                    if entering {
+                        let close = ui.key("root").child("page").child("panes").child("document").child("heading").child("combine-close")
+                        ui.dispatch_with(mut scene,mut s,.Focus(close),draw,on)
+                    }
+                    if returning {
+                        ui.dispatch_with(mut scene,mut s,.Focus(review_focus),draw,on)
+                        let feed = ui.key("root").child("page").child("panes").child("document").child("feed${review_page}")
+                        let delta = review_scroll-scene.scroll_of(feed)
+                        if delta!=0.0 {scene.input_with(mut s,.Wheel {x:380.0,y:180.0,dy:delta},draw,on)}
+                    }
                     if search_focus {
                         let input=ui.key("root").child("overlay").child("drawer${s.rows[3]}").child("inputcommand-query").child("command-query")
                         ui.dispatch_with(mut scene,mut s,.Focus(input),draw,on)

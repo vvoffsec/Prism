@@ -8,6 +8,7 @@ pub(super) struct Frame {
     pub inputs: HashMap<String, String>,
     pub decisions: Vec<Decision>,
     pub batch_id: String,
+    pub integration_revision: u64,
     zone: &'static str,
 }
 pub(super) fn clip(s: &str, n: usize) -> String {
@@ -731,6 +732,7 @@ impl Desk {
     pub(super) fn view(&self, core: &Host, db: &Db) -> Result<Frame> {
         let mut f = Frame {
             zone: "meta",
+            integration_revision: db.revision,
             ..Default::default()
         };
         f.emit(
@@ -741,9 +743,13 @@ impl Desk {
                 self.project,
                 self.thread,
                 self.panel,
-                self.changes
-                    .as_ref()
-                    .map_or_else(|| self.page.to_string(), |c| c.key())
+                if let Some(v) = &self.integration {
+                    v.key(&self.confirm)
+                } else {
+                    self.changes
+                        .as_ref()
+                        .map_or_else(|| self.page.to_string(), |c| c.key())
+                }
             ),
         );
         #[cfg(any(test, feature = "live-fixtures"))]
@@ -791,7 +797,13 @@ impl Desk {
             f.text("pending-updates", format!("Updates  {updates}"));
         }
         for (name, stack) in [("back", &self.back), ("forward", &self.forward)] {
-            if !stack.is_empty() && self.panel.is_empty() {
+            if self.panel.is_empty()
+                && (if self.integration.is_some() {
+                    name == "back"
+                } else {
+                    !stack.is_empty()
+                })
+            {
                 f.buttons.insert(name.into());
                 f.emit(name, "", "");
             }
@@ -823,10 +835,17 @@ impl Desk {
                 self.coordinator(&mut f, p, db)?;
             } else {
                 let j = db.job(&self.thread)?;
-                f.button("thread:", "Project brief");
+                if self.integration.is_some() {
+                    f.emit("integration", "", "");
+                    f.button("combine-close", "Back to review");
+                } else {
+                    f.button("thread:", "Project brief");
+                }
                 f.text(
                     "heading",
-                    if j.round.is_some() {
+                    if let Some(v) = &self.integration {
+                        v.title().to_string()
+                    } else if j.round.is_some() {
                         "Combined review".to_string()
                     } else if j.planner {
                         "Plan".to_string()
@@ -835,7 +854,11 @@ impl Desk {
                     },
                 );
                 f.zone = "feed";
-                if let Some(changes) = &self.changes {
+                if self.integration.is_some() {
+                    if let Err(reason) = self.render_integration(&mut f, db) {
+                        f.text("warn", reason);
+                    }
+                } else if let Some(changes) = &self.changes {
                     changes.render(self, &mut f, j, db)?
                 } else {
                     self.job(&mut f, j, db, core)?;
@@ -859,6 +882,12 @@ impl Desk {
                 .map(|j| j.id.as_str())
                 .collect();
             let mut thread = |j: &Job| {
+                if j.candidate.is_some()
+                    && j.id != self.thread
+                    && rounds.contains(j.parent.as_str())
+                {
+                    return;
+                }
                 if j.state == "Answered"
                     && j.id != self.thread
                     && j.review

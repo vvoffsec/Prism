@@ -471,7 +471,14 @@ impl Desk {
         }
     }
     pub(super) fn verdict(&self, f: &mut Frame, j: &Job, r: &Record) {
-        f.text("head", category(r));
+        f.text(
+            "head",
+            if j.candidate.is_some() {
+                "Combined fixes review"
+            } else {
+                category(r)
+            },
+        );
         f.text(
             "note",
             format!(
@@ -481,7 +488,14 @@ impl Desk {
                 stamp(r.created)
             ),
         );
-        f.button(&format!("thread:{}", j.parent), "Original task");
+        f.button(
+            &format!("thread:{}", j.parent),
+            if j.candidate.is_some() {
+                "Combined review"
+            } else {
+                "Original task"
+            },
+        );
         if !r.round.is_empty() {
             f.button(&format!("thread:{}", r.round), "Combined review");
         }
@@ -489,6 +503,8 @@ impl Desk {
             if let Some(at) = r.decided {
                 f.text("good", format!("{} · {}", r.disposition, stamp(at)));
                 f.text("body", &r.findings);
+            } else if j.candidate.is_some() && self.combining.is_some() {
+                f.text("note", "Checking the combined checkout…");
             } else {
                 f.input(
                     self,
@@ -552,6 +568,9 @@ impl Desk {
             let text = self.value(&format!("findings-{}", j.id), "");
             if text.trim().is_empty() || text.len() > 8000 {
                 return Err("Enter findings up to 8,000 bytes.".into());
+            }
+            if j.candidate.is_some() {
+                return self.integration_verdict(core, db, j, text, arg);
             }
             let snap = diff::snapshot(core, &j.parent)?;
             core.change(|d| record_verdict(d, &j.id, &snap.id, text, arg))?;

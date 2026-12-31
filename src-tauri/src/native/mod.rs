@@ -5,6 +5,7 @@ mod capability;
 mod chat_patch;
 #[cfg(feature = "live-fixtures")]
 mod fixture;
+mod integration;
 mod markdown;
 mod review_ui;
 mod view;
@@ -84,6 +85,8 @@ struct Desk {
     forward: Vec<(String, String)>,
     patch: chat_patch::Cache,
     changes: Option<review_ui::Changes>,
+    integration: Option<integration::View>,
+    combining: Option<integration::Pending>,
     project: String,
     thread: String,
     panel: String,
@@ -125,6 +128,7 @@ impl Desk {
         stack.push((current.0.into(), current.1.into()));
     }
     fn navigate(&mut self, project: &str, id: &str) {
+        self.close_integration();
         self.patch = Default::default();
         self.clear_changes();
         self.attachments.clear();
@@ -228,6 +232,10 @@ fn handle(d: &mut Desk, f: &Frame, core: &Host, request: &str) -> Result<()> {
     }
     let changed = f.inputs != edits;
     d.fields.extend(edits);
+    if changed && op == "combine-yes" {
+        d.confirm.clear();
+        return Err("The form changed. Preview again.".into());
+    }
     if let Some((_, _, r)) = &mut d.draft {
         for (i, row) in r.rows.iter_mut().enumerate() {
             if let Some(s) = d.fields.remove(&format!("phrase-{i}")) {
@@ -309,6 +317,7 @@ fn serve(core: &Host, child: &mut std::process::Child) -> Result<()> {
         }
         let dirty = core.app.dirty.swap(false, Ordering::AcqRel);
         if refresh || dirty {
+            desk.receive_integration(core);
             if let Some(s) = core.app.fault.lock().map_err(err)?.take() {
                 desk.message = s
             }

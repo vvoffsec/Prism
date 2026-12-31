@@ -1,3 +1,235 @@
+#[cfg(not(feature = "live-fixtures"))]
+mod integration_view {
+    use super::*;
+    use crate::integration::{capture::integration_capture::Fixture, Phase};
+
+    fn desk(f: &Fixture) -> Desk {
+        let mut d = Desk::default();
+        d.open(&f.core.db.lock().unwrap().projects[0].id, &f.lead);
+        d
+    }
+
+    fn wait(core: &Host, d: &mut Desk) -> Frame {
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while d.combining.is_some() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(25));
+            d.receive_integration(core);
+        }
+        assert!(d.message.is_empty(), "{}", d.message);
+        render(core, d)
+    }
+
+    #[test]
+    fn choose_once_only_in_the_current_round_and_restore_the_review() -> Result<()> {
+        let (_dir, core, mut d) = fixture();
+        let (mut db, lead, _) = crate::review::panel::tests::integration_repairs(true);
+        db.version = 1;
+        d.open(&db.projects[0].id, &lead);
+        db.projects[0].direct = true;
+        assert!(!d.view(&core, &db)?.buttons.contains("combine-open"));
+        db.projects[0].direct = false;
+        let mut newer = db.job(&lead)?.clone();
+        newer.id = id();
+        db.jobs.push(newer);
+        assert!(!d.view(&core, &db)?.buttons.contains("combine-open"));
+        db.jobs.pop();
+        *core.db.lock().unwrap() = db;
+        let draft = format!("reply-{}", d.thread);
+        d.fields.insert(draft.clone(), "unfinished".into());
+        d.expanded.insert("reviewers".into());
+        let before = render(&core, &d);
+        let choose_fixes_count = before.data.matches("Choose fixes").count();
+        assert_eq!(choose_fixes_count, 1);
+        click(&core, &mut d, "combine-open");
+        let blocked = render(&core, &d);
+        assert!(blocked.data.contains("Worklist") && blocked.data.contains("hold"));
+        assert!(!blocked.buttons.contains("combine-push"));
+        assert!(!blocked.buttons.contains("combine-local"));
+        click(&core, &mut d, "back");
+        assert_eq!(render(&core, &d).data, before.data);
+        assert_eq!(d.fields[&draft], "unfinished");
+        Ok(())
+    }
+
+    #[test]
+    fn preview_staged_and_new_files_then_decline_or_combine_without_a_suite() -> Result<()> {
+        let f = Fixture::new(&[&["a.txt"], &["new.txt"]])?;
+        let core = &f.core;
+        let mut d = desk(&f);
+        let jobs = core.db.lock().unwrap().jobs.len();
+        f.write(0, "a.txt", "index version\n");
+        git::run(&f.wt(0), &["add", "a.txt"])?;
+        f.write(0, "a.txt", "working version\n");
+        f.write(1, "new.txt", "addition\n");
+        click(core, &mut d, "combine-open");
+        click(core, &mut d, "combine-preview");
+        let preview = wait(core, &mut d);
+        assert!(!preview.buttons.contains("combine-local"));
+        assert!(preview.data.contains("working file wins"));
+        click(core, &mut d, "combine-file:0:0");
+        let patch = render(core, &d);
+        assert!(patch.data.contains("index version") && patch.data.contains("working version"));
+        click(core, &mut d, "combine-include:1:0");
+        click(core, &mut d, "combine-local");
+        let stale = render(core, &d);
+        core.change(|_| Ok(()))?;
+        assert!(handle(&mut d, &stale, core, &event(&stale, "combine-yes", "", "")).is_err());
+        assert!(d.combining.is_none());
+        click(core, &mut d, "combine-local");
+        click(core, &mut d, "combine-cancel");
+        assert!(!render(core, &d).buttons.contains("combine-yes"));
+        assert!(core
+            .db
+            .lock()
+            .unwrap()
+            .candidates
+            .values()
+            .all(|c| c.checkout.is_none()));
+        click(core, &mut d, "combine-local");
+        click(core, &mut d, "combine-yes");
+        let blocked = wait(core, &mut d);
+        assert!(blocked.data.contains("No project suite"));
+        assert!(!blocked.buttons.contains("combine-tests"));
+        assert!(!blocked.buttons.contains("combine-push"));
+        click(core, &mut d, "combine-close");
+        assert!(d.integration.is_none());
+        assert_eq!(core.db.lock().unwrap().jobs.len(), jobs);
+        assert!(core.active.lock().unwrap().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn conflict_and_stopped_work_never_offer_a_checkout_that_does_not_exist() -> Result<()> {
+        let f = Fixture::new(&[&["a.txt"], &["a.txt"]])?;
+        f.write(0, "a.txt", "one\n");
+        f.write(1, "a.txt", "two\n");
+        let core = &f.core;
+        let mut d = desk(&f);
+        click(core, &mut d, "combine-open");
+        click(core, &mut d, "combine-preview");
+        wait(core, &mut d);
+        click(core, &mut d, "combine-local");
+        click(core, &mut d, "combine-yes");
+        let blocked = wait(core, &mut d);
+        assert!(blocked.data.contains("Conflict"));
+        assert!(!blocked.buttons.contains("combine-remove"));
+        assert!(!blocked.buttons.contains("combine-tests"));
+        assert!(core
+            .db
+            .lock()
+            .unwrap()
+            .candidates
+            .values()
+            .all(|c| c.phase == Phase::Conflict && c.checkout.is_none()));
+        Ok(())
+    }
+
+    #[test]
+    fn verified_partial_result_and_advisory_preview_spend_nothing() -> Result<()> {
+        let (f, c, snap) = crate::review::integration::integration_reader::ready()?;
+        let core = &f.core;
+        let jobs = core.db.lock().unwrap().jobs.len();
+        let mut d = desk(&f);
+        click(core, &mut d, "combine-open");
+        let checked = wait(core, &mut d);
+        assert!(checked.data.contains("Confirmed") && checked.data.contains("Excluded"));
+        assert!(checked.data.contains("Partial") && checked.data.contains("passed"));
+        click(core, &mut d, "combine-tests");
+        let permission = wait(core, &mut d);
+        assert!(
+            permission.data.contains("Windows") && permission.data.contains("--test-reporter=tap")
+        );
+        assert!(permission
+            .data
+            .contains(c.checkout.as_ref().unwrap().path.to_str().unwrap()));
+        click(core, &mut d, "combine-cancel");
+        click(core, &mut d, "combine-review");
+        let frame = render(core, &d);
+        handle(
+            &mut d,
+            &frame,
+            core,
+            &event(&frame, "combine-reader:0", "combine-criteria", "Check both"),
+        )?;
+        let packet = wait(core, &mut d);
+        assert!(packet.data.contains("Advisory") && packet.data.contains("Check both"));
+        click(core, &mut d, "combine-cancel");
+        assert_eq!(core.db.lock().unwrap().jobs.len(), jobs);
+        assert!(core.active.lock().unwrap().is_empty());
+        // Install a synthetic completed answer. No enqueue, scheduler or provider.
+        let mut answer = crate::review::integration::preview(
+            &core.db.lock().unwrap(),
+            &c,
+            &snap,
+            &[0, 1].into(),
+            "Check both",
+            &crate::review::integration::integration_reader::gemini(),
+        )?;
+        answer.state = "Answered".into();
+        answer.approved = true;
+        answer.prompt.clear();
+        answer.attempt.as_mut().unwrap().sent = true;
+        answer.session = Some(id());
+        let key = answer.id.clone();
+        core.change(|db| {
+            db.jobs.push(answer);
+            Ok(())
+        })?;
+        click(core, &mut d, "combine-review");
+        assert_eq!(
+            render(core, &d)
+                .data
+                .matches(&format!("thread:{key}"))
+                .count(),
+            1
+        );
+        click(core, &mut d, &format!("thread:{key}"));
+        let frame = render(core, &d);
+        handle(
+            &mut d,
+            &frame,
+            core,
+            &event(
+                &frame,
+                "review-verdict:Approved",
+                &format!("findings-{key}"),
+                "Checked both files",
+            ),
+        )?;
+        wait(core, &mut d);
+        assert_eq!(
+            core.db
+                .lock()
+                .unwrap()
+                .job(&key)?
+                .review
+                .as_ref()
+                .unwrap()
+                .disposition,
+            "Approved"
+        );
+        click(core, &mut d, "back");
+        click(core, &mut d, "combine-open");
+        let independent = wait(core, &mut d);
+        assert!(independent
+            .data
+            .contains("2 of 2 files independently approved"));
+        core.change(|db| {
+            let c = db.candidates.get_mut(&c.id).unwrap();
+            c.phase = Phase::Stopped;
+            c.detail = "Stopped tests".into();
+            c.revision = db.revision;
+            Ok(())
+        })?;
+        let blocked = render(core, &d);
+        assert!(blocked.data.contains("Stopped tests"));
+        assert!(!blocked.buttons.contains("combine-tests"));
+        assert!(!blocked.buttons.contains("combine-push"));
+        Ok(())
+    }
+}
+
 use super::*;
 fn fixture() -> (tempfile::TempDir, Host, Desk) {
     let dir = tempfile::tempdir().unwrap();

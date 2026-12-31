@@ -286,6 +286,7 @@ impl Frame {
         round: &panel::Round,
         desk: &Desk,
     ) {
+        self.integration_entry(db, j);
         let mut reviewers = Vec::new();
         let mut answered = 0;
         for (index, member) in round.members.iter().enumerate() {

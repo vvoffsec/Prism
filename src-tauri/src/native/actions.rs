@@ -124,6 +124,16 @@ impl Desk {
             self.picker.clear()
         }
         match op {
+            "back" if self.integration.is_some() => self.close_integration(),
+            _ if op.starts_with("combine-") => {
+                if op != "combine-close"
+                    && op != "combine-cancel"
+                    && f.integration_revision != db.revision
+                {
+                    return Err("The review changed. Check the current selection again.".into());
+                }
+                self.integration_action(core, &db, op, arg, &confirm)?
+            }
             _ if op.starts_with("multi-") => {
                 self.review_preferences(core, &db, op, arg, &confirm)?
             }
