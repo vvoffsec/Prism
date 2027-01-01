@@ -143,6 +143,10 @@ try {
   $frames.Enqueue(@($root,$ui))
   & "$PSScriptRoot/sample.ps1" -Seconds 5 -Integration
   Assert-Equal (Import-Csv "$profileDir/load-10.csv")[-1].running 1 'active integration'
+  '{"jobs":[],"candidates":{},"batches":[{"state":"Queued"}]}' | Set-Content "$profileDir/state.json"
+  $frames.Enqueue(@($root,$ui))
+  & "$PSScriptRoot/sample.ps1" -Seconds 5 -Integration
+  Assert-Equal (Import-Csv "$profileDir/load-10.csv")[-1].running 1 'pending verification without a child'
   Write-Host 'Sampler checks passed.'
 } finally {
   $env:LOCALAPPDATA=$original

@@ -41,6 +41,8 @@ try{
     $s.CreateNoWindow=$true
     $s.Environment['PRISM_QA_RUN']=$run
     if($Case -in 'integration_ui','integration_idle'){
+        # Both the legacy suite and the project profile run real Node tests.
+        $null=Get-Command node.exe -CommandType Application -ErrorAction Stop
         # The local receive-pack drops command overrides. Keep inherited hook
         # settings and templates out of both sides of the disposable push.
         $null=$s.Environment.Remove('GIT_CONFIG_PARAMETERS')
@@ -92,6 +94,12 @@ try{
     if ($LocalBallot -or $Case -in 'artifact_ui','completion_ui','cleanup_ui','retention_ui','project_files_ui','ownership_ui','auto_files_ui','file_expiry_ui','panel_ui','integration_ui') {
         $p.WaitForExit()
         if($p.ExitCode -or !(Test-Path -LiteralPath "$dir/driver.json")){throw "Desktop test failed or did not start, review $dir"}
+        if($Case -eq 'integration_ui'){
+            foreach($view in 'trust','failed-light','failed-dark','unsent','decision','passed','recent'){
+                $capture=Get-Item -LiteralPath "$dir/verification-$view.png"
+                if(!$capture.Length){throw "Empty verification capture, review $dir"}
+            }
+        }
         return
     }
     while(!$p.HasExited){

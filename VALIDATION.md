@@ -1,5 +1,35 @@
 # Prism validation
 
+## Phase 4O offline project verification
+
+The [Windows procedure](tests/live/README.md#phase-4o-offline-project-checks-and-combination) separates checks run by the Rust host from tests that open the instrumented Blood window. These results are local. The Windows 2022 and Windows 2025 CI targets remain configured. No remote CI result is claimed.
+
+### Observed without a window
+
+On the Windows x64 checkout based on `b9a20d0`, the release build and instrumented Blood build succeeded with cached dependencies. The focused Orchard regression passed in 173.91 seconds under concurrent load. It used the worker completion trigger and two real Node invocations in separate private directories. A deliberately unavailable fixture flag made the first run fail. A manual retry with the flag available passed on the same worker commit. The regression checked that the failure blocked completion before retry and compared the branch names, revisions, index entries, file bytes and saved jobs, including a previously accepted job. This exercise starts with synthetic completed work and calls no provider.
+
+The deterministic Windows sampler test reproduced a queued verification batch being counted as idle when there was no child process. It passed after adding the batch check to integration sampling. The marker-based report tests cover invalid traces and the strict idle threshold. Measuring the application's working set still requires the open-window test.
+
+### Earlier adapter measurements
+
+These are individual checks on disposable snapshots during development. The harness used the actual discovery and execution adapters with synthetic patch metadata. Timings include the runner's preparation and checks. They do not measure an end-to-end desktop session.
+
+| Check | Source | Elapsed | Observation |
+| --- | --- | ---: | --- |
+| Rust formatting | `f1e0ed7` | 7.625 s | Passed |
+| Rust check with test targets | `f1e0ed7` | 127.934 s | Compiled only, retained private output |
+| Node memory report tests | `f1e0ed7` | 11.529 s | 9 passed |
+| Windows sampler test | `f1e0ed7` | 3.714 s | Passed before the new batch case |
+| Blood package check | `f1e0ed7` | 17.685 s | Passed offline |
+| Native UI-only build | `f1e0ed7` | 41.132 s | Linked from cached packages without launch |
+| Publication Cargo suite | `ba7779b` | 837.831 s | Cold private target, 336 passed, 0 failed, 40 ignored |
+
+The publication suite used locked, offline Cargo. Cleanup retained uncertain output. Stable Rust summaries establish a positive execution count but may lack individual test identities. The separate cached framework exercise used Vitest 3.2.4 and Playwright 1.66.1 with offline npm preparation and two files each. A missing browser produced a setup result. Jest lacked a cached package and had synthetic report coverage only.
+
+### Outstanding desktop evidence
+
+No Phase 4O results are available yet for `panel_ui`, `panel_idle`, `integration_ui` or `integration_idle`. Keyboard behavior, screenshots, restart in the window and idle memory remain unverified. The Phase 4N measurements below belong to the earlier build. For the new idle gate the host writes a UTC marker after verification and cleanup. Sampling includes the Rust host, Blood UI and its console. Require 15 seconds to settle, a full idle minute, at least 30 samples, a mean strictly below 100 MiB, every idle sample below 200 MiB, gaps no larger than three seconds and no activity from the marker onward.
+
 ## Phase 4N offline combination
 
 The [Windows fixtures](tests/live/README.md#phase-4n-offline-combination) ran on 31 December 2026 with Prism 0.1.0, PowerShell 7.7.0, Git 2.48.1.windows.1, Rust and Cargo 1.101.0, Node 22.14.0 and Blood 0.0.27 (UI dependency `635fdfc3`). Both the release desktop and instrumented Blood window built. The four named tests (`panel_ui`, `panel_idle`, `integration_ui` and `integration_idle`) passed. Each used one release Rust test host and its own disposable profile. The integration cases enabled `economy-tests` with a zero-send budget. The fixtures ran locally without provider access, model inference or GitHub authentication.

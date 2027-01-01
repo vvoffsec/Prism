@@ -1,8 +1,8 @@
 # Opt-in desktop validation
 
-## Phase 4N offline combination
+## Phase 4O offline project checks and combination
 
-Use PowerShell 7 on Windows x64 with the repository's Node dependencies, Git for Windows, cached Rust dependencies and Blood toolchain. Allow time for repeated Git checks. Run only the named cases.
+Use PowerShell 7 on Windows x64 with Node 22, the repository's Node dependencies, Git for Windows, cached Rust dependencies and the pinned Blood toolchain and packages. Check the Blood cache before building offline. The fixture build can fetch missing packages and does not accept `-Offline`. Leave at least 2 GiB free on the profile volume. Allow time for repeated Git checks. Run only the named cases.
 
 ```powershell
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
@@ -18,11 +18,21 @@ npm run build
 ./tests/live/acceptance.ps1 -Case integration_idle
 ```
 
+For a focused check without a window, run `cargo test --locked --offline --manifest-path src-tauri/Cargo.toml --bin prism orchard_clean_completion_blocks_until_manual_retry`. It exercises the clean worker completion trigger and verification queue directly. No model, provider or desktop process is required.
+
+### Phase 4N offline combination
+
 Both integration cases accept only `-Case`. The harness selects one exact ignored release test with a zero-send budget and requires a fresh driver receipt. Each run creates a separate directory under `%LOCALAPPDATA%\PrismHybridQA\<run>`. Review replies and worker edits are synthetic. The fixture checks final versus staged content, a two-fix partial result, a four-fix failure, keyboard operation, both themes and a large paged patch. It uses real worktrees and a Node suite. The only pushes target a disposable bare repository. A simulated GitHub CLI reports a moved target and an existing draft after interrupted writes. No real GitHub authentication, model inference or live allowance is needed.
 
 Use the PowerShell launcher for both integration cases. It disables Git hooks in the child environment, and the fixture checks the effective transport setting before any push. Other cases and your Git configuration are unchanged.
 
-The idle case writes `integration-idle.txt` with UTC epoch milliseconds after final Git, suite and simulated transport checks. The host and Blood window stay open. The Windows sampler includes the UI's console in memory. Extra children, a missing UI or pending integration work count as activity. Any provider or engine sample, activity at or after the marker, gaps over three seconds or a short trace fail the report. After 15 seconds settling, the next 60 seconds need at least 30 samples, a mean below 100 MiB and every sample below 200 MiB. Review the matching `processes-<pid>.csv` for active peaks. To replay the report from the repository root with the printed run ID in `$run`, use
+### Project checks and idle measurement
+
+The legacy failure stays in place. Each integration case adds a separate **Orchard** Git project with a previously accepted task, a committed worker and private staged and unstaged edits. The driver approves Node checks and protects `label.txt`. A synthetic worker completion starts a real private Node test while a command preview is open. The test deliberately fails until the harness writes `ready.txt` in the disposable profile, outside the tracked source. This simulates a transient failure without changing the revision or the test. The harness verifies that the old preview expires, edits and keeps an unsent diagnostic draft, then holds a manual rerun at zero slots. Restart must pause that request. The driver cancels it, runs a fresh manual retry and approves the protected change. It checks history, eligibility, job records, branches, index entries and file bytes. It leaves the worker ready for explicit acceptance.
+
+Inspect the run's `verification-*.png` files for readable commands, status and review controls, including both failure themes at 1000 × 660 logical points. The driver uses Tab and Enter for **Recent runs**, Escape to close drawers and scripted button messages for the other verification actions. Screenshots and simulated keyboard events do not test physical key mapping or screen readers.
+
+The idle case writes `integration-idle.txt` with UTC epoch milliseconds after final Git, suite, verification cleanup and simulated transport checks. The host and Blood window stay open. The Windows sampler includes the UI's console in memory. Extra children, a missing UI, a verification batch or pending integration work count as activity. Any provider or engine sample, activity at or after the marker, gaps over three seconds or a short trace fail the report. After 15 seconds settling, the next 60 seconds need at least 30 samples, a mean below 100 MiB and every sample below 200 MiB. Review the matching `processes-<pid>.csv` for active peaks. To replay the report from the repository root with the printed run ID in `$run`, use
 
 ```powershell
 $dir="$env:LOCALAPPDATA/PrismHybridQA/$run"

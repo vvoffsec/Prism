@@ -1,12 +1,13 @@
 //! The only remote writes in this fixture go to bare.git in the QA profile.
 use super::*;
 use crate::{
-    completion::Suite,
+    completion::{self, Suite},
     integration::{
         github::integration_destination::URL, publish::integration_publication::Offline, Candidate,
         Sharing,
     },
     review::panel,
+    verification::{queue::State, state::Status, targets},
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -23,10 +24,11 @@ impl Window {
 
     fn drain(&mut self) -> String {
         let deadline = Instant::now() + Duration::from_secs(300);
-        while self.desk.combining.is_some() {
+        while self.desk.combining.is_some() || self.desk.verifying.is_some() {
             assert!(Instant::now() < deadline, "Integration operation timed out");
             thread::sleep(Duration::from_millis(40));
             self.desk.receive_integration(&self.core);
+            self.desk.receive_verification();
         }
         self.show();
         std::mem::take(&mut self.desk.message)
@@ -419,6 +421,305 @@ fn publish(mut w: Window, c: &Candidate) -> Result<Window> {
     Ok(w)
 }
 
+// The failed four-fix candidate must keep its legacy suite. Use a second
+// project rather than clearing that failure to allow a profile change.
+fn orchard(core: &Host) -> Result<(Project, Job)> {
+    let root = core.dir.join("Orchard");
+    fs::create_dir(&root).map_err(err)?;
+    git::run(&root, &["init", "-q"])?;
+    for (key, value) in [
+        ("user.name", "Fixture"),
+        ("user.email", "fixture@example.invalid"),
+        ("core.autocrlf", "false"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git::run(&root, &["config", key, value])?;
+    }
+    // An explicit external condition lets a real full retry pass on the same
+    // commit. Only the harness writes the flag, inside the disposable profile.
+    let flag = serde_json::to_string(&core.dir.join("ready.txt")).map_err(err)?;
+    let test = format!(
+        r#"const fs = require('node:fs')
+require('node:test')('orchard labels', () => {{
+  require('node:assert')(fs.existsSync({flag}), 'fixture not ready')
+  require('node:assert').equal(fs.readFileSync('label.txt','utf8').trim(), 'plum')
+}})
+"#
+    );
+    fs::write(root.join("package.json"), "{}").map_err(err)?;
+    fs::write(root.join("label.test.cjs"), test).map_err(err)?;
+    fs::write(root.join("label.txt"), "pear\n").map_err(err)?;
+    git::run(
+        &root,
+        &["add", "package.json", "label.test.cjs", "label.txt"],
+    )?;
+    git::run(&root, &["commit", "-qm", "Orchard"])?;
+    let (root, common) = git::identity(&root)?;
+    let p = Project {
+        id: id(),
+        name: "Orchard".into(),
+        head: git::head(&root)?,
+        root,
+        common,
+        limit: 1,
+        suite: Suite::Node,
+        ..Default::default()
+    };
+    let mut worker = Job {
+        id: id(),
+        project: p.id.clone(),
+        base: p.head.clone(),
+        title: "Update orchard labels".into(),
+        state: "Review".into(),
+        route: Route {
+            model: "gpt-6-luna".into(),
+            ..Default::default()
+        },
+        session: Some(id()),
+        sharing: Sharing::NeedsApproval,
+        ..Default::default()
+    };
+    let accepted = Job {
+        id: id(),
+        title: "Original orchard".into(),
+        state: "Accepted".into(),
+        accepted_revision: Some(p.head.clone()),
+        session: None,
+        ..worker.clone()
+    };
+    for job in [&worker, &accepted] {
+        git::add(&p.root, &core.wt(&job.id)?, &job.branch(), &p.head)?;
+    }
+    let wt = core.wt(&worker.id)?;
+    fs::write(wt.join("label.txt"), "plum\n").map_err(err)?;
+    git::run(&wt, &["commit", "-qam", "Update label"])?;
+    worker.evidence = Some(completion::inspect(&p, &worker, &wt)?);
+    fs::write(p.root.join("label.txt"), "staged\n").map_err(err)?;
+    git::run(&p.root, &["add", "label.txt"])?;
+    fs::write(p.root.join("label.txt"), "private\n").map_err(err)?;
+    core.change(|db| {
+        db.projects.push(p.clone());
+        db.jobs.extend([accepted, worker.clone()]);
+        Ok(())
+    })?;
+    Ok((p, worker))
+}
+
+fn orchard_sources(core: &Host, p: &Project) -> Result<Vec<Vec<u8>>> {
+    let db = core.db.lock().unwrap().clone();
+    let mut bytes = vec![serde_json::to_vec(&db.jobs).map_err(err)?];
+    let mut roots = vec![p.root.clone()];
+    for j in db.jobs.iter().filter(|j| j.project == p.id) {
+        let wt = core.wt(&j.id)?;
+        git::verify(&p.root, &wt, &j.branch())?;
+        roots.push(wt);
+    }
+    for root in roots {
+        for args in [
+            &["symbolic-ref", "HEAD"][..],
+            &["rev-parse", "HEAD"],
+            &["ls-files", "--stage", "-v"],
+            &["status", "--porcelain", "--untracked-files=all"],
+        ] {
+            bytes.push(git::run(&root, args)?.into_bytes());
+        }
+        for path in ["label.txt", "label.test.cjs", "package.json"] {
+            bytes.push(fs::read(root.join(path)).map_err(err)?);
+        }
+    }
+    Ok(bytes)
+}
+
+fn settled(core: &Host) {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while !core.active.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "Verification timed out");
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(*core.app.fault.lock().unwrap(), None);
+    let db = core.db.lock().unwrap();
+    assert!(db.verifying.is_empty() && db.batches.is_empty());
+}
+
+fn baseline(core: &Host, job: &Job) {
+    let trigger = targets::Trigger::worker(&core.db.lock().unwrap(), &job.id).unwrap();
+    trigger.dispatch(core, &AtomicBool::new(false));
+    settled(core);
+}
+
+fn check_retry(db: &Db, job: &Job) {
+    let runs = &db.verification[&job.project].records[&job.id].history;
+    assert_eq!(runs.len(), 2);
+    assert!(runs[0].manual && !runs[1].manual);
+    assert_eq!(runs[0].revision, runs[1].revision);
+    assert_eq!(runs[1].results[0].outcome.status, Status::Failed);
+    assert_eq!(runs[0].results[0].outcome.status, Status::Passed);
+    assert_eq!(runs[0].results[0].outcome.passed, 1);
+}
+
+#[test]
+fn orchard_clean_completion_blocks_until_manual_retry() -> Result<()> {
+    use crate::verification::state::{Reason, Target};
+    let temp = tempfile::tempdir().map_err(err)?;
+    let dir = dunce::canonicalize(temp.path()).map_err(err)?;
+    fs::create_dir(dir.join("wt")).map_err(err)?;
+    let core = Window::host(dir.clone(), Db::open(&dir)?);
+    let (p, job) = orchard(&core)?;
+    let before = orchard_sources(&core, &p)?;
+    let stop = AtomicBool::new(false);
+    let scan = targets::Settings::scan(&core, &p.id, None, &stop)?;
+    scan.save(
+        &core,
+        &[".:Node"],
+        Default::default(),
+        &Default::default(),
+        &stop,
+    )?;
+    baseline(&core, &job);
+    let inspect = || targets::inspect(&core, Target::Worker, &job.id, &stop);
+    let failed = inspect()?;
+    assert!(
+        failed.reasons.contains(&Reason::Failed(".:Node".into())),
+        "{:?}",
+        failed.reasons
+    );
+    fs::write(dir.join("ready.txt"), "ready").map_err(err)?;
+    targets::request(
+        &core,
+        &failed,
+        vec![".:Node".into()],
+        false,
+        Default::default(),
+        &stop,
+    )?;
+    settled(&core);
+    let passed = inspect()?;
+    assert!(passed.reasons.is_empty(), "{:?}", passed.reasons);
+    passed.requirements?;
+    check_retry(&core.db.lock().unwrap(), &job);
+    assert!(before == orchard_sources(&core, &p)?);
+    Ok(())
+}
+
+fn verify_project(mut w: Window) -> Result<Window> {
+    let (p, job) = orchard(&w.core)?;
+    let before = orchard_sources(&w.core, &p)?;
+    let project = format!("project:{}", p.id);
+    let thread = format!("thread:{}", job.id);
+    w.click(&project);
+    w.click(&thread);
+    w.click("panel:settings");
+    let scan = w.complete("verify-scan");
+    assert!(scan.data.contains("node --test label.test.cjs"));
+    w.click("verify-group:new");
+    w.send_action(
+        "verify-update",
+        "verify-update",
+        &[
+            ("verify-name", "Orchard labels"),
+            ("verify-paths", "label.txt"),
+            ("verify-keys", ".:Node"),
+        ],
+    );
+    let preview = w.complete("verify-preview");
+    assert!(preview.data.contains("Replaces the previous suite"));
+    assert!(preview.data.contains("Windows permissions") && preview.data.contains("network"));
+    assert!(preview.data.contains(&job.id));
+    w.drive("", "verification-trust");
+    w.complete("verify-save");
+    settled(&w.core);
+    assert!(w.db().verification[&p.id].records.is_empty());
+
+    // A clean completion arrives while a command preview is visible. Neither
+    // the old frame nor a refresh may confirm the new result implicitly.
+    w.complete("verify-inspect");
+    let preview = w.complete("verify-baseline");
+    assert!(preview.buttons.contains("verify-run-now"));
+    baseline(&w.core, &job);
+    w.show();
+    let stale = w.frame();
+    assert!(stale.data.contains("Verification changed"));
+    assert!(!stale.buttons.contains("verify-run-now"));
+    w.submit("panel:", "", "@escape");
+    let failed = w.complete("verify-inspect");
+    assert!(failed.data.contains("Exit 1") && !failed.buttons.contains("verify-accept"));
+    w.drive("@narrow", "");
+    w.drive("@top", "");
+    w.drive("", "verification-failed-light");
+    assert_eq!(w.db().theme, "light");
+    w.click("theme");
+    assert_eq!(w.db().theme, "dark");
+    w.drive("", "verification-failed-dark");
+    w.submit("verify-recent", "", "@activate");
+    assert!(w.complete("verify-history:0").data.contains("1 failed"));
+    w.submit("panel:", "", "@escape");
+    w.click("verify-follow:0");
+    assert!(!w.frame().inputs.contains_key("verify-message"));
+    w.click("verify-worker:0");
+    assert!(w.frame().inputs["verify-message"].contains("label.txt"));
+    w.submit("panel:", "verify-message", "Investigate the label");
+    w.click("verify-follow:0");
+    assert_eq!(w.frame().inputs["verify-message"], "Investigate the label");
+    w.drive("", "verification-unsent");
+    w.submit("panel:", "", "@escape");
+
+    // Block admission deterministically. The queued rerun must pause across
+    // restart and remain cancellable without a second attempt or a send.
+    w.core.change(|db| {
+        db.projects.iter_mut().find(|v| v.id == p.id).unwrap().limit = 0;
+        Ok(())
+    })?;
+    w.click("verify-run:0");
+    w.complete("verify-run-now");
+    let batch = w.db().batches[0].clone();
+    assert_eq!(batch.state, State::Queued);
+    let dir = w.core.dir.clone();
+    drop(w);
+    let lock = crate::profile_lock(&dir)?;
+    w = Window::start(dir.clone(), Db::open(&dir)?, lock);
+    w.click(&project);
+    w.click(&thread);
+    assert_eq!(w.db().batches[0].state, State::Paused);
+    w.click(&format!("verify-resume:{}", batch.id));
+    w.submit("panel:", "", "@escape");
+    w.complete(&format!("verify-stop:{}", batch.id));
+    settled(&w.core);
+    w.core.change(|db| {
+        db.projects.iter_mut().find(|v| v.id == p.id).unwrap().limit = p.limit;
+        Ok(())
+    })?;
+    let expired = w.complete("verify-inspect");
+    assert!(expired.data.contains("session excerpt expired"));
+    assert_eq!(w.db().verification[&p.id].records[&job.id].history.len(), 1);
+    fs::write(dir.join("ready.txt"), "ready").map_err(err)?;
+    w.click("verify-run:0");
+    w.complete("verify-run-now");
+    settled(&w.core);
+    let retry = w.complete("verify-inspect");
+    assert!(retry.data.contains("Passed on retry") && !retry.buttons.contains("verify-accept"));
+    let review = w.complete("verify-review:0");
+    assert!(review.data.contains("\0plum\0"));
+    assert!(review.data.contains("Executed on this revision"));
+    w.drive("", "verification-decision");
+    let approved = w.complete("verify-confirm");
+    assert!(approved.data.contains("Matches your review"));
+    assert!(approved.buttons.contains("verify-accept"));
+    w.drive("@top", "");
+    w.drive("", "verification-passed");
+    w.click("verify-recent");
+    let history = w.complete("verify-history:1");
+    assert!(history.data.contains("Exit 1") && !history.buttons.contains("verify-accept"));
+    w.drive("", "verification-recent");
+    w.submit("panel:", "", "@escape");
+    assert!(w.frame().buttons.contains("verify-accept"));
+    check_retry(&w.db(), &job);
+    assert!(
+        before == orchard_sources(&w.core, &p)?,
+        "Changed a job, checkout or index"
+    );
+    Ok(w)
+}
+
 pub(super) fn run(measure: bool) -> Result<()> {
     #[cfg(feature = "economy-tests")]
     panel::recovery::test_budget(0);
@@ -440,6 +741,10 @@ pub(super) fn run(measure: bool) -> Result<()> {
         );
         assert!(w.core.active.lock().unwrap().is_empty());
     }
+    w = verify_project(w)?;
+    assert!(w.db().batches.is_empty());
+    assert!(w.db().verifying.is_empty());
+    assert!(w.core.active.lock().unwrap().is_empty());
     if measure {
         let marker = SystemTime::now()
             .duration_since(UNIX_EPOCH)

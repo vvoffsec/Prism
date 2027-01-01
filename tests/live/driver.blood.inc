@@ -37,6 +37,11 @@ if count > 0 && s.testing {
         }
         // Programmatic Win32 sizing may not queue a new viewport event.
         scene.input_with(mut s,.Resize {width:width.to_f32(),height:height.to_f32()},draw,on)
+    } else if action == "@top" {
+        // A worker feed initially follows the latest message. Bring the
+        // completion heading into view before capturing or tabbing to it.
+        follow=false
+        scroll_feed(mut scene,mut s,0.0-1000000.0)
     } else if action == "@scroll" || action == "@restored" || action == "@activate" {
         let feed = feed_id(s.rows[3])
         if action == "@scroll" {
@@ -59,7 +64,9 @@ if count > 0 && s.testing {
                 let _=Wire.send("@button-missing")
                 return 14
             }
-            let button_id = feed.child("controls${j}").child("b0")
+            let key = s.rows[j+2].clone()
+            let controls = if key.starts_with("verify-") || key.starts_with("*verify-") || key.starts_with("expand:check-") {"controls${key}"}else{"controls${j}"}
+            let button_id = feed.child(controls).child("b0")
             let turns = 0u64
             while scene.focused().bits!=button_id.bits {
                 if turns>256 {

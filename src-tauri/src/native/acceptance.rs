@@ -127,15 +127,7 @@ impl Window {
                 }
             }
         });
-        let core = Arc::new(Core {
-            dir,
-            db: Mutex::new(db),
-            app: Default::default(),
-            active: Default::default(),
-            git: Default::default(),
-            queue: Default::default(),
-            checking: Default::default(),
-        });
+        let core = Self::host(dir, db);
         let mut w = Self {
             core,
             desk: Desk {
@@ -152,6 +144,17 @@ impl Window {
         w.click(&format!("project:{}", w.db().projects[0].id));
         w
     }
+    fn host(dir: PathBuf, db: Db) -> Host {
+        Arc::new(Core {
+            dir,
+            db: Mutex::new(db),
+            app: Default::default(),
+            active: Default::default(),
+            git: Default::default(),
+            queue: Default::default(),
+            checking: Default::default(),
+        })
+    }
     fn db(&self) -> Db {
         self.core.db.lock().unwrap().clone()
     }
@@ -159,9 +162,18 @@ impl Window {
         self.desk.view(&self.core, &self.db()).unwrap()
     }
     fn packet(&self) -> String {
-        self.packets
-            .recv_timeout(Duration::from_secs(12))
-            .expect("Blood window did not respond")
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            let packet = self
+                .packets
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("Blood window did not respond");
+            // Desktop focus changes are unsolicited. Do not dispatch unrelated
+            // return probes or mistake them for the scripted action / receipt.
+            if packet != "@return" {
+                return packet;
+            }
+        }
     }
     fn show(&mut self) {
         let f = self.frame();
@@ -172,14 +184,16 @@ impl Window {
         self.submit(key, "", "")
     }
     fn submit(&mut self, key: &str, field: &str, text: &str) {
+        if field.is_empty() {
+            self.send_action(key, if text.starts_with('@') { text } else { key }, &[]);
+        } else {
+            self.send_action(key, key, &[(field, text)]);
+        }
+    }
+    fn send_action(&mut self, key: &str, action: &str, edits: &[(&str, &str)]) {
         let f = self.frame();
         assert!(f.buttons.contains(key), "Missing control {key}");
         let mut data = f.data.clone();
-        let action = if field.is_empty() && text.starts_with('@') {
-            text
-        } else {
-            key
-        };
         let capture = match action {
             "@changes" => "commands",
             "review-save" => "note",
@@ -208,7 +222,7 @@ impl Window {
             println!("Driving {action}");
         }
         data.push_str(&format!("drive\0{action}\0{capture}\0{key}\0"));
-        if !field.is_empty() {
+        for &(field, text) in edits {
             assert!(f.inputs.contains_key(field));
             data.push_str(&format!("edit\0\0{field}\0{text}\0"));
         }
@@ -614,13 +628,13 @@ fn panel_idle() {
 mod integration;
 
 #[test]
-#[ignore = "Offline combined fixes in the native window"]
+#[ignore = "Offline combined fixes and project checks in the native window"]
 fn integration_ui() -> Result<()> {
     integration::run(false)
 }
 
 #[test]
-#[ignore = "Measure desktop idle after combining and publishing to a disposable bare fixture"]
+#[ignore = "Measure desktop idle after offline combination, verification and recovery"]
 fn integration_idle() -> Result<()> {
     integration::run(true)
 }

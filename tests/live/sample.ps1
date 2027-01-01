@@ -115,7 +115,7 @@ while($clock.Elapsed.TotalSeconds -lt $Seconds){
     $ui=@($details | Where-Object name -Match '^Prism-UI(?:#\d+)?$')
     $pending=$db.candidates.PSObject.Properties.Value | Where-Object intent
     $console=@($details | Where-Object {$_.name -match '^conhost(?:#\d+)?$' -and $_.parentPid -eq $ui[0].pid})
-    if($groups.Count -ne (2 + $console.Count) -or $ui.Count -ne 1 -or $pending){
+    if($groups.Count -ne (2 + $console.Count) -or $ui.Count -ne 1 -or $pending -or $db.batches.Count){
       $sample.running=[Math]::Max(1,$sample.running)
     }
     # A just-started CLI or engine may have zero resident pages.
