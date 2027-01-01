@@ -114,6 +114,17 @@ impl Frame {
 }
 
 impl View {
+    pub(super) fn target(&self) -> &str {
+        &self.id
+    }
+    pub(super) fn verified_decision(&mut self, snapshot: &str, revision: u64) {
+        if let Some(report) = &mut self.report {
+            if report.snapshot.id == snapshot {
+                report.revision = revision;
+                self.open.clear();
+            }
+        }
+    }
     fn transport(&self) -> Transport {
         #[cfg(test)]
         if let Some(transport) = &self.transport {
@@ -255,6 +266,7 @@ fn inspect(core: &Host, c: &Candidate, stop: &AtomicBool) -> Result<Update> {
 
 impl Desk {
     pub(super) fn close_integration(&mut self) {
+        self.leave_verification();
         self.integration = None;
         // Keep the slot until the worker exits, including when Escape races
         // delivery. Reopening must not spawn a second set of Git processes.
@@ -512,7 +524,7 @@ impl Desk {
             "combine-publication" => {
                 let c = v.current(db)?.clone();
                 let step = publish::next(&c)?;
-                findings::gate(db, &c)?;
+                publication_requirements(db, &c)?;
                 v.open.clear();
                 v.page = 0;
                 let (target, draft) = self.publication_form(db, &c)?;
@@ -682,6 +694,9 @@ impl Desk {
                     position,
                     action,
                 };
+                if db.verification.contains_key(&c.project) {
+                    return self.review_fix(db, decision);
+                }
                 self.ask(db, Approval::Decision(decision))?;
             }
             _ => return Err(CHANGED.into()),
@@ -1019,6 +1034,8 @@ impl Desk {
             f.text("warn", reason);
             f.unverified(c);
             f.button("*combine-inspect", "Check again");
+        } else if db.verification.contains_key(&c.project) {
+            self.verification_summary(f, db, &c.id);
         } else {
             f.text("good", "Built-in checks passed");
             let passed = checks::passed(c, db.project(&c.project)?).is_ok();
@@ -1116,7 +1133,7 @@ impl Desk {
             ),
         );
         if report.problem.is_none() {
-            if !pending && c.suite != Suite::Off {
+            if !pending && (c.suite != Suite::Off || db.verification.contains_key(&c.project)) {
                 f.publication_entry(self, db, c);
             }
             f.button("combine-review", "Choose files for review…");
@@ -1430,7 +1447,10 @@ impl Frame {
         if publish::next(c).is_err() {
             return;
         }
-        if let Err(reason) = findings::gate(db, c) {
+        if db.verification.contains_key(&c.project) && !desk.publication_ready(db, &c.id) {
+            return;
+        }
+        if let Err(reason) = publication_requirements(db, c) {
             self.text("note", reason);
             return;
         }
@@ -1659,7 +1679,7 @@ impl Frame {
         }
     }
 
-    fn hunks(&mut self, file: &diff::File, page: usize, op: &str) -> bool {
+    pub(super) fn hunks(&mut self, file: &diff::File, page: usize, op: &str) -> bool {
         let lines = file.lines();
         let end = (page + 1) * LINES;
         for (old, new, s) in lines.iter().skip(page * LINES).take(LINES) {
@@ -1728,6 +1748,14 @@ impl Frame {
                 _ => "Reopen finding…",
             },
         );
+    }
+}
+
+fn publication_requirements(db: &Db, c: &Candidate) -> Result<()> {
+    if db.verification.contains_key(&c.project) {
+        findings::requirements(db, c)
+    } else {
+        findings::gate(db, c)
     }
 }
 

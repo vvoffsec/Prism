@@ -8,6 +8,7 @@ mod fixture;
 mod integration;
 mod markdown;
 mod review_ui;
+mod verification;
 mod view;
 use crate::{
     commands::{self, Action},
@@ -87,6 +88,9 @@ struct Desk {
     changes: Option<review_ui::Changes>,
     integration: Option<integration::View>,
     combining: Option<integration::Pending>,
+    added_project: bool,
+    verification: verification::Review,
+    verifying: Option<verification::Pending>,
     project: String,
     thread: String,
     panel: String,
@@ -128,6 +132,7 @@ impl Desk {
         stack.push((current.0.into(), current.1.into()));
     }
     fn navigate(&mut self, project: &str, id: &str) {
+        self.added_project = false;
         self.close_integration();
         self.patch = Default::default();
         self.clear_changes();
@@ -290,6 +295,7 @@ fn serve(core: &Host, child: &mut std::process::Child) -> Result<()> {
     };
     let mut f = Frame::default();
     let mut refresh = true;
+    let mut returning = verification::Returns::default();
     let mut due = Instant::now();
     let mut expiry = Instant::now() + Duration::from_secs(60);
     #[cfg(feature = "live-fixtures")]
@@ -318,6 +324,7 @@ fn serve(core: &Host, child: &mut std::process::Child) -> Result<()> {
         let dirty = core.app.dirty.swap(false, Ordering::AcqRel);
         if refresh || dirty {
             desk.receive_integration(core);
+            desk.receive_verification();
             if let Some(s) = core.app.fault.lock().map_err(err)?.take() {
                 desk.message = s
             }
@@ -331,6 +338,12 @@ fn serve(core: &Host, child: &mut std::process::Child) -> Result<()> {
         }
         match rx.recv_timeout(Duration::from_millis(80)) {
             Ok(msg) => {
+                if msg == "@return" {
+                    if scheduler {
+                        returning.dispatch(core);
+                    }
+                    continue;
+                }
                 #[cfg(feature = "live-fixtures")]
                 if msg.starts_with("@seen") {
                     driver.seen(&msg);

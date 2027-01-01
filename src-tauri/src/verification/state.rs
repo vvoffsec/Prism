@@ -27,7 +27,7 @@ pub struct Selected {
 }
 
 impl Inventory {
-    pub(super) fn runnable(&self, key: &str) -> Option<&Check> {
+    pub(crate) fn runnable(&self, key: &str) -> Option<&Check> {
         let mut matches = self.checks.iter().filter(|c| c.key == key);
         let check = matches.next()?;
         (matches.next().is_none() && check.blocked.is_none() && !check.setup.is_empty())

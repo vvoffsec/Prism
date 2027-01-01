@@ -252,7 +252,7 @@ impl View {
                 })
         })
     }
-    fn validate(&self, db: &Db, stop: &AtomicBool) -> Result<()> {
+    pub(crate) fn validate(&self, db: &Db, stop: &AtomicBool) -> Result<()> {
         if stop.load(Ordering::Acquire) {
             return Err("Stopped.".into());
         }

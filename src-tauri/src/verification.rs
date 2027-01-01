@@ -72,6 +72,10 @@ pub struct Inventory {
 }
 
 impl Inventory {
+    pub(crate) fn has_file(&self, path: &str) -> bool {
+        self.files.contains(path)
+    }
+
     fn owner<'a>(&self, path: &'a str) -> Option<&'a str> {
         let mut dir = path;
         while let Some((parent, _)) = dir.rsplit_once('/') {

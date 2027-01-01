@@ -9,6 +9,7 @@ pub(super) struct Frame {
     pub decisions: Vec<Decision>,
     pub batch_id: String,
     pub integration_revision: u64,
+    pub presented: crate::verification::targets::Presentation,
     zone: &'static str,
 }
 pub(super) fn clip(s: &str, n: usize) -> String {
@@ -86,6 +87,11 @@ impl Frame {
             return Ok(());
         }
         let open = desk.expanded.contains("completion");
+        if db.verification.contains_key(&p.id) && j.state == "Review" && !j.archived {
+            desk.verification_summary(self, db, &j.id);
+            self.button("review-open", "Open changes");
+            return Ok(());
+        }
         let gate = j
             .evidence
             .as_ref()
@@ -742,7 +748,11 @@ impl Desk {
                 "{}-{}-{}-{}",
                 self.project,
                 self.thread,
-                self.panel,
+                if self.panel == "verification" {
+                    ""
+                } else {
+                    &self.panel
+                },
                 if let Some(v) = &self.integration {
                     v.key(&self.confirm)
                 } else {
@@ -992,14 +1002,15 @@ impl Desk {
             // the active IPC form as well as the native modal focus scope.
             f.inputs.clear();
             f.buttons.clear();
+            f.presented = Default::default();
             f.buttons.insert("panel:".into());
             f.zone = "dialog";
-            f.emit("modal", "", "");
+            f.emit("modal", &self.verification_drawer(), "");
             if !self.message.is_empty() {
                 f.text("warn", &self.message);
                 f.button("dismiss", "Dismiss");
             }
-            self.panel_view(&mut f, db)?;
+            self.panel_view(&mut f, db, core)?;
         }
         Ok(f)
     }
@@ -1062,6 +1073,9 @@ impl Desk {
         }
     }
     fn coordinator(&self, f: &mut Frame, p: &Project, db: &Db) -> Result<()> {
+        if self.added_project && !p.direct && !db.verification.contains_key(&p.id) {
+            f.button("verify-scan", "Review suggested checks");
+        }
         if self.picker != "model" {
             let mut count = 0;
             for j in db
@@ -1660,8 +1674,9 @@ impl Desk {
 }
 
 impl Desk {
-    fn panel_view(&self, f: &mut Frame, db: &Db) -> Result<()> {
+    fn panel_view(&self, f: &mut Frame, db: &Db, core: &Host) -> Result<()> {
         match self.panel.as_str() {
+            "verification" => self.verification_panel(f, db),
             "commands" => self.commands(f, db),
             "memory" => {
                 let p = db.project(&self.project)?;
@@ -1749,6 +1764,7 @@ impl Desk {
                     }
                 }
                 f.text("label", "Quarantine and storage");
+                self.verification_storage(f, db, core);
                 f.button(
                     "cleanup-policy",
                     &format!("Quarantine verified scratch · {}", on(p.auto_quarantine)),
@@ -1834,8 +1850,13 @@ impl Desk {
                         "approval-policy",
                         &format!("Require independent approval · {}", on(p.require_review)),
                     );
-                    f.button("suite-policy", &format!("Tests · {}", p.suite.label()));
-                    f.text("note","These choices apply immediately. Patch checks run automatically. Test commands always need confirmation. Flagged tasks require independent review.");
+                    if db.verification.contains_key(&p.id) {
+                        f.text("note", "Patch checks and approved baseline checks run automatically. Flagged tasks require independent review.");
+                    } else {
+                        f.button("suite-policy", &format!("Tests · {}", p.suite.label()));
+                        f.text("note","These choices apply immediately. Patch checks run automatically. Test commands always need confirmation. Flagged tasks require independent review.");
+                    }
+                    f.button("verify-scan", "Rescan project checks");
                     f.input(
                         self,
                         &format!("limit-{}", p.id),

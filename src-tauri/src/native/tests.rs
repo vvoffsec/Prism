@@ -1869,3 +1869,5 @@ fn inline_approval_uses_the_displayed_plan_and_keeps_goal_draft() {
     assert_eq!(core.db.lock().unwrap().jobs[1].parent, parent);
     assert_eq!(d.fields[&key], "Unsent draft");
 }
+#[cfg(not(feature = "live-fixtures"))]
+mod verification_ui;

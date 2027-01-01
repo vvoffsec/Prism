@@ -124,6 +124,7 @@ impl Desk {
             self.picker.clear()
         }
         match op {
+            _ if op.starts_with("verify-") => self.verification_action(core, &db, f, op, arg)?,
             "back" if self.integration.is_some() => self.close_integration(),
             _ if op.starts_with("combine-") => {
                 if !matches!(
@@ -192,6 +193,7 @@ impl Desk {
                 if !p.is_empty() {
                     run(Action::Open { id: p.clone() })?;
                     self.open(&p, &j);
+                    self.added_project = op == "add";
                     if op == "inspect-storage" {
                         self.expanded.insert("observations".into());
                     }
@@ -208,6 +210,9 @@ impl Desk {
                 })?;
             }
             "panel" => {
+                if self.panel == "verification" {
+                    self.close_verification_panel();
+                }
                 if arg == "rules" && self.draft.is_none() {
                     let p = db.project(&pid)?;
                     self.draft = Some((pid, p.routing.revision, p.routing.current.clone()));

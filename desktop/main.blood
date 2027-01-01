@@ -602,7 +602,8 @@ fn entry(mut v: ui.View<Msg>, p: Palette, s: Desktop, i: u64) {
     } else if kind=="buttons" && key=="combine-close" && area=="heading" {
         button(mut v,p,key,value,.Click(key.clone()),false)
     } else if kind == "buttons" {
-        v.row("controls${i}",ui.Box { h: fixed(30.0), align: .Center, gap: 6.0 }) { mut v =>
+        let id = if key.starts_with("verify-") || key.starts_with("*verify-") || key.starts_with("expand:check-") {"controls${key}"}else{"controls${i}"}
+        v.row(id,ui.Box { h: fixed(30.0), align: .Center, gap: 6.0 }) { mut v =>
             if key=="*reply" {v.spacer("push",.Fill,fixed(1.0))}
             actions(mut v,p,key,value)
         }
@@ -915,9 +916,14 @@ fn draw(s: Desktop, mut v: ui.View<Msg>) {
             let dim = v.style(ui.Style {overlay:true,bg:.Some(ui.Color.from_rgb(0x100E0A,0.396))})
             v.row("overlay",ui.Box {h:.Fill,style:dim,pad:ui.Insets {top:44.0}}) {mut v =>
                 v.key(.Escape,ui.Mods {},.Click("panel:"))
+                if s.rows[tag(s,"modal")+2]!="" {
+                    let step=v.height()*0.6
+                    v.key(.PageDown,ui.Mods {},.Page(step))
+                    v.key(.PageUp,ui.Mods {},.Page(0.0-step))
+                }
                 v.col("shade",ui.Box {h:.Fill}) {mut v => v.on_click(.Click("panel:"))}
                 v.rect("divider",ui.Box {w:fixed(1.0),h:.Fill,style:rule})
-                v.scroll("drawer${s.rows[3]}",ui.Box {w:fixed(425.0),h:.Fill,style:paper,pad:ui.Insets.all(20.0),gap:12.0}) { mut v =>
+                v.scroll(drawer_key(s),ui.Box {w:fixed(425.0),h:.Fill,style:paper,pad:ui.Insets.all(20.0),gap:12.0}) { mut v =>
                     zone(mut v,s,p,"dialog")
                 }
             }
@@ -927,9 +933,14 @@ fn draw(s: Desktop, mut v: ui.View<Msg>) {
 fn feed_id(page: str) -> ui.Id {
     ui.key("root").child("page").child("panes").child("document").child("feed${page}")
 }
+fn drawer_key(s: Desktop) -> str {
+    let page = s.rows[tag(s,"modal")+2]
+    "drawer${s.rows[3]}${page}"
+}
 
 fn scroll_feed(mut scene: ui.Scene<Msg>, mut s: Desktop, dy: f32) {
-    if scene.rect_of(feed_id(s.rows[3])) is .Some(r) {
+    let target=if tag(s,"modal")>0 {ui.key("root").child("overlay").child(drawer_key(s))} else {feed_id(s.rows[3])}
+    if scene.rect_of(target) is .Some(r) {
         scene.input_with(mut s,.Wheel {x:r.x+r.w*0.5,y:r.y+r.h*0.5,dy:dy},draw,on)
     }
 }
@@ -951,6 +962,7 @@ pub fn main() -> u8 {
         let review_focus = ui.Id.none()
         let review_page = ""
         let review_scroll = 0.0
+        let away = false
         let events = std.buf.filled<ui.engine.HostEvent>(32,ui.engine.HostEvent { kind: 0,mods: 0,a: 0,b: 0,t_ns: 0 })
         loop {
             Wire.frame(win.host_handle())
@@ -1068,7 +1080,16 @@ pub fn main() -> u8 {
                 }
             }
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events,0,32)
-            if !win.poll_inputs_with(80,mut into,mut scene,mut s,ui.OutlineText {},draw,on) { break }
+            let received = win.poll_window(80,mut into,mut scene,ui.OutlineText {})
+            for i in 0..received {
+                let ev = into[i]
+                if ev.kind == ui.engine.EV_BLUR {away=true}
+                if ev.kind == ui.engine.EV_FOCUS && away {
+                    away=false
+                    if !Wire.send("@return") {return 5}
+                }
+                if !win.route_event_with(ev,mut scene,mut s,draw,on) {return 0}
+            }
         }
         0
     }
