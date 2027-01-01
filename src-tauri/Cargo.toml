@@ -30,6 +30,7 @@ dunce = "1"
 time = { version = "0.3", features = ["parsing", "local-offset"] }
 sha2 = "0.10"
 semver = "1"
+toml = "1"
 ureq = { version = "3", features = ["json"] }
 rfd = "0.15"
 pulldown-cmark = { version = "0.13", default-features = false }

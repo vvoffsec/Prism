@@ -19,6 +19,7 @@ mod routing;
 mod runner;
 mod state;
 mod updates;
+mod verification;
 
 use commands::{apply, read_chat, Action};
 use core::{Core, Host};

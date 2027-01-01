@@ -1,0 +1,904 @@
+//! Discovery only inspects immutable tracked objects. Script strings are never argv.
+use super::*;
+use crate::{
+    git::Git,
+    integration::capture::{self, Tree},
+    Result,
+};
+use sha2::{Digest, Sha256};
+use std::{path::Path, sync::atomic::AtomicBool};
+
+fn split(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or((".", path))
+}
+fn join(dir: &str, file: &str) -> String {
+    if dir == "." {
+        file.into()
+    } else {
+        format!("{dir}/{file}")
+    }
+}
+
+fn node_test(name: &str) -> bool {
+    ["js", "cjs", "mjs"]
+        .iter()
+        .any(|ext| name.ends_with(&format!(".test.{ext}")))
+}
+
+fn inspect(path: &str) -> bool {
+    let name = split(path).1;
+    matches!(
+        name,
+        "Cargo.toml" | "package.json" | "package.blood" | "sample.test.ps1"
+    ) || node_test(name)
+        || name.contains(".spec.")
+        || name.contains(".test.ts")
+}
+
+fn metadata(g: Git, tree: &Tree) -> Result<BTreeMap<String, String>> {
+    let files = tree
+        .iter()
+        .filter(|(path, _)| inspect(path))
+        .collect::<Vec<_>>();
+    if files.len() > 512 {
+        return Err("Too many verification inputs.".into());
+    }
+    let mut request = String::new();
+    for (_, entry) in &files {
+        request.push_str(&entry.blob);
+        request.push('\n');
+    }
+    let data = g.bytes(
+        &["cat-file", "--batch"],
+        request.as_bytes(),
+        4 * 1024 * 1024,
+    )?;
+    let mut bytes = data.as_slice();
+    let mut out = BTreeMap::new();
+    for (path, entry) in files {
+        let end = bytes
+            .iter()
+            .position(|b| *b == b'\n')
+            .ok_or("Missing object.")?;
+        let header = std::str::from_utf8(&bytes[..end]).map_err(|_| "Invalid object.")?;
+        let len = header
+            .strip_prefix(&format!("{} blob ", entry.blob))
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| *n <= 256 * 1024)
+            .ok_or("Unsupported verification object or size.")?;
+        bytes = &bytes[end + 1..];
+        if bytes.get(len) != Some(&b'\n') {
+            return Err("Incomplete verification object.".into());
+        }
+        out.insert(
+            path.clone(),
+            String::from_utf8_lossy(&bytes[..len]).into_owned(),
+        );
+        bytes = &bytes[len + 1..];
+    }
+    Ok(out)
+}
+
+pub fn scan(repo: &Path, head: &str, stop: &AtomicBool) -> Result<Inventory> {
+    let g = Git::new(repo, stop);
+    let head = g.text(&[
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        &format!("{head}^{{commit}}"),
+    ])?;
+    let tree = capture::tree(g, &head)?;
+    if tree
+        .keys()
+        .any(|p| p.len() > 1024 || p.split('/').count() > 64)
+    {
+        return Err("Excessive verification path.".into());
+    }
+    capture::check_names(tree.keys())?;
+    let files = metadata(g, &tree)?;
+    let mut inv = Inventory {
+        head,
+        files: tree.keys().cloned().collect(),
+        ..Default::default()
+    };
+    for path in files.keys() {
+        let (root, name) = split(path);
+        if matches!(name, "Cargo.toml" | "package.json" | "package.blood") {
+            inv.roots.entry(root.into()).or_default();
+        }
+    }
+    if inv.roots.len() > 128 {
+        return Err("Too many project manifests.".into());
+    }
+    let mut cargo = BTreeMap::new();
+    for (path, text) in &files {
+        let (root, name) = split(path);
+        match name {
+            "Cargo.toml" => match text.parse::<toml::Table>() {
+                Ok(table)
+                    if table
+                        .get("package")
+                        .and_then(|p| p.get("name"))
+                        .and_then(|v| v.as_str())
+                        .is_some()
+                        || table.get("workspace").is_some_and(|w| w.is_table()) =>
+                {
+                    cargo.insert(root.to_owned(), table);
+                }
+                _ => inv.invalid(root),
+            },
+            "package.json" => match serde_json::from_str::<serde_json::Value>(text) {
+                Ok(pkg) if pkg.is_object() && pkg.get("scripts").is_none_or(|v| v.is_object()) => {
+                    inv.node(root, &pkg, &tree, &files)
+                }
+                _ => inv.invalid(root),
+            },
+            "package.blood" if text.trim().starts_with("Package") && text.trim().ends_with('}') => {
+                inv.blood(root, &tree)
+            }
+            "package.blood" => inv.invalid(root),
+            _ => {}
+        }
+    }
+    inv.cargo(&cargo, &tree)?;
+    inv.checks
+        .sort_by_key(|c| (c.stage == Stage::Publication, c.kind == Kind::Node));
+    if inv.checks.len() > 256 {
+        return Err("Too many verification checks.".into());
+    }
+    Ok(inv)
+}
+
+impl Inventory {
+    fn invalid(&mut self, root: &str) {
+        let info = self.roots.get_mut(root).unwrap();
+        info.malformed = true;
+        info.notes
+            .push("Malformed project metadata. Review coverage manually.".into());
+    }
+
+    fn add(
+        &mut self,
+        root: &str,
+        kind: Kind,
+        argv: Vec<String>,
+        scope: Vec<String>,
+        suggest: bool,
+        inputs: &[String],
+        tree: &Tree,
+    ) -> &mut Check {
+        let mut hash = Sha256::new();
+        for path in inputs {
+            let entry = &tree[path];
+            hash.update(format!("{path}\0{} {}\n", entry.mode, entry.blob));
+        }
+        let key = format!("{root}:{kind:?}");
+        if suggest {
+            self.suggested.insert(key.clone());
+        }
+        self.inputs.insert(key.clone(), inputs.to_vec());
+        self.checks.push(Check {
+            key,
+            version: 1,
+            kind,
+            argv,
+            scope,
+            cwd: match kind {
+                Kind::Blood | Kind::Node | Kind::Jest | Kind::Vitest | Kind::Playwright => root,
+                _ => ".",
+            }
+            .into(),
+            stage: if matches!(kind, Kind::CargoTest | Kind::NativeBuild) {
+                Stage::Publication
+            } else {
+                Stage::Baseline
+            },
+            preparation: Preparation::None,
+            blocked: None,
+            setup: format!("{:x}", hash.finalize()),
+        });
+        self.checks.last_mut().unwrap()
+    }
+
+    fn blood(&mut self, root: &str, tree: &Tree) {
+        let mut scope = vec![root.into()];
+        if root == "desktop" {
+            scope.push("src-tauri/icons/icon.ico".into());
+        }
+        let inputs = tree
+            .keys()
+            .filter(|p| {
+                contains(root, p)
+                    && matches!(
+                        split(p).1,
+                        "package.blood" | "package.lock" | "prepare.ps1" | "build.ps1"
+                    )
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        self.add(
+            root,
+            Kind::Blood,
+            args("blood check --offline"),
+            scope.clone(),
+            false,
+            &inputs,
+            tree,
+        );
+        if root == "desktop" && tree.contains_key("desktop/build.ps1") {
+            self.add(
+                root,
+                Kind::NativeBuild,
+                args("pwsh -NoProfile -File desktop/build.ps1 -UIOnly -Offline"),
+                scope,
+                false,
+                &inputs,
+                tree,
+            );
+        } else {
+            self.roots
+                .get_mut(root)
+                .unwrap()
+                .notes
+                .push("Separate Blood package. Outside desktop checks.".into());
+        }
+    }
+
+    fn node(
+        &mut self,
+        root: &str,
+        pkg: &serde_json::Value,
+        tree: &Tree,
+        files: &BTreeMap<String, String>,
+    ) {
+        let scripts = &pkg["scripts"];
+        if scripts.is_object() {
+            let note = if scripts["test"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("cargo test"))
+            {
+                "npm test delegates to Cargo. Scripts are informational only."
+            } else {
+                "Package scripts and lifecycle hooks are not run."
+            };
+            self.roots.get_mut(root).unwrap().notes.push(note.into());
+        }
+        let mut tests = vec![];
+        let mut inputs = vec![];
+        let mut blocked = None;
+        let mut node_blocked = None;
+        for path in tree.keys().filter(|p| self.owner(p) == Some(root)) {
+            let name = split(path).1;
+            if node_test(name) {
+                tests.push(path.clone());
+            }
+            if (inspect(path)
+                && !matches!(name, "Cargo.toml" | "package.blood" | "sample.test.ps1"))
+                || matches!(
+                    name,
+                    ".npmrc"
+                        | "package-lock.json"
+                        | "npm-shrinkwrap.json"
+                        | "yarn.lock"
+                        | "pnpm-lock.yaml"
+                        | "tsconfig.json"
+                        | ".nvmrc"
+                        | ".node-version"
+                )
+                || name.contains(".config.")
+                || name.to_lowercase().contains("setup")
+            {
+                inputs.push(path.clone());
+            }
+            if (node_test(name) || name.contains(".spec.") || name.contains(".test.ts"))
+                && files.get(path).is_some_and(|s| {
+                    [
+                        ".only(",
+                        ".only (",
+                        "--test-only",
+                        "--ignored",
+                        "playwright install",
+                        "npx ",
+                        "PRISM_LIVE",
+                        "--live",
+                        "--paid",
+                    ]
+                    .iter()
+                    .any(|bad| s.contains(bad))
+                })
+            {
+                blocked = Some("Review focused, live or installation test entry points.".into());
+                if node_test(name) {
+                    node_blocked = blocked.clone();
+                }
+            }
+        }
+        if !tests.is_empty() {
+            let mut argv = args("node --test");
+            for path in &tests {
+                let relative = if root == "." {
+                    path.as_str()
+                } else {
+                    &path[root.len() + 1..]
+                };
+                argv.push(if relative.starts_with('-') {
+                    format!("./{relative}")
+                } else {
+                    relative.into()
+                });
+            }
+            let scope = if tests == ["tests/live/report.test.mjs"] {
+                vec![
+                    "tests/live/report.test.mjs".into(),
+                    "tests/live/report.mjs".into(),
+                ]
+            } else {
+                vec![root.into()]
+            };
+            let node_inputs = inputs
+                .iter()
+                .filter(|path| {
+                    let name = split(path).1;
+                    node_test(name)
+                        || matches!(
+                            name,
+                            "package.json"
+                                | "package-lock.json"
+                                | "npm-shrinkwrap.json"
+                                | ".npmrc"
+                                | ".nvmrc"
+                                | ".node-version"
+                                | "node.config.json"
+                        )
+                        || name.to_lowercase().contains("setup")
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            self.add(
+                root,
+                Kind::Node,
+                argv,
+                scope,
+                root == ".",
+                &node_inputs,
+                tree,
+            )
+            .blocked = node_blocked;
+        }
+        for (dep, kind, cmd) in [
+            (
+                "jest",
+                Kind::Jest,
+                "node node_modules/jest/bin/jest.js --runInBand --json",
+            ),
+            (
+                "vitest",
+                Kind::Vitest,
+                "node node_modules/vitest/vitest.mjs run --reporter=json",
+            ),
+            (
+                "@playwright/test",
+                Kind::Playwright,
+                "node node_modules/@playwright/test/cli.js test --reporter=json",
+            ),
+        ] {
+            if ["dependencies", "devDependencies"]
+                .iter()
+                .any(|d| pkg[*d][dep].is_string())
+            {
+                let lock = tree.contains_key(&join(root, "package-lock.json"));
+                let check = self.add(
+                    root,
+                    kind,
+                    args(cmd),
+                    vec![root.into()],
+                    false,
+                    &inputs,
+                    tree,
+                );
+                check.preparation = if lock {
+                    Preparation::NpmOffline
+                } else {
+                    Preparation::Manual
+                };
+                check.blocked = blocked.clone();
+            }
+        }
+        if root == "." && tree.contains_key("tests/live/sample.test.ps1") {
+            let scope: Vec<String> = vec![
+                "tests/live/sample.test.ps1".into(),
+                "tests/live/sample.ps1".into(),
+            ];
+            let inputs = scope
+                .iter()
+                .filter(|p| tree.contains_key(*p))
+                .cloned()
+                .collect::<Vec<_>>();
+            self.add(
+                root,
+                Kind::Sampler,
+                args("pwsh -NoProfile -File tests/live/sample.test.ps1"),
+                scope,
+                false,
+                &inputs,
+                tree,
+            );
+        }
+    }
+}
+
+fn args(cmd: &str) -> Vec<String> {
+    cmd.split_ascii_whitespace().map(str::to_owned).collect()
+}
+
+fn resolve(root: &str, path: &str) -> Result<String> {
+    if path.starts_with('/') || path.contains(['\\', ':']) {
+        return Err("Unsafe Cargo path.".into());
+    }
+    let mut dir = root.to_owned();
+    for part in path.split('/') {
+        match part {
+            ".." if dir == "." => return Err("Cargo path leaves the repository.".into()),
+            ".." => dir = split(&dir).0.into(),
+            "." | "" => {}
+            _ => dir = join(&dir, part),
+        }
+    }
+    Ok(dir)
+}
+
+fn members(
+    root: &str,
+    list: Option<&toml::Value>,
+    cargo: &BTreeMap<String, toml::Table>,
+) -> Result<BTreeSet<String>> {
+    let mut found = BTreeSet::new();
+    if let Some(list) = list {
+        for item in list.as_array().ok_or("Invalid workspace membership.")? {
+            let path = resolve(root, item.as_str().ok_or("Invalid member.")?)?;
+            for dir in cargo.keys() {
+                if path.split('/').count() == dir.split('/').count()
+                    && path
+                        .split('/')
+                        .zip(dir.split('/'))
+                        .all(|(p, d)| p == "*" || p == d)
+                {
+                    found.insert(dir.clone());
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+impl Inventory {
+    fn cargo(&mut self, cargo: &BTreeMap<String, toml::Table>, tree: &Tree) -> Result<()> {
+        let mut edges = BTreeMap::new();
+        let mut owned = BTreeSet::new();
+        let mut optional = BTreeSet::new();
+        for (root, pkg) in cargo {
+            let mut deps = BTreeSet::new();
+            if let Some(ws) = pkg.get("workspace") {
+                deps = members(root, ws.get("members"), cargo)?;
+                for excluded in members(root, ws.get("exclude"), cargo)? {
+                    deps.remove(&excluded);
+                }
+            }
+            let targets = pkg
+                .get("target")
+                .and_then(|v| v.as_table())
+                .into_iter()
+                .flat_map(|t| t.values())
+                .filter_map(|v| v.as_table());
+            for table in std::iter::once(pkg).chain(targets) {
+                for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                    let Some(group) = table.get(section).and_then(|v| v.as_table()) else {
+                        continue;
+                    };
+                    for dep in group.values() {
+                        let Some(path) = dep.get("path").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let dir = resolve(root, path)?;
+                        if !cargo.contains_key(&dir) {
+                            self.invalid(root);
+                            continue;
+                        }
+                        if dep
+                            .get("optional")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false)
+                        {
+                            optional.insert(dir);
+                        } else {
+                            deps.insert(dir);
+                        }
+                    }
+                }
+            }
+            for dir in &deps {
+                owned.insert(dir.clone());
+                self.roots.get_mut(dir).unwrap().notes.push(format!(
+                    "Included by {root}. Dependency tests may need a separate run."
+                ));
+            }
+            edges.insert(root.clone(), deps);
+        }
+        for (root, pkg) in cargo {
+            if optional.contains(root) {
+                self.roots
+                    .get_mut(root)
+                    .unwrap()
+                    .notes
+                    .push("Optional dependency outside default coverage.".into());
+            }
+            if !tree.contains_key(&join(root, "Cargo.lock")) {
+                if !owned.contains(root) {
+                    self.roots
+                        .get_mut(root)
+                        .unwrap()
+                        .notes
+                        .push("No independent tracked Cargo.lock.".into());
+                }
+                continue;
+            }
+            let mut scope = BTreeSet::new();
+            let mut todo = vec![root];
+            while let Some(dir) = todo.pop() {
+                if scope.insert(dir.clone()) {
+                    todo.extend(&edges[dir]);
+                }
+            }
+            let mut builds = BTreeSet::new();
+            for dir in &scope {
+                if let Some(script) = cargo[dir]
+                    .get("package")
+                    .and_then(|pkg| pkg.get("build"))
+                    .and_then(|v| v.as_str())
+                {
+                    builds.insert(resolve(dir, script)?);
+                }
+            }
+            let inputs = tree
+                .keys()
+                .filter(|path| {
+                    let name = split(path).1;
+                    let local = self.owner(path).is_some_and(|dir| scope.contains(dir));
+                    let global = matches!(
+                        path.as_str(),
+                        ".cargo/config"
+                            | ".cargo/config.toml"
+                            | "rust-toolchain"
+                            | "rust-toolchain.toml"
+                            | "rustfmt.toml"
+                            | ".rustfmt.toml"
+                    );
+                    global
+                        || builds.contains(*path)
+                        || local
+                            && (matches!(
+                                name,
+                                "Cargo.toml"
+                                    | "Cargo.lock"
+                                    | "build.rs"
+                                    | "rust-toolchain"
+                                    | "rust-toolchain.toml"
+                                    | "rustfmt.toml"
+                                    | ".rustfmt.toml"
+                                    | "tauri.conf.json"
+                            ) || path.contains("/.cargo/"))
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            let primary = root == "." || root == "src-tauri";
+            let scope = scope.into_iter().collect::<Vec<_>>();
+            let manifest = join(root, "Cargo.toml");
+            for (kind, cmd) in [
+                (Kind::CargoFmt, "cargo fmt"),
+                (Kind::CargoCheck, "cargo check --tests --locked --offline"),
+                (Kind::CargoTest, "cargo test --locked --offline"),
+            ] {
+                let mut argv = args(cmd);
+                if pkg.contains_key("workspace") {
+                    argv.push(
+                        if kind == Kind::CargoFmt {
+                            "--all"
+                        } else {
+                            "--workspace"
+                        }
+                        .into(),
+                    );
+                }
+                argv.extend(["--manifest-path".into(), manifest.clone()]);
+                if kind == Kind::CargoFmt {
+                    argv.push("--check".into());
+                }
+                self.add(root, kind, argv, scope.clone(), primary, &inputs, tree);
+            }
+            self.roots.get_mut(root).unwrap().notes.push(format!(
+                "Uses {}. Cargo check compiles tests without running them.",
+                join(root, "Cargo.lock")
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod nested_discovery {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    fn write(repo: &Path, path: &str, content: &str) {
+        let file = repo.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+
+    fn commit(repo: &Path) {
+        crate::git::run(repo, &["add", "-A"]).unwrap();
+        crate::git::run(
+            repo,
+            &[
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=test@example.org",
+                "commit",
+                "-m",
+                "test",
+            ],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn sampler_and_playwright_changes_leave_node_unchanged() {
+        let dir = fixture();
+        let repo = dir.path();
+        let old = read(repo);
+        write(repo, "tests/live/sample.ps1", "new");
+        write(repo, "tests/workspace.spec.ts", "test.only('x', () => {})");
+        commit(repo);
+        let new = read(repo);
+        for c in &new.checks {
+            let before = old.checks.iter().find(|old| old.key == c.key).unwrap();
+            match c.kind {
+                Kind::Sampler => assert_ne!(before.setup, c.setup),
+                Kind::Node => assert_eq!(c, before),
+                Kind::Playwright => assert!(c.blocked.is_some()),
+                _ => {}
+            }
+        }
+    }
+
+    fn fixture() -> TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        crate::git::run(repo, &["init"]).unwrap();
+        let manifest = "[package]\nname='demo'\nversion='1.0.0'";
+        for (path, data) in [
+            ("package.json", r#"{"scripts":{"test":"cargo test --manifest-path src-tauri/Cargo.toml","pretest":"echo hit > sentinel","extra":"npx playwright install"},"devDependencies":{"@playwright/test":"1"}}"#),
+            ("package-lock.json", "{}"),
+            ("tests/live/report.test.mjs", "test()"),
+            ("tests/live/sample.test.ps1", ""),
+            ("src-tauri/Cargo.toml", "[package]\nname='prism'\nversion='1.0.0'\n[target.'cfg(windows)'.dependencies]\na={path='disposition'}\nb={path='webview-memory',optional=true}"),
+            ("src-tauri/Cargo.lock", ""),
+            ("src-tauri/src/main.rs", ""),
+            ("src-tauri/disposition/Cargo.toml",manifest),
+            ("src-tauri/webview-memory/Cargo.toml",manifest),
+            ("kev/Cargo.toml",manifest),
+            ("kev/Cargo.lock",""),
+            ("ws/Cargo.toml","[workspace]\nmembers=['crates/*']"),
+            ("ws/crates/member/Cargo.toml",manifest),
+            ("ws/Cargo.lock",""),
+            ("desktop/package.blood","Package { name: \"test\" }"),
+            ("desktop/build.ps1",""),
+            ("desktop/prepare.ps1",""),
+            ("desktop/package.lock",""),
+            ("experiments/blood/package.blood","Package { name: \"demo\" }"),
+            ("bad/package.json","{"),
+            ("nested/package.json",r#"{"devDependencies":{"vitest":"1","jest":"1"},"scripts":{"test":"vitest run"}}"#),
+            ("nested/package-lock.json","{}"),
+            ("nested/index.js",""),
+        ] {write(repo, path, data);}
+        commit(repo);
+        write(repo, "decoy/package.json", "{}");
+        dir
+    }
+
+    fn read(repo: &Path) -> Inventory {
+        scan(repo, "HEAD", &AtomicBool::new(false)).unwrap()
+    }
+
+    #[test]
+    fn tracked_suggestions_are_fixed_and_scoped() {
+        let dir = fixture();
+        let inv = read(dir.path());
+        let defaults = inv
+            .checks
+            .iter()
+            .filter(|c| inv.suggested.contains(&c.key))
+            .map(|c| (c.cwd.as_str(), c.stage, c.argv.join(" ")))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            defaults,
+            [
+                (
+                    ".",
+                    Stage::Baseline,
+                    "cargo fmt --manifest-path src-tauri/Cargo.toml --check".into()
+                ),
+                (
+                    ".",
+                    Stage::Baseline,
+                    "cargo check --tests --locked --offline --manifest-path src-tauri/Cargo.toml"
+                        .into()
+                ),
+                (
+                    ".",
+                    Stage::Baseline,
+                    "node --test tests/live/report.test.mjs".into()
+                ),
+                (
+                    ".",
+                    Stage::Publication,
+                    "cargo test --locked --offline --manifest-path src-tauri/Cargo.toml".into()
+                ),
+            ]
+        );
+        assert!(!dir.path().join("sentinel").exists());
+        assert!(!inv.roots.contains_key("decoy"));
+        assert!(!inv.roots["bad"].notes.is_empty());
+        assert!(!inv.roots["."].notes.is_empty());
+        assert!(inv.roots.contains_key("experiments/blood"));
+        let cargo = inv
+            .checks
+            .iter()
+            .find(|c| c.kind == Kind::CargoTest && inv.suggested.contains(&c.key))
+            .unwrap();
+        assert!(cargo.scope.iter().any(|p| p == "src-tauri/disposition"));
+        assert!(!cargo.scope.iter().any(|p| p == "src-tauri/webview-memory"));
+        assert!(inv
+            .checks
+            .iter()
+            .any(|c| c.scope.iter().any(|p| p == "ws/crates/member")
+                && c.argv.iter().any(|p| p == "--workspace")));
+        assert!(inv.checks.iter().any(|c| c.cwd == "desktop"
+            && c.argv == ["blood", "check", "--offline"]
+            && c.applies("src-tauri/icons/icon.ico")));
+        for kind in [
+            Kind::Jest,
+            Kind::Vitest,
+            Kind::Playwright,
+            Kind::Sampler,
+            Kind::NativeBuild,
+        ] {
+            assert!(inv
+                .checks
+                .iter()
+                .any(|c| c.kind == kind && !inv.suggested.contains(&c.key)));
+        }
+    }
+
+    #[test]
+    fn stamps_and_gaps_follow_both_sides() {
+        let dir = fixture();
+        let repo = dir.path();
+        let old = read(repo);
+        write(repo, "src-tauri/src/main.rs", "fn main() {}");
+        commit(repo);
+        let source = read(repo);
+        assert_eq!(old.checks, source.checks);
+        write(repo, "kev/Cargo.lock", "changed");
+        write(repo, "src-tauri/disposition/build.rs", "fn main() {}");
+        fs::rename(repo.join("nested"), repo.join("moved")).unwrap();
+        fs::remove_file(repo.join("bad/package.json")).unwrap();
+        commit(repo);
+        let new = read(repo);
+        for c in old
+            .checks
+            .iter()
+            .filter(|c| old.suggested.contains(&c.key) || c.scope.contains(&"kev".into()))
+        {
+            let now = new.checks.iter().find(|n| n.key == c.key).unwrap();
+            assert_eq!(now.setup == c.setup, c.kind == Kind::Node);
+        }
+        let chosen = new
+            .checks
+            .iter()
+            .filter(|c| new.suggested.contains(&c.key))
+            .cloned()
+            .collect::<Vec<_>>();
+        let gaps = old.gaps(
+            &new,
+            &[
+                "nested/index.js",
+                "moved/index.js",
+                "bad/package.json",
+                "src-tauri/disposition/Cargo.toml",
+                "src-tauri/webview-memory/Cargo.toml",
+            ],
+            &chosen,
+        );
+        assert_eq!(gaps, ["bad", "moved", "nested", "src-tauri/webview-memory"]);
+    }
+
+    #[test]
+    fn rejects_excessive_metadata() {
+        let dir = fixture();
+        let repo = dir.path();
+        write(repo, "big/package.json", &" ".repeat(512 * 1024));
+        commit(repo);
+        assert!(scan(repo, "HEAD", &AtomicBool::new(false)).is_err());
+    }
+
+    #[test]
+    fn rejects_links() {
+        let dir = fixture();
+        let repo = dir.path();
+        let id = crate::git::run(repo, &["rev-parse", "HEAD:package.json"]).unwrap();
+        crate::git::run(
+            repo,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("120000,{id},link"),
+            ],
+        )
+        .unwrap();
+        crate::git::run(
+            repo,
+            &[
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=test@example.org",
+                "commit",
+                "-m",
+                "link",
+            ],
+        )
+        .unwrap();
+        assert!(scan(repo, "HEAD", &AtomicBool::new(false))
+            .err()
+            .unwrap()
+            .contains("Unsupported mode"));
+    }
+
+    #[test]
+    fn test_entry_and_build_setup_are_scoped() {
+        let dir = fixture();
+        let repo = dir.path();
+        write(
+            repo,
+            "kev/Cargo.toml",
+            "[package]\nname='kev'\nversion='1.0.0'\nbuild='make.rs'",
+        );
+        write(repo, "kev/make.rs", "fn main(){}");
+        commit(repo);
+        let old = read(repo);
+        write(repo, "kev/make.rs", "fn main(){println!();}");
+        write(
+            repo,
+            "tests/live/report.test.mjs",
+            "test.only('x', () => {})",
+        );
+        commit(repo);
+        let new = read(repo);
+        for c in &new.checks {
+            let before = old.checks.iter().find(|old| old.key == c.key).unwrap();
+            if c.kind == Kind::Node {
+                assert!(c.blocked.is_some());
+            }
+            if c.scope.contains(&"kev".to_owned()) || c.kind == Kind::Node {
+                assert_ne!(before.setup, c.setup);
+            }
+            if c.kind == Kind::CargoTest && c.scope.contains(&"src-tauri".to_owned()) {
+                assert_eq!(before.setup, c.setup);
+            }
+        }
+    }
+}

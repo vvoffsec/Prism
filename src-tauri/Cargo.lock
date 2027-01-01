@@ -2597,6 +2597,7 @@ dependencies = [
  "tauri-winres",
  "tempfile",
  "time",
+ "toml",
  "ureq",
  "uuid",
  "winapi-util",

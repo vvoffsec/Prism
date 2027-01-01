@@ -14,6 +14,7 @@ mod routing;
 mod runner;
 mod state;
 mod updates;
+mod verification;
 type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()

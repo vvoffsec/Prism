@@ -74,11 +74,11 @@ impl Preview {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
-pub(super) struct Entry {
-    pub(super) mode: String,
-    pub(super) blob: String,
+pub(crate) struct Entry {
+    pub(crate) mode: String,
+    pub(crate) blob: String,
 }
-pub(super) type Tree = BTreeMap<String, Entry>;
+pub(crate) type Tree = BTreeMap<String, Entry>;
 
 pub(super) fn object_id(s: &str) -> Result<&str> {
     if !matches!(s.len(), 40 | 64) || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -115,11 +115,11 @@ fn entries(records: &str, index: bool) -> Result<Tree> {
     Ok(out)
 }
 
-pub(super) fn tree(g: Git, id: &str) -> Result<Tree> {
+pub(crate) fn tree(g: Git, id: &str) -> Result<Tree> {
     entries(&g.text(&["ls-tree", "-r", "-z", object_id(id)?])?, false)
 }
 
-fn check_names<'a>(paths: impl Iterator<Item = &'a String>) -> Result<()> {
+pub(crate) fn check_names<'a>(paths: impl Iterator<Item = &'a String>) -> Result<()> {
     let mut seen = BTreeMap::new();
     for path in paths {
         if path.len() > 32_767
