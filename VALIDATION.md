@@ -43,6 +43,8 @@ The panel gate starts from the first sample without provider work and included b
 
 At `5a45f3a`, the integration report rejected a host-only row 85.109 seconds after the marker during normal shutdown. The failed trace was preserved without edits. At `b756edd`, the fixture kept the window open until the sampler saved its final snapshot and acknowledged its timestamp. The fresh run passed the same report and its acknowledgment matched the last row at +85.441 seconds. The separate 15-second acknowledgment timeout path was not exercised.
 
+At `8248688`, the UI displayed the root as `project root (./)` to distinguish it from a folder named `project root`. A fresh disposable `integration_idle` run passed in 482.36 s. Its 105 idle samples averaged 65.162 MiB, peaked at 65.207 MiB and had a largest gap of 0.689 s. Across all 813 samples, the peak was 87.281 MiB and the largest gap was 2.589 s. All 3,812 process records matched the aggregate samples. The trace showed zero provider samples and no activity from the marker onward. The acknowledgment matched the final timestamp at +85.405 s.
+
 ## Phase 4N offline combination
 
 The [Windows fixtures](tests/live/README.md#phase-4n-offline-combination) ran on 31 December 2026 with Prism 0.1.0, PowerShell 7.7.0, Git 2.48.1.windows.1, Rust and Cargo 1.101.0, Node 22.14.0 and Blood 0.0.27 (UI dependency `635fdfc3`). Both the release desktop and instrumented Blood window built. The four named tests (`panel_ui`, `panel_idle`, `integration_ui` and `integration_idle`) passed. Each used one release Rust test host and its own disposable profile. The integration cases enabled `economy-tests` with a zero-send budget. The fixtures ran locally without provider access, model inference or GitHub authentication.
