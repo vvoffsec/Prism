@@ -359,11 +359,12 @@ pub(crate) fn close(core: &Host) -> Result<()> {
         // reviews for restart, but do not let that pump spend allowance.
         let mut db = core.db.lock().map_err(err)?;
         db.closing = true;
-        let queued = db.jobs.iter().any(|j| j.state == "Queued");
+        let queued = db.jobs.iter().any(|j| j.state == "Queued") || !db.batches.is_empty();
         drop(db);
         // A failed queue save must not leave work running on shutdown.
         let saved = if queued {
             core.change(|db| {
+                crate::verification::queue::pause_queued(db);
                 for j in &mut db.jobs {
                     if j.state == "Queued" && j.attempt.is_none() {
                         j.state = "Held".into();

@@ -103,7 +103,7 @@ impl Db {
         }
         let mut choice = None;
         for name in TARGETS {
-            if name == "Prism" && !self.integrating.is_empty() {
+            if name == "Prism" && (!self.integrating.is_empty() || !self.verifying.is_empty()) {
                 continue;
             }
             let Some(u) = self.updates.get_mut(name) else {

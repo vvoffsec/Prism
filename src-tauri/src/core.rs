@@ -108,7 +108,16 @@ impl Core {
     pub fn pump(self: &Arc<Self>) -> Result<()> {
         let _guard = self.queue.lock().map_err(err)?;
         loop {
-            let Some(id) = self.db.lock().map_err(err)?.next() else {
+            let db = self.db.lock().map_err(err)?;
+            let agent = db.next();
+            #[cfg(not(feature = "webview"))]
+            if let Some(id) = crate::verification::queue::choose(&db, agent.is_some()) {
+                drop(db);
+                crate::verification::queue::launch(self, &id)?;
+                continue;
+            }
+            drop(db);
+            let Some(id) = agent else {
                 return Ok(());
             };
             let (c, pipes) = chat::controls();
@@ -120,6 +129,7 @@ impl Core {
                 if d.job(&id)?.state != "Queued" {
                     return Err("Task changed.".into());
                 }
+                d.agent_turn = false;
                 Ok(d.update(&id, "Checking", "Checking route and capacity")?
                     .clone())
             });

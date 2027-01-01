@@ -367,6 +367,7 @@ fn prepare(
     root: &Path,
     source: &Path,
     files: &Files,
+    current: &dyn Fn() -> bool,
 ) -> std::result::Result<(), Status> {
     let check = req.check;
     if check.preparation == Preparation::None {
@@ -412,6 +413,9 @@ fn prepare(
         "--no-audit",
         "--no-fund",
     ]);
+    if !current() {
+        return Err(Status::Interrupted);
+    }
     let out = launch(cmd, req.stop, FULL)?;
     if out.code != Some(0) || output_truncated(&out) {
         return Err(Status::Setup);
@@ -456,7 +460,11 @@ fn inspect(req: &Request) -> Result<String> {
     Ok(inventory.head)
 }
 
-fn attempt(req: &Request, report: &mut Report) -> std::result::Result<(), Status> {
+fn attempt(
+    req: &Request,
+    report: &mut Report,
+    current: &dyn Fn() -> bool,
+) -> std::result::Result<(), Status> {
     let setup = |_: String| Status::Setup;
     if req.stop.load(Ordering::Acquire) {
         return Err(Status::Interrupted);
@@ -485,7 +493,7 @@ fn attempt(req: &Request, report: &mut Report) -> std::result::Result<(), Status
     let files = materialize(Git::new(req.repo, req.stop), &head, &source).map_err(setup)?;
     verify(&source, &files).map_err(setup)?;
     if check.preparation != Preparation::None {
-        prepare(req, &tools, &root, &source, &files)?;
+        prepare(req, &tools, &root, &source, &files, current)?;
         verify(&source, &files).map_err(|_| Status::Incomplete)?;
     }
     let mut cmd = tools.command(&source.join(&check.cwd), &root);
@@ -494,6 +502,9 @@ fn attempt(req: &Request, report: &mut Report) -> std::result::Result<(), Status
         Kind::CargoFmt | Kind::CargoCheck | Kind::Blood => QUICK,
         _ => FULL,
     };
+    if !current() {
+        return Err(Status::Interrupted);
+    }
     let exit = launch(cmd, req.stop, limit)?;
     let output = audit::Output {
         stdout: &exit.stdout,
@@ -536,6 +547,10 @@ fn attempt(req: &Request, report: &mut Report) -> std::result::Result<(), Status
 }
 
 pub fn execute(req: Request<'_>) -> Report {
+    execute_checked(req, &|| true)
+}
+
+pub(super) fn execute_checked(req: Request<'_>, current: &dyn Fn() -> bool) -> Report {
     let start = Instant::now();
     let mut report = Report {
         outcome: Outcome::default(),
@@ -543,7 +558,7 @@ pub fn execute(req: Request<'_>) -> Report {
         diagnostic: None,
         retained: true,
     };
-    let result = attempt(&req, &mut report);
+    let result = attempt(&req, &mut report, current);
     if let Err(status) = result {
         report.outcome.status = if req.stop.load(Ordering::Acquire) {
             Status::Interrupted
@@ -566,7 +581,7 @@ pub fn execute(req: Request<'_>) -> Report {
         );
     }
     if report.outcome.status == Status::Passed {
-        if req.stop.load(Ordering::Acquire) {
+        if req.stop.load(Ordering::Acquire) || !current() {
             report.outcome.status = Status::Interrupted;
         } else {
             report.retained = req.receipt.reclaim(req.home).is_err();

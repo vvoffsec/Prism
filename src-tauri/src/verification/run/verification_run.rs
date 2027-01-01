@@ -108,6 +108,25 @@ impl Fixture {
 }
 
 #[test]
+fn verification_queue_stale_completion_keeps_output() {
+    let f = Fixture::node("require('node:test')('ok',()=>{})");
+    let launched = std::cell::Cell::new(false);
+    let report = execute_checked(f.request(), &|| !launched.replace(true));
+    assert_eq!(report.outcome.code, Some(0));
+    assert_eq!(report.outcome.status, Status::Interrupted);
+    assert!(report.retained && f.path().join("source/a.test.js").is_file());
+}
+#[test]
+fn verification_queue_final_check_blocks_launch_after_materialization() {
+    let f = Fixture::node("require('node:test')('ok',()=>{})");
+    let report = execute_checked(f.request(), &|| {
+        assert!(f.path().join("source/a.test.js").is_file());
+        false
+    });
+    assert_eq!(report.outcome.status, Status::Interrupted);
+    assert!(report.outcome.code.is_none());
+}
+#[test]
 fn node_runs_commit_without_ignored_or_dirty_files() {
     let f=Fixture::node("require('node:test')('private',()=>{if(require('fs').existsSync('ignored')||process.env['PRISM_'+'LIVE']||process.env.npm_config_offline!=='true')throw Error()})");
     fs::write(f.repo.join("ignored"), "secret").unwrap();

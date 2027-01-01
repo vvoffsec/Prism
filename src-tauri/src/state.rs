@@ -305,6 +305,14 @@ pub struct Release {
 }
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Db {
+    #[cfg(not(feature = "webview"))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batches: Vec<crate::verification::queue::Batch>,
+    #[serde(skip)]
+    pub agent_turn: bool,
+    // Native verification reservations, keyed by project. Never restored.
+    #[serde(skip)]
+    pub verifying: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub verification: HashMap<String, crate::verification::state::Profile>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -437,6 +445,8 @@ impl Db {
             );
         }
         crate::integration::operations::recover(&mut db);
+        #[cfg(not(feature = "webview"))]
+        crate::verification::queue::recover(&mut db);
         for j in &mut db.jobs {
             for report in &mut j.observations {
                 crate::artifacts::ownership::interrupt(report);
@@ -614,10 +624,47 @@ impl Db {
     }
     fn integrations_in(&self, project: &str) -> usize {
         self.integrations().filter(|c| c.project == project).count()
+            + usize::from(self.verifying.contains_key(project))
+    }
+    #[cfg(not(feature = "webview"))]
+    pub fn check_verification_slot(&self, project: &Project) -> Result<()> {
+        self.check_slot(project)?;
+        let legacy = self
+            .jobs
+            .iter()
+            .filter(|j| j.state == "Testing")
+            .map(|j| &j.project)
+            .chain(
+                self.integrations()
+                    .filter(|c| {
+                        matches!(
+                            c.intent.as_ref().map(|i| &i.op),
+                            Some(crate::integration::operations::Operation::Test(_))
+                        )
+                    })
+                    .map(|c| &c.project),
+            );
+        let mut count = self.verifying.len();
+        for id in legacy {
+            if id == &project.id {
+                return Err("Wait for this project's tests to finish.".into());
+            }
+            count += 1;
+        }
+        if count >= 2
+            || self.verifying.contains_key(&project.id)
+            || self.installing.as_deref() == Some("Prism")
+        {
+            return Err("Wait for an available verification slot.".into());
+        }
+        Ok(())
     }
     pub fn check_slot(&self, project: &Project) -> Result<()> {
         if self.closing
-            || self.jobs.iter().filter(|j| j.live()).count() + self.integrating.len() >= 4
+            || self.jobs.iter().filter(|j| j.live()).count()
+                + self.integrating.len()
+                + self.verifying.len()
+                >= 4
         {
             return Err("Wait for an available task slot.".into());
         }
@@ -642,7 +689,7 @@ impl Db {
             return None;
         }
         let live: Vec<_> = self.jobs.iter().filter(|j| j.live()).collect();
-        if live.len() + self.integrating.len() >= 4 {
+        if live.len() + self.integrating.len() + self.verifying.len() >= 4 {
             return None;
         }
         let done: HashSet<_> = self

@@ -27,7 +27,7 @@ pub struct Selected {
 }
 
 impl Inventory {
-    fn runnable(&self, key: &str) -> Option<&Check> {
+    pub(super) fn runnable(&self, key: &str) -> Option<&Check> {
         let mut matches = self.checks.iter().filter(|c| c.key == key);
         let check = matches.next()?;
         (matches.next().is_none() && check.blocked.is_none() && !check.setup.is_empty())
@@ -279,6 +279,8 @@ pub enum Reason {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(skip)]
+    pub diagnostics: BTreeMap<String, String>,
     pub history: VecDeque<Run>,
     pub current: BTreeMap<String, (Revision, ResultRow)>,
     pub originals: BTreeMap<String, (Revision, ResultRow)>,

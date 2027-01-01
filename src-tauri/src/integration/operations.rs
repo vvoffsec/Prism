@@ -196,6 +196,7 @@ mod native {
                     Phase::Combining
                 }
                 (Operation::Test(command), Phase::Inspectable) => {
+                    db.check_verification_slot(db.project(&c.project)?)?;
                     checks::validate_command(c, command)?;
                     Phase::Inspectable
                 }

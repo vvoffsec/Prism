@@ -423,7 +423,7 @@ pub fn start_suite(core: &Host, id: &str, suite: Suite, snapshot: &str, head: &s
         }
         let p = db.project(&j.project)?;
         db.ensure_source_free(id)?;
-        db.check_slot(p)?;
+        db.check_verification_slot(p)?;
         (j.clone(), p.clone())
     };
     let wt = core.wt(id)?;
@@ -448,7 +448,7 @@ pub fn start_suite(core: &Host, id: &str, suite: Suite, snapshot: &str, head: &s
         return Err("Private test storage is unavailable.".into());
     }
     core.change(|d| {
-        d.check_slot(d.project(&p.id)?)?;
+        d.check_verification_slot(d.project(&p.id)?)?;
         if d.job(id)?.state != "Review" || d.job(id)?.archived || d.project(&p.id)?.suite != suite {
             return Err("Test request changed.".into());
         }

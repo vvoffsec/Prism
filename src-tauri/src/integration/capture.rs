@@ -275,13 +275,20 @@ struct Checkout {
 
 // Hash tracked content independently of the index stat cache, including clean paths.
 // Reject drivers before git diff or hash-object could invoke them.
-fn checkout(g: Git, c: &Candidate, job: &str, base: &Tree) -> Result<Checkout> {
-    g.verify(&c.root, &c.common, &format!("prism/{job}"))?;
+fn checkout(
+    g: Git,
+    root: &Path,
+    common: &Path,
+    ancestor: &str,
+    job: &str,
+    base: &Tree,
+) -> Result<Checkout> {
+    g.verify(root, common, &format!("prism/{job}"))?;
     check_state(g)?;
     let head = g.text(&["rev-parse", "--verify", "HEAD^{commit}"])?;
     object_id(&head)?;
-    g.text(&["merge-base", "--is-ancestor", &c.base, &head])?;
-    let committed = if head == c.base {
+    g.text(&["merge-base", "--is-ancestor", object_id(ancestor)?, &head])?;
+    let committed = if head == ancestor {
         base.clone()
     } else {
         tree(g, &head)?
@@ -343,8 +350,19 @@ fn checkout(g: Git, c: &Candidate, job: &str, base: &Tree) -> Result<Checkout> {
 }
 
 pub(super) fn clean(g: Git, c: &Candidate, job: &str, commit: &str) -> Result<()> {
-    let expected = tree(g, commit)?;
-    let actual = checkout(g, c, job, &expected)?;
+    clean_checkout(g, &c.root, &c.common, &c.base, job, commit)
+}
+
+pub(crate) fn clean_checkout(
+    g: Git,
+    root: &Path,
+    common: &Path,
+    base: &str,
+    job: &str,
+    commit: &str,
+) -> Result<()> {
+    let expected = tree(g, object_id(commit)?)?;
+    let actual = checkout(g, root, common, base, job, &expected)?;
     if actual.head != commit
         || expected != actual.index
         || expected != actual.disk
@@ -488,7 +506,7 @@ fn project(
     accepted: Option<&crate::completion::Evidence>,
     budget: &mut usize,
 ) -> Result<Input> {
-    let wt = checkout(g, c, &scope.worker, base)?;
+    let wt = checkout(g, &c.root, &c.common, &c.base, &scope.worker, base)?;
     let staged = changed(&wt.committed, &wt.index);
     let final_paths = changed(base, &wt.disk);
     let all = changed(base, &wt.committed)
