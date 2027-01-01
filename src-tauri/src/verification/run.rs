@@ -53,8 +53,8 @@ pub struct Report {
     pub retained: bool,
 }
 
-pub fn runtime(check: &Check) -> Result<String> {
-    Ok(Tools::resolve(check)?.stamp)
+pub fn runtime(check: &Check, repo: &Path, head: &str, stop: &AtomicBool) -> Result<String> {
+    Ok(Tools::resolve(check, Git::new(repo, stop), head)?.stamp)
 }
 
 fn drain(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<std::io::Result<Vec<u8>>> {
@@ -280,6 +280,54 @@ fn relative(cwd: &str, path: &str) -> String {
     }
 }
 
+// Check the original report, before removing private prefixes for the audit.
+// Absolute names have exactly one interpretation. Relative names start at cwd.
+fn owned_report(
+    kind: Kind,
+    source: &Path,
+    cwd: &str,
+    tracked: &BTreeSet<String>,
+    bytes: &[u8],
+) -> bool {
+    let Ok(report) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    let prefix = format!("{}/", source.display()).replace('\\', "/");
+    let owned = |value: &Value| {
+        value.as_str().is_some_and(|raw| {
+            let path = raw.replace('\\', "/");
+            if let Some(rel) = path.strip_prefix(&prefix) {
+                super::contains(cwd, rel) && tracked.contains(rel)
+            } else {
+                tracked.contains(&relative(cwd, &path))
+            }
+        })
+    };
+    if kind != Kind::Playwright {
+        return report["testResults"]
+            .as_array()
+            .is_some_and(|files| files.iter().all(|f| owned(&f["name"])));
+    }
+    let Some(suites) = report["suites"].as_array() else {
+        return false;
+    };
+    let mut pending = suites.iter().collect::<Vec<_>>();
+    while let Some(suite) = pending.pop() {
+        if !owned(&suite["file"]) {
+            return false;
+        }
+        if let Some(children) = suite["suites"].as_array() {
+            pending.extend(children)
+        }
+        if let Some(specs) = suite["specs"].as_array() {
+            if specs.iter().any(|s| !owned(&s["file"])) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn evaluate(
     kind: Kind,
     source: &Path,
@@ -303,25 +351,7 @@ fn evaluate(
         ..output
     };
     if matches!(kind, Kind::Jest | Kind::Vitest | Kind::Playwright) {
-        let owned = serde_json::from_slice::<Value>(out.stdout)
-            .ok()
-            .is_some_and(|v| {
-                let (list, key) = if kind == Kind::Playwright {
-                    ("suites", "file")
-                } else {
-                    ("testResults", "name")
-                };
-                v[list].as_array().is_some_and(|files| {
-                    files.iter().all(|f| {
-                        f[key].as_str().is_some_and(|p| {
-                            let path = p.replace('\\', "/");
-                            (super::contains(cwd, &path) && tracked.contains(&path))
-                                || tracked.contains(&relative(cwd, &path))
-                        })
-                    })
-                })
-            });
-        if !owned {
+        if !owned_report(kind, source, cwd, tracked, output.stdout) {
             out.truncated = true;
         }
     }
@@ -445,7 +475,7 @@ fn attempt(req: &Request, report: &mut Report) -> std::result::Result<(), Status
         return Err(Status::Setup);
     }
     let check = req.check;
-    let tools = Tools::resolve(check).map_err(setup)?;
+    let tools = Tools::resolve(check, Git::new(req.repo, req.stop), &head).map_err(setup)?;
     report.runtime = tools.stamp.clone();
     let source = root.join("source");
     for dir in [&source, &root.join("temp"), &root.join("target")] {
@@ -497,7 +527,7 @@ fn attempt(req: &Request, report: &mut Report) -> std::result::Result<(), Status
     }
     if report.outcome.status == Status::Passed
         && (verify(&source, &files).is_err()
-            || runtime(check).as_ref() != Ok(&report.runtime)
+            || runtime(check, req.repo, &head, req.stop).as_ref() != Ok(&report.runtime)
             || inspect(req).is_err())
     {
         return Err(Status::Incomplete);
@@ -523,6 +553,9 @@ pub fn execute(req: Request<'_>) -> Report {
         report.diagnostic = Some(
             match report.outcome.status {
                 Status::Interrupted => "Verification stopped or timed out.",
+                Status::Setup if matches!(req.check.kind, Kind::Blood | Kind::NativeBuild) => {
+                    "Review the Blood toolchain, tracked lock and pinned offline cache."
+                }
                 Status::Setup if req.check.preparation != Preparation::None => {
                     "Review preparation permission, the package lock and offline cache."
                 }

@@ -117,7 +117,10 @@ fn node_runs_commit_without_ignored_or_dirty_files() {
     assert_eq!(before, f.state());
     assert_eq!(report.outcome.status, Status::Passed, "{report:?}");
     assert_eq!(report.outcome.passed, 1);
-    assert_eq!(report.runtime, runtime(&f.check).unwrap());
+    assert_eq!(
+        report.runtime,
+        runtime(&f.check, &f.repo, &f.rev.head, &f.stop).unwrap()
+    );
     assert!(!report.retained && !f.path().exists());
 }
 
@@ -432,4 +435,111 @@ fn missing_offline_cargo_package_is_setup() {
     let report = execute(f.request());
     assert_eq!(report.outcome.status, Status::Setup, "{report:?}");
     assert!(report.retained);
+}
+
+#[test]
+fn absolute_framework_files_cannot_rebind_to_a_nested_collision() {
+    let root = Path::new(r"C:\private");
+    let tracked = ["nested/sibling/a.test.js".into()].into();
+    for (name, want) in [
+        (r"C:\private\sibling\a.test.js", Status::Incomplete),
+        ("C:/private/sibling/a.test.js", Status::Incomplete),
+        (r"C:\private\nested\sibling\a.test.js", Status::Passed),
+        ("sibling/a.test.js", Status::Passed),
+    ] {
+        let report = serde_json::json!({"success":true,"numPassedTests":1,"numFailedTests":0,"numPendingTests":0,"numTotalTests":1,"testResults":[{"name":name,"status":"passed","assertionResults":[{"fullName":"safe","status":"passed"}]}]});
+        for kind in [Kind::Jest, Kind::Vitest] {
+            assert_eq!(
+                evaluate(
+                    kind,
+                    root,
+                    "nested",
+                    &tracked,
+                    audit::Output {
+                        stdout: report.to_string().as_bytes(),
+                        success: true,
+                        ..Default::default()
+                    }
+                )
+                .0
+                .status,
+                want,
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_playwright_suite_and_spec_must_belong_to_the_check() {
+    for (child, spec, want) in [
+        ("other.js", "a.js", Status::Incomplete),
+        ("a.js", "other.js", Status::Incomplete),
+        ("a.js", "a.js", Status::Passed),
+    ] {
+        let report = serde_json::json!({
+            "stats":{"flaky":0,"expected":1,"unexpected":0,"skipped":0},"errors":[],
+            "suites":[{"file":"a.js","suites":[{"file":child,"specs":[{"file":spec,"tests":[{"status":"expected","expectedStatus":"passed","results":[{"status":"passed"}]}]}]}]}]
+        });
+        assert_eq!(
+            evaluate(
+                Kind::Playwright,
+                Path::new(r"C:\private"),
+                "nested",
+                &["nested/a.js".into()].into(),
+                audit::Output {
+                    stdout: report.to_string().as_bytes(),
+                    success: true,
+                    ..Default::default()
+                }
+            )
+            .0
+            .status,
+            want
+        );
+    }
+}
+
+#[test]
+fn missing_blood_cache_pauses_before_native_script() {
+    let f = Fixture::new(
+        Kind::NativeBuild,
+        &[
+            ("desktop/package.blood", "Package { name: \"fixture\" }"),
+            (
+                "desktop/package.lock",
+                r#"Lock { deps: [LockedDep { hash: "blake3:0000000000000000000000000000000000000000000000000000000000000000" }] }"#,
+            ),
+            (
+                "desktop/build.ps1",
+                "Set-Content -LiteralPath sentinel -Value launched",
+            ),
+        ],
+    );
+    let report = execute(f.request());
+    assert_eq!(report.outcome.status, Status::Setup);
+    assert!(report.outcome.code.is_none());
+    assert!(report.diagnostic.unwrap().contains("Blood"));
+    assert!(!f.path().join("source/sentinel").exists());
+}
+
+#[test]
+fn pinned_blood_package_contents_invalidate_at_the_same_path() {
+    let root = tempfile::tempdir_in(dunce::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let pin = "a".repeat(64);
+    let lock = format!(r#"Lock {{ deps: [LockedDep {{ hash: "blake3:{pin}" }}] }}"#);
+    let dir = root.path().join("v1/pkgs").join(pin);
+    let stamp = || runtime::blood_stamp(root.path(), &lock, false);
+    assert!(stamp().is_err());
+    fs::create_dir_all(dir.join("win")).unwrap();
+    fs::write(dir.join("package.blood"), "Package {}").unwrap();
+    let file = dir.join("win/ui_win.h");
+    fs::write(&file, "first").unwrap();
+    let first = stamp().unwrap();
+    fs::write(&file, "other").unwrap();
+    assert_ne!(stamp().unwrap(), first);
+    fs::write(&file, "first").unwrap();
+    fs::write(root.path().join("v1/pkgs/elsewhere"), "unrelated").unwrap();
+    assert_eq!(stamp().unwrap(), first);
+    assert!(runtime::blood_stamp(root.path(), &lock, true).is_err());
 }

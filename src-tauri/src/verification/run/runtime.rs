@@ -50,9 +50,10 @@ fn installed_cargo(files: &mut Vec<PathBuf>) -> Result<PathBuf> {
 }
 
 impl Tools {
-    pub fn resolve(check: &Check) -> Result<Self> {
+    pub fn resolve(check: &Check, g: Git, head: &str) -> Result<Self> {
         let mut files = Vec::new();
         let mut npm = None;
+        let mut blood_inputs = None;
         let mut vars = BTreeMap::<String, OsString>::new();
         for key in [
             "PATH",
@@ -116,6 +117,16 @@ impl Tools {
                         env::temp_dir().join("prism-blood-027").into(),
                     );
                 }
+                let native = check.kind == Kind::NativeBuild;
+                let path = relative(if native { "desktop" } else { &check.cwd }, "package.lock");
+                let tree = capture::tree(g, head)?;
+                let entry = tree.get(&path).ok_or("Missing tracked Blood lock.")?;
+                let bytes = g.bytes(&["cat-file", "blob", &entry.blob], &[], 256 << 10)?;
+                blood_inputs = Some(blood_stamp(
+                    Path::new(&vars["BLOOD_CACHE_DIR"]),
+                    std::str::from_utf8(&bytes).map_err(err)?,
+                    native,
+                )?);
                 let blood = git::binary("blood")?;
                 if check.kind == Kind::NativeBuild {
                     files.extend([blood, git::binary("clang")?, git::binary("lld-link")?]);
@@ -143,6 +154,9 @@ impl Tools {
         let mut hash = Sha256::new();
         hash.update(b"private-offline-v1");
         hash.update(check.setup.as_bytes());
+        if let Some(inputs) = blood_inputs {
+            hash.update(inputs)
+        }
         if check.kind == Kind::Playwright {
             let dir = vars
                 .get("PLAYWRIGHT_BROWSERS_PATH")
@@ -216,43 +230,86 @@ pub(super) fn browser_stamp(root: &Path) -> Result<[u8; 32]> {
     if !root.is_absolute() {
         return Err("Unknown browser directory.".into());
     }
-    let mut hash = Sha256::new();
     if !root.try_exists().map_err(err)? {
-        return Ok(hash.finalize().into());
+        return Ok(Sha256::digest([]).into());
     }
-    let mut stack = vec![(root.to_owned(), 0)];
+    dependency_stamp(vec![root.to_owned()], true)
+}
+
+// Read exactly the same locked directories consumed by prepare.ps1. The Blood
+// compiler checks lock validity. We also bind evidence to actual cache bytes.
+pub(super) fn blood_stamp(cache: &Path, lock: &str, native: bool) -> Result<[u8; 32]> {
+    const UI: &str = "9b63e2e72b735391924212712d9264400f9f985aee7670727241412f19fac1b1";
+    let mut pins = BTreeSet::new();
+    for tail in lock.split("blake3:").skip(1) {
+        let id = tail
+            .get(..64)
+            .filter(|s| {
+                s.bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            })
+            .ok_or("Unknown Blood package identifier.")?;
+        if !tail[64..].starts_with('"') || !pins.insert(id) || pins.len() > 512 {
+            return Err("Invalid Blood lock.".into());
+        }
+    }
+    if pins.is_empty()
+        || pins.len() != lock.matches("LockedDep").count()
+        || native && !pins.contains(UI)
+    {
+        return Err("Missing Blood package pins.".into());
+    }
+    let _cache = pin(cache)?;
+    let _v1 = pin(&cache.join("v1"))?;
+    let pkgs = cache.join("v1/pkgs");
+    let _pkgs = pin(&pkgs)?;
+    let mut roots = Vec::new();
+    for id in pins {
+        let root = pkgs.join(id);
+        let _dir = pin(&root)?;
+        regular(&root, "package.blood")?;
+        roots.push(root);
+    }
+    dependency_stamp(roots, false)
+}
+
+fn dependency_stamp(roots: Vec<PathBuf>, browser: bool) -> Result<[u8; 32]> {
+    let mut hash = Sha256::new();
+    let mut stack = roots.into_iter().map(|p| (p, 0)).collect::<Vec<_>>();
     let mut count = 0;
-    let mut binaries = BTreeSet::new();
+    let mut inputs = BTreeSet::new();
     while let Some((dir, depth)) = stack.pop() {
         if depth > 24 || fs::symlink_metadata(&dir).map_err(err)?.file_attributes() & 0x400 != 0 {
-            return Err("Unsupported browser directory.".into());
+            return Err("Unsupported dependency directory.".into());
         }
         for entry in fs::read_dir(dir).map_err(err)? {
             count += 1;
             let path = entry.map_err(err)?.path();
             let m = fs::symlink_metadata(&path).map_err(err)?;
             if count > 50_000 || m.file_attributes() & 0x400 != 0 {
-                return Err("Unverified browser files.".into());
+                return Err("Unverified dependency files.".into());
             }
             if m.is_dir() {
                 stack.push((path, depth + 1))
-            } else if path.extension().is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("dll")
-            }) {
-                binaries.insert(path);
+            } else if !browser
+                || path.extension().is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("dll")
+                })
+            {
+                inputs.insert(path);
             }
         }
     }
     let mut left = 2u64 << 30;
-    for path in binaries {
+    for path in inputs {
         let f = fs::File::open(&path).map_err(err)?;
         let size = f.metadata().map_err(err)?.len();
-        left = left.checked_sub(size).ok_or("Excessive browser data.")?;
+        left = left.checked_sub(size).ok_or("Excessive dependency data.")?;
         hash.update(path.as_os_str().as_encoded_bytes());
         hash.update([0]);
         hash.update(size.to_le_bytes());
         if std::io::copy(&mut f.take(size + 1), &mut hash).map_err(err)? != size {
-            return Err("Browser changed during inspection.".into());
+            return Err("Dependency changed during inspection.".into());
         }
     }
     Ok(hash.finalize().into())
