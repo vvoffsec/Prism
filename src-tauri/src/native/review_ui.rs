@@ -260,6 +260,7 @@ impl Changes {
             return multi::confirmation(f, db, batch);
         }
         if let Some(setup) = &self.setup {
+            let mentioned = d.mentioned(db, &snap.id);
             f.button("review-back", "Back to changes");
             f.text(
                 "head",
@@ -276,10 +277,20 @@ impl Changes {
                 .filter(|(_, f)| f.omitted.is_empty())
             {
                 let picked = self.selected.contains(&i);
+                let flagged = mentioned.contains(&file.path);
+                if flagged {
+                    f.text("note", "Mentioned in failure");
+                }
                 f.link(
                     &format!("review-toggle:{i}"),
                     &clip(&file.label, 90),
-                    if picked { "Included" } else { "Excluded" },
+                    if picked {
+                        "Included"
+                    } else if flagged {
+                        "Add to review"
+                    } else {
+                        "Excluded"
+                    },
                     picked,
                 )
             }

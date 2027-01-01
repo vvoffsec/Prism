@@ -137,17 +137,18 @@ pub fn evaluate(
         if let Ok(stderr) =
             std::str::from_utf8(&output.stderr[..output.stderr.len().min(STREAM_LIMIT)])
         {
+            let rust = matches!(kind, Kind::CargoTest | Kind::CargoCheck | Kind::CargoFmt);
             if let Some(code) = stderr
                 .lines()
                 .find_map(|line| line.strip_prefix("error[E")?.split_once("]:").map(|p| p.0))
-                .filter(|s| s.len() == 4 && s.bytes().all(|c| c.is_ascii_digit()))
+                .filter(|s| rust && s.len() == 4 && s.bytes().all(|c| c.is_ascii_digit()))
             {
                 out.diagnostic_code = Some(format!("E{code}"));
                 return (out, Some(format!("Rust compiler error E{code}")));
             }
             message = if stderr.contains("assertion failed") {
                 "Assertion failed"
-            } else if stderr.contains("panicked at") {
+            } else if rust && stderr.contains("panicked at") {
                 "Rust test panicked"
             } else {
                 "Check exited with a failure"

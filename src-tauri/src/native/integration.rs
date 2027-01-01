@@ -1243,13 +1243,24 @@ impl Desk {
         report: &Report,
     ) -> Result<()> {
         f.button("combine-review", "Back to changes");
+        let mentioned = self.mentioned(db, &report.snapshot.id);
         f.text("note","Suggested files include overlaps and changes since the last combination. Select the current diff against the original. Only the chosen files and criteria will be sent.");
         for (i, file) in report.snapshot.files.iter().enumerate() {
             let selected = v.selected.contains(&i);
+            let flagged = mentioned.contains(&file.path);
+            if flagged {
+                f.text("note", "Mentioned in failure");
+            }
             f.link(
                 &format!("combine-path:{i}"),
                 &file.path,
-                if selected { "Selected" } else { "Omitted" },
+                if selected {
+                    "Selected"
+                } else if flagged {
+                    "Add to review"
+                } else {
+                    "Omitted"
+                },
                 selected,
             );
         }

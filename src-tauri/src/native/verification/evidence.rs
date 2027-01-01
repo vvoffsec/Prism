@@ -242,6 +242,23 @@ impl Desk {
                                     .map_or("The session excerpt expired.", String::as_str),
                             );
                         }
+                        if let Some(outcome) = v.failure(key) {
+                            if let Some((path, _)) = &outcome.location {
+                                match v.source.snapshot.files.iter().find(|file| &file.path == path) {
+                                    None => f.text("note", "This location is outside the changed files. Only changes can be added to review."),
+                                    Some(file) if !file.omitted.is_empty() => f.text("note", format!("Mentioned in failure · Excluded from review · {}", file.omitted)),
+                                    Some(_) => f.text("note", "Mentioned in failure · Check the file selection before review."),
+                                }
+                            }
+                            f.button(
+                                &format!("verify-follow:{i}"),
+                                if self.verification.drafts.contains_key(&i) {
+                                    "Resume draft"
+                                } else {
+                                    "Draft follow-up"
+                                },
+                            );
+                        }
                     }
                     if let Some(first) = retry {
                         f.text("note", "First failure");

@@ -1,4 +1,5 @@
 use super::*;
+mod verification_followup;
 use crate::{
     integration::{capture::integration_capture::Fixture, merge::integration_merge::combine},
     verification::{

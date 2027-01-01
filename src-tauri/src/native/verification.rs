@@ -2,6 +2,7 @@
 //! Changing persisted evidence expires a decision instead of replacing it.
 mod decisions;
 mod evidence;
+mod followup;
 mod settings;
 use super::*;
 use crate::{
@@ -52,6 +53,7 @@ impl Drop for Returns {
 pub(super) struct Review {
     pub(super) shown: Option<Arc<View>>,
     dialog: Dialog,
+    drafts: BTreeMap<usize, followup::Draft>,
 }
 #[derive(Default)]
 enum Dialog {
@@ -61,6 +63,7 @@ enum Dialog {
     Run(Batch),
     Decision(decisions::Reader),
     History(Vec<crate::verification::state::Run>, Option<usize>),
+    Followup(usize),
 }
 enum Update {
     Settings(Box<settings::Editor>),
@@ -107,6 +110,11 @@ impl Desk {
         if let Some(p) = &self.verifying {
             p.stop.store(true, Ordering::Release)
         }
+        if let Dialog::Followup(i) = self.verification.dialog {
+            if let Some(draft) = self.verification.drafts.get_mut(&i) {
+                draft.keep(self.fields.remove("verify-message"));
+            }
+        }
         self.verification.dialog = Dialog::None;
         self.fields.retain(|k, _| !k.starts_with("verify-"));
     }
@@ -125,6 +133,7 @@ impl Desk {
             Dialog::Settings(editor) => editor.page().into(),
             Dialog::Run(_) => "verify-run".into(),
             Dialog::History(..) => "verify-history".into(),
+            Dialog::Followup(i) => self.verification.drafts[&i].page().into(),
             Dialog::None => "verify-scan".into(),
         }
     }
@@ -179,6 +188,7 @@ impl Desk {
                     self.panel.clear();
                     self.close_verification_panel();
                 }
+                self.verification.drafts.clear();
             }
         }
     }
@@ -321,6 +331,10 @@ impl Desk {
                     Ok(Update::Done)
                 })
             }
+            "verify-follow" => self.open_followup(db, index()?),
+            _ if matches!(self.verification.dialog, Dialog::Followup(_)) => {
+                self.followup_action(core, db, op, arg)
+            }
             _ if matches!(self.verification.dialog, Dialog::Settings(_)) => {
                 self.settings_action(core, op, arg)
             }
@@ -335,6 +349,7 @@ impl Desk {
                 Dialog::Run(_) => "Review commands",
                 Dialog::Decision(_) => "Review changes",
                 Dialog::History(..) => "Recent runs",
+                Dialog::Followup(_) => "Follow-up",
                 _ => "Project checks",
             },
         );
@@ -350,6 +365,7 @@ impl Desk {
                 Err(e) => f.text("warn", e),
             },
             Dialog::History(runs, selected) => evidence::history(f, runs, *selected),
+            Dialog::Followup(i) => self.verification.drafts[i].render(self, db, f),
             Dialog::None => f.button("verify-scan", "Rescan project checks"),
         }
     }

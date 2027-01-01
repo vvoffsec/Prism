@@ -110,14 +110,14 @@ fn planner<'a>(db: &'a Db, author: &Job) -> Option<&'a Job> {
         .ok()
         .filter(|j| j.planner && j.project == author.project)
 }
-pub(super) fn local_only(db: &Db, author: &Job) -> bool {
+pub(crate) fn local_only(db: &Db, author: &Job) -> bool {
     author.route.local
         || planner(db, author).is_some_and(|j| routing::local_only(&j.prompt))
         || [&author.prompt, &author.title, &author.memory]
             .iter()
             .any(|t| routing::local_only(t))
 }
-pub(super) fn restricted(db: &Db, p: &Project, author: &Job, text: &str) -> bool {
+pub(crate) fn restricted(db: &Db, p: &Project, author: &Job, text: &str) -> bool {
     p.routing.current.ai_project
         || p.name.eq_ignore_ascii_case("prism")
         || planner(db, author)

@@ -1,6 +1,7 @@
 //! Background inspection and explicit decisions. Capture metadata under the Db
 //! lock, inspect the registered checkouts and tools without locks, then validate
 //! the same source, policy and evidence in the transaction consuming consent.
+mod followup;
 mod settings;
 use super::{
     audit, discovery,
@@ -17,6 +18,7 @@ use crate::{
     state::{now, Db},
     Result,
 };
+pub(crate) use followup::Followup;
 pub use settings::Settings;
 use std::{
     collections::{BTreeMap, BTreeSet},
