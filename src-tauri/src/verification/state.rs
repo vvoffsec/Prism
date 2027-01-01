@@ -205,6 +205,13 @@ pub struct Outcome {
     pub failed: u32,
     pub skipped: u32,
     pub elapsed_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<(String, u32)>,
+    /// Digests of uniquely identified executed tests, never the test titles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identities: Vec<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,7 +288,7 @@ pub struct Record {
 }
 
 impl Record {
-    pub fn record(&mut self, run: Run) {
+    pub fn record(&mut self, mut run: Run) {
         // Only a revalidated target run supersedes evidence. Keep unresolved
         // failures even across a revert to an earlier head.
         if !run.original && !run.results.is_empty() {
@@ -291,9 +298,10 @@ impl Record {
             self.corrections.retain(|_, rev| *rev == run.revision);
             self.current.retain(|_, (rev, _)| *rev == run.revision);
         }
-        for row in &run.results {
+        for row in &mut run.results {
             let key = &row.proof.key;
             let entry = (run.revision.clone(), row.clone());
+            row.outcome.identities = Vec::new();
             if run.original {
                 self.originals.insert(key.clone(), entry);
                 continue;
@@ -427,11 +435,12 @@ impl Record {
     }
 }
 #[cfg(test)]
-mod verification_state {
+pub(super) mod verification_state {
     use super::*;
     use crate::state::{Db, Job};
 
-    fn fixture() -> (Profile, Revision, Inventory, BTreeMap<String, String>) {
+    pub(in crate::verification) fn fixture(
+    ) -> (Profile, Revision, Inventory, BTreeMap<String, String>) {
         let rev = Revision {
             project: "p".into(),
             target: "t".into(),

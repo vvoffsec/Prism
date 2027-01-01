@@ -110,4 +110,5 @@ impl Inventory {
         gaps.into_iter().collect()
     }
 }
+pub mod audit;
 pub mod state;
