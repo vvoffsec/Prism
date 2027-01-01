@@ -579,7 +579,7 @@ fn check_name(key: &str) -> &str {
 
 fn directory(path: &str) -> &str {
     if path == "." {
-        "project root"
+        "project root (./)"
     } else {
         path
     }

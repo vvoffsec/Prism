@@ -66,6 +66,24 @@ fn offer_on_add_and_rescan_only_git_projects() {
 }
 
 #[test]
+fn coverage_distinguishes_a_folder_named_project_root() -> Result<()> {
+    let f = Fixture::with_files(
+        &[&["a.txt"], &["b.txt"]],
+        &[("package.json", "{}"), ("project root/package.json", "{}")],
+    )?;
+    let mut d = integration_view::desk(&f);
+    click(&f.core, &mut d, "panel:settings");
+    let settings = perform(&f.core, &mut d, "verify-scan");
+    assert!(settings
+        .data
+        .contains("project root (./) · No package-wide check"));
+    assert!(settings
+        .data
+        .contains("project root · No package-wide check"));
+    Ok(())
+}
+
+#[test]
 fn settings_preview_separates_standing_trust_from_retirement_and_rechecks_save() -> Result<()> {
     let (f, mut d) = worker()?;
     let core = &f.core;
