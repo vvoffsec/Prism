@@ -55,6 +55,33 @@ fn readers(db: &Db, r: &Revision) -> Vec<(String, u64)> {
         .collect()
 }
 impl Binding {
+    /// Use the exact checks admitted by the publication gate. Optional
+    /// checks outside this change never have a runtime in this binding.
+    pub(crate) fn publication_results<'a>(
+        &self,
+        db: &'a Db,
+    ) -> Result<Vec<(&'a Selected, &'a super::state::Outcome)>> {
+        self.validate(db)?;
+        self.request.validate_publication(db, None)?;
+        let r = &self.request.revision;
+        let p = &db.verification[&r.project];
+        let rec = p.records.get(&r.target).ok_or(CHANGED)?;
+        self.runtimes
+            .iter()
+            .map(|(key, runtime)| {
+                let selected = p.checks.get(key).ok_or(CHANGED)?;
+                let (revision, row) = rec.current.get(key).ok_or(CHANGED)?;
+                if revision != r
+                    || row.proof != selected.proof(runtime)
+                    || row.outcome.status != super::state::Status::Passed
+                {
+                    return Err(CHANGED.into());
+                }
+                Ok((selected, &row.outcome))
+            })
+            .collect()
+    }
+
     fn validate(&self, db: &Db) -> Result<()> {
         let r = &self.request.revision;
         let profile = db.verification.get(&r.project).ok_or(CHANGED)?;
@@ -153,7 +180,17 @@ fn inspect_owned(
         .flat_map(|f| std::iter::once(&f.path).chain(&f.renamed_from))
         .map(String::as_str)
         .collect();
-    let mut inspection = audit::inspect(&profile, r, &record, &source.snapshot);
+    let mut inspection =
+        audit::inspect_with_original(&profile, r, &record, &source.snapshot, Some(&original));
+    // A missing member requires an explicit policy edit. A revision-level
+    // approval cannot restore the path or protect its replacement.
+    inspection.required.retain(|d| match &d.issue {
+        Issue::Protection(name) => profile.protections[name]
+            .paths
+            .iter()
+            .all(|p| inventory.has_file(p)),
+        _ => true,
+    });
     let checks = profile.checks.clone();
     let mut unavailable = BTreeMap::new();
     let mut conditional = BTreeSet::new();
@@ -241,6 +278,14 @@ fn inspect_owned(
 }
 
 impl View {
+    pub(crate) fn original_check(&self, key: &str) -> Result<(super::Check, Vec<String>)> {
+        let selected = self.checks.get(key).ok_or(CHANGED)?;
+        if self.inventory.runnable(key) != Some(&selected.check) {
+            return Err("Review setup on this revision before comparing.".into());
+        }
+        selected.comparison(&self.original).ok_or_else(||"The original runner, dependencies or configuration differ, or the check is blocked. Review the original manually.".into())
+    }
+
     pub fn pending(&self) -> &[String] {
         &self.binding.pending
     }
@@ -338,7 +383,15 @@ impl View {
         permissions: Permissions,
         stop: &AtomicBool,
     ) -> Result<String> {
-        let req = self.source.request(keys, manual, original);
+        let mut req = self.source.request(keys, manual, original);
+        if original {
+            for key in &req.keys {
+                let (check, paths) = self.original_check(key)?;
+                if !paths.is_empty() {
+                    req.comparisons.insert(key.clone(), (check.setup, paths));
+                }
+            }
+        }
         let id = core.change(|db| {
             self.validate(db, stop)?;
             let r = &self.source.revision;
@@ -373,14 +426,10 @@ pub fn request(
     let view = shown.refresh(core, stop)?;
     for key in &keys {
         let check = &view.checks.get(key).ok_or(CHANGED)?.check;
-        if (if original {
-            &view.original
-        } else {
-            &view.inventory
-        })
-        .runnable(key)
-            != Some(check)
-        {
+        if original && shown.original_check(key)? != view.original_check(key)? {
+            return Err(CHANGED.into());
+        }
+        if view.inventory.runnable(key) != Some(check) {
             return Err("Review setup on the selected revision first.".into());
         }
     }

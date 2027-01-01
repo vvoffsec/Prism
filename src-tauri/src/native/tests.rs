@@ -25,6 +25,28 @@ mod integration_view {
     }
 
     #[test]
+    fn closure_combine_explains_approved_automatic_baseline() -> Result<()> {
+        for enabled in [false, true] {
+            let f = Fixture::pair()?;
+            let mut d = desk(&f);
+            let core = &f.core;
+            if enabled {
+                core.change(|db| {
+                    db.verification.entry(d.project.clone()).or_default();
+                    Ok(())
+                })?;
+            }
+            click(core, &mut d, "combine-open");
+            click(core, &mut d, "combine-preview");
+            wait(core, &mut d);
+            click(core, &mut d, "combine-local");
+            let consent = render(core, &d);
+            assert_eq!(consent.data.contains("No tests"), !enabled);
+            assert_eq!(consent.data.contains("automatically"), enabled);
+        }
+        Ok(())
+    }
+    #[test]
     fn changed_original_hides_the_chooser() -> Result<()> {
         let (_dir, core, mut d) = fixture();
         let (mut db, lead, workers) = crate::review::panel::tests::integration_repairs(true);
@@ -461,6 +483,103 @@ mod integration_publication_view {
         assert_eq!(core.db.lock().unwrap().candidates[&key].revision, before);
         core.db.lock().unwrap().jobs.last_mut().unwrap().state = "Answered".into();
         assert!(render(&core, &d).buttons.contains("combine-check"));
+        Ok(())
+    }
+
+    #[test]
+    fn closure_profile_push_and_draft_each_show_verified_evidence() -> Result<()> {
+        use crate::verification::{
+            discovery, run,
+            state::{Outcome, ResultRow, Run, Status, Target},
+            targets,
+        };
+        let (f, c, target, _) = setup()?;
+        let core = &f.core;
+        let stop = AtomicBool::new(false);
+        let fake = Arc::new(Offline::new(
+            &f.repo,
+            core.dir.join("bare.git"),
+            &target.branch,
+            &c.base,
+        )?);
+        let inv = discovery::scan(&f.repo, &c.base, &stop)?;
+        core.change(|db| {
+            db.candidates.get_mut(&c.id).unwrap().check = None;
+            db.verification.entry(c.project.clone()).or_default().apply(
+                &inv,
+                &[".:Node"],
+                Default::default(),
+            )
+        })?;
+        // The legacy fixture script needs PRISM_SCRATCH. Seed a passing
+        // private result with the real current runtime and exact candidate.
+        let v = targets::inspect(core, Target::Candidate, &c.id, &stop)?;
+        let runtime = run::runtime(
+            &v.checks[".:Node"].check,
+            &v.source.repo,
+            &v.source.revision.head,
+            &stop,
+        )?;
+        core.change(|db| {
+            let profile = db.verification.get_mut(&c.project).unwrap();
+            let proof = profile.checks[".:Node"].proof(&runtime);
+            profile
+                .records
+                .entry(c.id.clone())
+                .or_default()
+                .record(Run {
+                    revision: v.source.revision,
+                    original: false,
+                    manual: false,
+                    at: now(),
+                    results: vec![ResultRow {
+                        proof,
+                        outcome: Outcome {
+                            status: Status::Passed,
+                            passed: 1,
+                            ..Default::default()
+                        },
+                    }],
+                });
+            Ok(())
+        })?;
+        let mut d = desk(&f);
+        click(core, &mut d, "combine-open");
+        d.integration.as_mut().unwrap().transport = Some(fake.clone());
+        wait(core, &mut d);
+        for (action, other) in [
+            ("combine-push", "combine-draft"),
+            ("combine-draft", "combine-push"),
+        ] {
+            if action == "combine-draft" {
+                click(core, &mut d, "combine-inspect");
+                d.integration.as_mut().unwrap().transport = Some(fake.clone());
+                wait(core, &mut d);
+            }
+            assert!(d.integration.as_ref().unwrap().transport.is_some());
+            let local = super::verification_ui::perform(core, &mut d, "verify-inspect");
+            assert!(
+                local.buttons.contains("combine-publication"),
+                "{}",
+                local.data
+            );
+            click(core, &mut d, "combine-publication");
+            let preview = wait(core, &mut d);
+            assert!(
+                preview.buttons.contains(action) && !preview.buttons.contains(other),
+                "{}",
+                preview.data
+            );
+            assert!(
+                preview.data.contains("node --test contract.test.cjs")
+                    && preview.data.contains("1 passed")
+            );
+            assert!(fake.creates.lock().unwrap().is_empty());
+            click(core, &mut d, action);
+            wait(core, &mut d);
+        }
+        assert_eq!(*fake.pushes.lock().unwrap(), 1);
+        assert_eq!(fake.creates.lock().unwrap().len(), 1);
         Ok(())
     }
 

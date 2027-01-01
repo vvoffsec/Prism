@@ -30,7 +30,10 @@ impl Reader {
                     match &d.issue {
                         Issue::Gap(_) => {
                             label = "Acknowledge gap for this revision";
-                            f.text("note", "Acknowledging missing coverage does not dismiss a failure.");
+                            f.text(
+                                "note",
+                                "Acknowledging missing coverage does not dismiss a failure.",
+                            );
                         }
                         Issue::Protection(n) => {
                             if let Some(g) = v.protections.get(n) {
@@ -44,10 +47,13 @@ impl Reader {
                                 }
                             }
                         }
-                        Issue::TestChange(_) => f.text(
-                            "note",
-                            "Review assertions, exclusions, discovery and expected outcomes. Only this revision is affected.",
-                        ),
+                        Issue::TestChange(key) => {
+                            f.text(
+                                "note",
+                                "Review assertions, exclusions, discovery and expected outcomes. Only this revision is affected.",
+                            );
+                            evidence::missing(f, v, key);
+                        }
                     }
                 }
                 if let Some(d) = fix {

@@ -80,7 +80,7 @@ pub struct Details {
     pub patches: Vec<(String, String)>,
     pub omissions: Vec<String>,
     readers: Vec<(String, u64)>,
-    pub(super) verification: Option<targets::Binding>,
+    pub(crate) verification: Option<targets::Binding>,
 }
 
 impl std::ops::Deref for Publication {

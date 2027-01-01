@@ -1487,7 +1487,6 @@ impl Frame {
     fn publication(&mut self, desk: &Desk, db: &Db, v: &View, p: &Publication) -> Result<()> {
         let c = &p.candidate;
         let author = c.author.as_ref().ok_or(CHANGED)?;
-        let check = c.check.as_ref().ok_or(CHANGED)?;
         self.text("head", "Review publication");
         self.text(
             "byline",
@@ -1510,16 +1509,21 @@ impl Frame {
         self.text("mono", format!("{head} · {}\n{}", p.head, p.head_oid));
         self.text("byline", format!("{} <{}>", author.name, author.email));
         self.text("mono", &author.message);
-        self.text(
-            "good",
-            format!(
-                "{} · {} · {}",
-                check.command.suite.label(),
-                view::stamp(check.started),
-                check.summary
-            ),
-        );
-        self.command_line(&check.command);
+        if let Some(binding) = &p.verification {
+            super::verification::publication_results(self, db, binding)?;
+        } else {
+            let check = c.check.as_ref().ok_or(CHANGED)?;
+            self.text(
+                "good",
+                format!(
+                    "{} · {} · {}",
+                    check.command.suite.label(),
+                    view::stamp(check.started),
+                    check.summary
+                ),
+            );
+            self.command_line(&check.command);
+        }
         self.text(
             "note",
             if findings::required(db, c)? {
@@ -1794,7 +1798,12 @@ impl Consent {
             Approval::Publish(_) => return Err(CHANGED.into()),
             Approval::Combine => {
                 f.text("head", "Create one local commit");
-                f.text("note","Freeze the selected repairs in order, merge against the original and check out one new branch. A conflict stops before checkout. No tests, model calls or uploads.");
+                f.text("note","Freeze the selected repairs in order, merge against the original and check out one new branch. A conflict stops before checkout.");
+                if db.verification.contains_key(&c.project) {
+                    f.text("note", "Approved baseline checks can run automatically after checkout. Publication checks need separate confirmation. No model calls or uploads.");
+                } else {
+                    f.text("note", "No tests, model calls or uploads.");
+                }
                 f.text("mono", format!("prism/{}", c.id));
                 "Combine locally"
             }

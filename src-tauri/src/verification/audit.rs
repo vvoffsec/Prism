@@ -165,14 +165,17 @@ fn identify(out: &mut Outcome, scope: &str, name: &str) {
         && !name.trim().is_empty()
         && name.len() + scope.len() <= 1024
     {
-        let digest = Sha256::new()
-            .chain_update(scope)
-            .chain_update([0])
-            .chain_update(name)
-            .finalize();
-        out.identities
-            .push(u64::from_be_bytes(digest[..8].try_into().unwrap()));
+        out.identities.push(identity(scope, name));
     }
+}
+
+fn identity(scope: &str, name: &str) -> u64 {
+    let digest = Sha256::new()
+        .chain_update(scope)
+        .chain_update([0])
+        .chain_update(name)
+        .finalize();
+    u64::from_be_bytes(digest[..8].try_into().unwrap())
 }
 
 // Node 22 non-TTY TAP. Cross-check the final plan and counters against
@@ -299,6 +302,35 @@ fn flagged(v: &Value) -> bool {
     ]
     .iter()
     .any(|k| !matches!(&v[*k], Value::Null | Value::Bool(false)))
+        || filtered(v)
+        || filtered(&v["config"])
+}
+
+fn filtered(config: &Value) -> bool {
+    [
+        "testNamePattern",
+        "testPathPattern",
+        "testPathPatterns",
+        "grep",
+        "grepInvert",
+        "shard",
+        "onlyChanged",
+        "onlyFailures",
+        "lastFailed",
+        "changedSince",
+    ]
+    .iter()
+    .any(|key| match &config[*key] {
+        Value::Null | Value::Bool(false) => false,
+        Value::String(v) => !v.is_empty() && v != ".*" && v != "/.*/",
+        Value::Array(v) => !v.is_empty(),
+        // Playwright serializes its default RegExp as {}. Discovery
+        // separately rejects explicit filters in the tracked config.
+        Value::Object(v) => !v.is_empty() || *key != "grep",
+        _ => true,
+    }) || config["projects"]
+        .as_array()
+        .is_some_and(|v| v.iter().any(filtered))
 }
 fn jest(v: &Value, out: &mut Outcome) -> Option<()> {
     if flagged(v) {
@@ -358,6 +390,9 @@ fn playwright(v: &Value, out: &mut Outcome) -> Option<()> {
         return None;
     }
     fn walk(suite: &Value, out: &mut Outcome, browsers: &mut u32) -> Option<()> {
+        if flagged(suite) {
+            return None;
+        }
         if let Some(children) = suite.get("suites") {
             for child in children.as_array()? {
                 walk(child, out, browsers)?;
@@ -477,14 +512,190 @@ fn writes_opt_in(code: &str) -> bool {
             let before = code[..i].trim_end_matches(['\'', '"']);
             let after = code[i + name.len()..].trim_start_matches(['\'', '"', ']']);
             before.ends_with("set_var(")
+                || before.ends_with(".env(")
                 || before.ends_with("setenvironmentvariable(")
-                || (before.contains("set-item") && before.contains("env:"))
+                || (before.contains("set-item")
+                    && before.ends_with("env:")
+                    && !before.ends_with("$env:"))
                 || (after.starts_with('=') && !after.starts_with("=="))
                 || ["||=", "??=", "&&=", "+="]
                     .iter()
                     .any(|op| after.starts_with(op))
         })
     })
+}
+
+// Drop Rust string literals used as data (including offline fixture programs).
+// Keep command and environment arguments which can themselves opt into a run.
+fn rust_code(source: &str) -> String {
+    let source = source.replace("'\"'", "'_'");
+    let mut text = source.as_str();
+    let mut out = String::with_capacity(text.len());
+    let mut arguments = false;
+    while let Some((prefix, rest)) = text.split_once('"') {
+        out.push_str(prefix);
+        let raw = prefix.trim_end_matches('#');
+        let hashes = &prefix[raw.len()..];
+        let end = if raw.ends_with('r') {
+            let delimiter = format!("\"{hashes}");
+            rest.find(&delimiter).map(|i| (i, i + delimiter.len()))
+        } else {
+            let mut escaped = false;
+            rest.bytes().enumerate().find_map(|(i, c)| {
+                let end = c == b'"' && !escaped;
+                escaped = c == b'\\' && !escaped;
+                end.then_some((i, i + 1))
+            })
+        };
+        let Some((i, next)) = end else { break };
+        // Keep the entire literal argument array, including later options.
+        arguments = raw.ends_with(".args([")
+            || raw.ends_with(".args(&[")
+            || (arguments && !raw.contains(']'));
+        if arguments
+            || [
+                "set_var(",
+                "::var(",
+                "::var_os(",
+                ".env(",
+                "command::new(",
+                ".arg(",
+            ]
+            .iter()
+            .any(|s| raw.ends_with(s))
+        {
+            out.push('"');
+            out.push_str(&rest[..i]);
+            out.push('"');
+        }
+        text = &rest[next..];
+    }
+    out.push_str(text);
+    out
+}
+
+fn unsafe_code(code: &str, entry: bool) -> bool {
+    writes_opt_in(code)
+        || code.starts_with("fit(")
+        || any(
+            code,
+            &[
+                ".only(",
+                ".only.",
+                "only:true",
+                "fdescribe(",
+                ";fit(",
+                "{fit(",
+                "--test-only",
+                "--test-name-pattern",
+                "--test-skip-pattern",
+                "--grep",
+                "--ignored",
+                "--include-ignored",
+                "--live",
+                "--paid",
+                "--network",
+                "set_var(\"run_live",
+            ],
+        )
+        || (entry
+            && any(
+                code,
+                &[
+                    "playwrightinstall",
+                    "npx",
+                    "npmexec",
+                    "npminstall",
+                    "\"curl",
+                    "'curl",
+                    "\"wget",
+                    "'wget",
+                    "curl-",
+                    "wget-",
+                    "invoke-webrequest",
+                    "invoke-restmethod",
+                    "https.get(",
+                    "http.get(",
+                    "https.request(",
+                    "http.request(",
+                    "https').get(",
+                    "http').get(",
+                    "https\").get(",
+                    "http\").get(",
+                    "ureq::get(",
+                    "reqwest::get(",
+                    "axios.get(",
+                    "axios.post(",
+                    "downloadfile(",
+                    "downloadstring(",
+                    "command::new(\"npx\"",
+                    "command::new(\"npm\").arg(\"install\")",
+                ],
+            ))
+        || (entry && (code.starts_with("curl") || code.starts_with("wget")))
+        || (entry
+            && code
+                .match_indices("fetch(")
+                .any(|(i, _)| !code[..i].ends_with('_')))
+}
+
+/// Apply the same classifier during discovery and fresh launch inspection.
+/// Only explicit entry points and runner configuration are screened.
+pub(super) fn unsafe_entry(path: &str, source: &str) -> bool {
+    let rust = path.ends_with(".rs");
+    let mut code = if rust {
+        source
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect::<String>()
+            .to_ascii_lowercase()
+    } else {
+        compact(source)
+    };
+    if rust {
+        if !any(
+            &code,
+            &[
+                "set_var(",
+                ".env(",
+                ".arg(",
+                ".args(",
+                "command::new(",
+                "reqwest::get(",
+                "ureq::get(",
+                "fetch(",
+            ],
+        ) {
+            return false;
+        }
+        code = rust_code(&code);
+    }
+    if path.contains(".config.") || path.ends_with("package.json") {
+        let config = code.replace(['\'', '"'], "");
+        if any(
+            &config,
+            &[
+                "grep:",
+                "grepinvert:",
+                "testnamepattern:",
+                "testpathpattern:",
+                "testpathpatterns:",
+                "testmatch:",
+                "testignore:",
+                "testpathignorepatterns:",
+                "testregex:",
+                "onlychanged:true",
+                "onlyfailures:true",
+                "shard:",
+                "include:",
+                "exclude:",
+            ],
+        ) {
+            return true;
+        }
+    }
+    unsafe_code(&code, true)
 }
 
 /// Apply to the complete base-to-target diff before starting any adapter.
@@ -526,7 +737,10 @@ pub fn guard(snapshot: &Snapshot) -> crate::Result<()> {
             if old.is_some() == new.is_some() {
                 continue;
             }
-            let code = compact(line);
+            let mut code = compact(&line[1..]);
+            if path.ends_with(".rs") {
+                code = rust_code(&code);
+            }
             let blocked = match (old, new) {
                 (Some(_), None) => {
                     any(&code, OPT_IN_VARIABLES)
@@ -536,44 +750,7 @@ pub fn guard(snapshot: &Snapshot) -> crate::Result<()> {
                             && (code.contains("--offline")
                                 || (opt_in && any(&code, &[".skip(", "skip:true"]))))
                 }
-                (None, Some(_)) => {
-                    writes_opt_in(&code)
-                        || code.starts_with("+fit(")
-                        || any(
-                            &code,
-                            &[
-                                ".only(",
-                                ".only.",
-                                "only:true",
-                                "fdescribe(",
-                                "--test-only",
-                                "--test-name-pattern",
-                                "--grep",
-                                "--ignored",
-                                "--include-ignored",
-                                "--live",
-                                "--paid",
-                                "--network",
-                                "set_var(\"run_live",
-                            ],
-                        )
-                        || (entry
-                            && any(
-                                &code,
-                                &[
-                                    "playwrightinstall",
-                                    "npx",
-                                    "npmexec",
-                                    "npminstall",
-                                    "fetch(",
-                                    "invoke-webrequest",
-                                    "invoke-restmethod",
-                                    "curl",
-                                    "https.get(",
-                                    "http.get(",
-                                ],
-                            ))
-                }
+                (None, Some(_)) => unsafe_code(&code, entry),
                 _ => false,
             };
             if blocked {
@@ -600,6 +777,8 @@ pub struct Inspection {
     pub required: Vec<Decision>,
     pub advisory: Vec<String>,
     pub comparison: BTreeMap<String, Comparison>,
+    /// Tracked source references and opaque IDs only. Never store test names.
+    pub missing: BTreeMap<String, Vec<String>>,
 }
 
 fn digest(value: &impl serde::Serialize) -> String {
@@ -620,17 +799,48 @@ fn test_path(path: &str) -> bool {
     )
 }
 
-/// The caller supplies a freshly validated snapshot and passes required to gate.
-/// Advisory paths and comparison context never substitute for a clean result.
+// Match only unambiguous single-line Node declarations. Dynamic names,
+// escapes and nested reports must be reviewed independently.
+fn literal_deletion(line: &str) -> Option<u64> {
+    let line = line.strip_prefix('-')?.trim_start();
+    let args = line
+        .strip_prefix("test")
+        .or_else(|| line.strip_prefix("it"))?
+        .trim_start()
+        .strip_prefix('(')?
+        .trim_start();
+    let quote = args.chars().next().filter(|q| matches!(q, '\'' | '"'))?;
+    let (name, trailing) = args[1..].split_once(quote)?;
+    (!name.is_empty()
+        && name.len() <= 1024
+        && !name.contains('\\')
+        && trailing.trim_start().starts_with(','))
+    .then(|| identity("", name))
+}
+
+#[cfg(test)]
 pub fn inspect(
     profile: &Profile,
     rev: &Revision,
     record: &Record,
     snapshot: &Snapshot,
 ) -> Inspection {
+    inspect_with_original(profile, rev, record, snapshot, None)
+}
+
+/// The caller supplies a freshly validated snapshot and passes required to gate.
+/// Advisory paths and comparison context never substitute for a clean result.
+pub fn inspect_with_original(
+    profile: &Profile,
+    rev: &Revision,
+    record: &Record,
+    snapshot: &Snapshot,
+    original: Option<&super::Inventory>,
+) -> Inspection {
     let mut result = Inspection::default();
     let mut changes = BTreeSet::new();
     let mut groups = BTreeSet::new();
+    let mut removed = BTreeMap::<u64, Option<(&str, usize)>>::new();
     for f in &snapshot.files {
         let paths = || std::iter::once(&f.path).chain(f.renamed_from.iter());
         for (name, group) in &profile.protections {
@@ -639,19 +849,29 @@ pub fn inspect(
             }
         }
         let mut test = paths().any(|p| test_path(p));
+        let runner = paths().any(|p| p.contains(".config.") || p.ends_with("package.json"));
         let mut review = test && (f.renamed_from.is_some() || f.label.starts_with("Deleted"));
         for (old, new, line) in f.lines() {
             if old.is_some() == new.is_some() {
                 continue;
             }
             let code = compact(line);
+            if let Some(n) = old {
+                if let Some(id) = literal_deletion(line) {
+                    let path = f.renamed_from.as_deref().unwrap_or(&f.path);
+                    removed
+                        .entry(id)
+                        .and_modify(|x| *x = None)
+                        .or_insert(Some((path, n)));
+                }
+            }
             let assertion = code.starts_with("-it(")
                 || code.starts_with("+it(")
+                || (!f.path.ends_with(".rs") && code.contains("expect("))
                 || any(
                     &code,
                     &[
                         "assert",
-                        "expect(",
                         ".should(",
                         "#[test]",
                         "test(",
@@ -662,30 +882,31 @@ pub fn inspect(
             test |= assertion;
             review |= old.is_some() && assertion
                 || new.is_some()
-                    && any(
-                        &code,
-                        &[
-                            ".skip(",
-                            ".todo(",
-                            ".failing(",
-                            ".fail(",
-                            "grep:",
-                            "grepinvert:",
-                            ".fails(",
-                            ".fixme(",
-                            "#[ignore",
-                            "skip:true",
-                            "#[should_panic",
-                            "testmatch",
-                            "testignore",
-                            "testpathignore",
-                            "testregex",
-                            "exclude:",
-                            "include:",
-                            "--filter",
-                            "--test-name-pattern",
-                        ],
-                    );
+                    && ((code.contains("#[cfg_attr(") && any(&code, &["ignore", "should_panic"]))
+                        || ((test || runner)
+                            && any(&code, &["exclude:", "include:", "testnamepattern:"]))
+                        || any(
+                            &code,
+                            &[
+                                ".skip(",
+                                ".todo(",
+                                ".failing(",
+                                ".fail(",
+                                "grep:",
+                                "grepinvert:",
+                                ".fails(",
+                                ".fixme(",
+                                "#[ignore",
+                                "skip:true",
+                                "#[should_panic",
+                                "testmatch",
+                                "testignore",
+                                "testpathignore",
+                                "testregex",
+                                "--filter",
+                                "--test-name-pattern",
+                            ],
+                        ));
         }
         if review {
             let keys = result.changed_tests.entry(f.path.clone()).or_default();
@@ -746,9 +967,19 @@ pub fn inspect(
                     && !r.outcome.identities.is_empty()
                     && r.outcome.identities.len() == r.outcome.passed as usize
             };
+            let compatible = original.map_or_else(
+                || base.proof == current.proof,
+                |inventory| {
+                    selected.comparison(inventory).is_some_and(|(check, _)| {
+                        let mut approved = selected.clone();
+                        approved.check = check;
+                        base.proof == approved.proof(&current.proof.runtime)
+                    })
+                },
+            );
             if a == rev
                 && b == rev
-                && base.proof == current.proof
+                && compatible
                 && current.proof == selected.proof(&current.proof.runtime)
                 && !current.proof.runtime.is_empty()
                 && named(base)
@@ -783,13 +1014,34 @@ pub fn inspect(
                 comparison = if missing.is_empty() {
                     Comparison::Matched
                 } else {
-                    let d = profile.decision(
-                        rev,
-                        Issue::TestChange(key.clone()),
-                        &digest(&(&stamp, &base.proof, &missing)),
-                    );
-                    let reviewed = record.decisions.contains(&d);
-                    result.required.push(d);
+                    let change = profile.decision(rev, Issue::TestChange(key.clone()), &stamp);
+                    let mut uncertain = Vec::new();
+                    let mut reviewed = true;
+                    let locations = result.missing.entry(key.clone()).or_default();
+                    for &id in &missing {
+                        if let Some((path, line)) =
+                            removed.get(id).copied().flatten().filter(|(path, _)| {
+                                selected.check.kind == Kind::Node
+                                    && selected.check.applies(path)
+                                    && result.required.contains(&change)
+                            })
+                        {
+                            locations.push(format!("Original · {path}:{line}"));
+                            reviewed &= record.decisions.contains(&change);
+                        } else {
+                            uncertain.push(id);
+                            locations.push(format!("Unmatched original test · {id:016x}"));
+                        }
+                    }
+                    if !uncertain.is_empty() {
+                        let d = profile.decision(
+                            rev,
+                            Issue::TestChange(key.clone()),
+                            &digest(&(&stamp, &base.proof, &uncertain)),
+                        );
+                        reviewed &= record.decisions.contains(&d);
+                        result.required.push(d);
+                    }
                     if reviewed {
                         Comparison::Reviewed
                     } else {
@@ -1023,6 +1275,159 @@ mod verification_audit {
             Status::Incomplete
         );
     }
+    #[test]
+    fn closure_rejects_partial_framework_reports() {
+        let jest = r#"{"success":true,"numPassedTests":1,"numFailedTests":0,"numPendingTests":0,"numTotalTests":1,"testResults":[{"name":"a.test.js","status":"passed","assertionResults":[{"fullName":"test","status":"passed"}]}]}"#;
+        let pw = r#"{"errors":[],"stats":{"expected":1,"skipped":0,"unexpected":0,"flaky":0},"suites":[{"specs":[{"id":"s","tests":[{"projectId":"p","status":"expected","expectedStatus":"passed","results":[{"status":"passed"}]}]}]}]}"#;
+        for (kind, report, config) in [
+            (
+                Kind::Playwright,
+                pw,
+                r#"{"projects":[{"grep":["only one"]}]}"#,
+            ),
+            (Kind::Playwright, pw, r#"{"grepInvert":"/skip these/"}"#),
+            (Kind::Playwright, pw, r#"{"shard":{"current":1,"total":2}}"#),
+            (Kind::Vitest, jest, r#"{"testNamePattern":"one"}"#),
+            (Kind::Jest, jest, r#"{"testPathPatterns":["a"]}"#),
+        ] {
+            let text = format!(r#"{{"config":{config},{}"#, &report[1..]);
+            assert_eq!(read(kind, &text).status, Status::Incomplete, "{config}");
+        }
+        let default = pw.replacen(
+            "{",
+            r#"{"config":{"projects":[{"grep":{},"grepInvert":null}],"shard":null},"#,
+            1,
+        );
+        assert_eq!(read(Kind::Playwright, &default).status, Status::Passed);
+    }
+
+    #[test]
+    fn closure_conditional_weakening_needs_review() {
+        let (p, rev, _, _) = super::super::state::verification_state::fixture();
+        for line in [
+            "+#[cfg_attr(windows, ignore)]",
+            "+#[cfg_attr(windows, should_panic)]",
+            "+#[cfg_attr(feature = \"win\", ignore = \"issue\")]",
+        ] {
+            assert!(
+                !inspect(&p, &rev, &Record::default(), &patch("src/lib.rs", line))
+                    .required
+                    .is_empty(),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn closure_rust_live_arguments_and_removed_guards_do_not_hide_in_literals() {
+        let source = r#"fn probe(){std::process::Command::new("cargo").args(["test","--include-ignored"]).output();}"#;
+        assert!(unsafe_entry("tests/case.rs", source));
+        assert!(unsafe_entry("tests/case.rs", r#"cmd.arg("--live");"#));
+        assert!(guard(&patch(
+            "tests/case.rs",
+            r#"-if std::env::var("PRISM_PAID").is_err(){ return; }"#
+        ))
+        .is_err());
+        assert!(!unsafe_entry(
+            "tests/case.rs",
+            r#"// std::env::set_var("PRISM_PAID", "1");
+            fn probe(){ if std::env::var("PRISM_PAID").is_err(){ return; } }"#
+        ));
+    }
+
+    #[test]
+    fn closure_non_tests_and_opt_in_reads_are_not_overrides() {
+        let (p, rev, _, _) = super::super::state::verification_state::fixture();
+        for (path, line) in [
+            ("src/lib.rs", "-let a = read().expect(\"value\");"),
+            ("src/ui.js", "+const options = { include: [] }"),
+        ] {
+            assert!(
+                inspect(&p, &rev, &Record::default(), &patch(path, line))
+                    .required
+                    .is_empty(),
+                "{line}"
+            );
+        }
+        assert!(guard(&patch(
+            "test.ps1",
+            "+Set-Item Env:OTHER $env:PRISM_PANEL_LIVE"
+        ))
+        .is_ok());
+    }
+
+    #[test]
+    fn closure_missing_test_survives_interrupted_comparison_and_restart() {
+        let (p, rev, inv, runtimes) = super::super::state::verification_state::fixture();
+        let mut rec = Record::default();
+        for (original, outcome) in [
+            (true, read(Kind::Node, TAP)),
+            (false, read(Kind::Node, &TAP.replace(" - a", " - b"))),
+            (
+                true,
+                Outcome {
+                    status: Status::Interrupted,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            rec.record(Run {
+                revision: rev.clone(),
+                original,
+                manual: true,
+                at: 0,
+                results: vec![ResultRow {
+                    proof: p.checks["a"].proof("node22"),
+                    outcome,
+                }],
+            });
+        }
+        let saved: Record = serde_json::from_slice(&serde_json::to_vec(&rec).unwrap()).unwrap();
+        assert_eq!(
+            saved.history[0].results[0].outcome.status,
+            Status::Interrupted
+        );
+        let i = inspect(&p, &rev, &saved, &Snapshot::default());
+        assert!(saved
+            .gate(
+                &p,
+                &rev,
+                super::super::Stage::Publication,
+                &inv,
+                &runtimes,
+                &i.required
+            )
+            .contains(&Reason::Review(Issue::TestChange("a".into()))));
+    }
+
+    #[test]
+    fn closure_literal_deletion_matches_only_the_reviewed_identity() {
+        let (p, rev, _, _) = super::super::state::verification_state::fixture();
+        let snap = patch("case.test.js", "-test('a', () => {});");
+        let mut rec = Record::default();
+        let row = |name: &str| {
+            (
+                rev.clone(),
+                ResultRow {
+                    proof: p.checks["a"].proof("node22"),
+                    outcome: read(Kind::Node, &TAP.replace(" - a", &format!(" - {name}"))),
+                },
+            )
+        };
+        rec.current.insert("a".into(), row("b"));
+        let changed = inspect(&p, &rev, &rec, &snap).required;
+        assert_eq!(changed.len(), 1);
+        rec.acknowledge(changed[0].clone());
+        rec.originals.insert("a".into(), row("a"));
+        let matched = inspect(&p, &rev, &rec, &snap);
+        assert_eq!(matched.comparison["a"], Comparison::Reviewed);
+        assert_eq!(matched.required, changed);
+        rec.originals.insert("a".into(), row("unrelated"));
+        let extra = inspect(&p, &rev, &rec, &snap);
+        assert_eq!(extra.comparison["a"], Comparison::Missing(1));
+        assert_eq!(extra.required.len(), 2);
+    }
+
     #[test]
     fn frameworks_require_consistent_results() {
         let jest = r#"{"success":true,"numPassedTests":1,"numFailedTests":0,"numPendingTests":0,"numTotalTests":1,"testResults":[{"name":"a.test.js","status":"passed","assertionResults":[{"fullName":"test secret","status":"passed","invocations":1}]}]}"#;

@@ -48,6 +48,7 @@ fn request(db: &Db, id: &str, manual: bool) -> Request {
         keys: vec!["a".into(), "b".into()],
         manual,
         original: false,
+        comparisons: Default::default(),
     }
 }
 fn add(db: &mut Db, id: &str, manual: bool) -> String {
@@ -165,6 +166,49 @@ fn low_space_needs_explicit_one_time_approval_and_restart_pauses() -> Result<()>
     requeue(&mut d, &id, Permissions::default())?;
     d.verification.get_mut("p").unwrap().policy += 1;
     assert!(claim(&mut d, &id).is_err());
+    Ok(())
+}
+#[test]
+fn closure_recover_original_attempt_keeps_complete_identity() -> Result<()> {
+    let dir = tempfile::tempdir().map_err(err)?;
+    let home = dunce::canonicalize(dir.path()).map_err(err)?;
+    let mut d = db();
+    let mut r = request(&d, "p", true);
+    r.original = true;
+    let rev = r.revision.clone();
+    let id = insert(&mut d, r, Permissions::default())?;
+    claim(&mut d, &id)?;
+    let proof = d.verification["p"].checks["a"].proof("node");
+    d.verification
+        .get_mut("p")
+        .unwrap()
+        .records
+        .entry("p".into())
+        .or_default()
+        .record(Run {
+            revision: rev,
+            original: true,
+            manual: true,
+            at: 1,
+            results: vec![ResultRow {
+                proof: proof.clone(),
+                outcome: Outcome {
+                    status: Status::Passed,
+                    passed: 1,
+                    identities: vec![123],
+                    ..Default::default()
+                },
+            }],
+        });
+    begin(&mut d, &id, Receipt::reserve(&home)?, proof)?;
+    d.save(&home)?;
+    let restored = Db::open(&home)?;
+    let rec = &restored.verification["p"].records["p"];
+    assert_eq!(
+        rec.history[0].results[0].outcome.status,
+        Status::Interrupted
+    );
+    assert_eq!(rec.originals["a"].1.outcome.identities, [123]);
     Ok(())
 }
 #[test]

@@ -145,6 +145,7 @@ fn worker_draft_is_editable_private_and_expires_on_route_or_failure_change() -> 
         core,
         &event(&edit, "panel:", "verify-message", "My unsent edit"),
     )?;
+    perform(core, &mut d, "verify-inspect");
     let edit = perform(core, &mut d, "verify-follow:0");
     assert_eq!(edit.inputs["verify-message"], "My unsent edit");
     handle(

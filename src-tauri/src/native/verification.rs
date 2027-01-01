@@ -176,19 +176,21 @@ impl Desk {
             Err(e) => self.message = e,
             Ok(Update::Settings(editor)) => self.dialog(Dialog::Settings(editor)),
             Ok(update) => {
-                if let Update::Inspected(view, revision) = update {
-                    if let (Some(c), Some(rev)) = (&mut self.integration, revision) {
-                        c.verified_decision(&view.source.snapshot.id, rev)
-                    }
-                    self.verification.shown = Some(view);
-                } else {
-                    self.verification.shown = None;
-                }
                 if self.panel == "verification" {
                     self.panel.clear();
                     self.close_verification_panel();
                 }
-                self.verification.drafts.clear();
+                if let Update::Inspected(view, revision) = update {
+                    if let (Some(c), Some(rev)) = (&mut self.integration, revision) {
+                        c.verified_decision(&view.source.snapshot.id, rev)
+                    }
+                    self.verification
+                        .drafts
+                        .retain(|i, draft| draft.matches(&view, *i));
+                    self.verification.shown = Some(view);
+                } else {
+                    self.verification.shown = None;
+                }
             }
         }
     }
@@ -299,7 +301,14 @@ impl Desk {
             }
             "verify-run" | "verify-original" | "verify-publication" | "verify-baseline" => {
                 let v = self.shown(db)?;
+                let mut changes = BTreeMap::new();
                 let checks = match op {
+                    "verify-original" => {
+                        let key = v.checks.keys().nth(index()?).ok_or(EXPIRED)?;
+                        let (check, paths) = v.original_check(key)?;
+                        changes.insert(key.clone(), paths);
+                        vec![check]
+                    }
                     "verify-publication" | "verify-baseline" => remaining(
                         &v,
                         if op == "verify-publication" {
@@ -316,11 +325,10 @@ impl Desk {
                         .check
                         .clone()],
                 };
-                self.dialog(Dialog::Run(Batch::new(
-                    v.source.revision.clone(),
-                    checks,
-                    op == "verify-original",
-                )));
+                let mut batch =
+                    Batch::new(v.source.revision.clone(), checks, op == "verify-original");
+                batch.changes = changes;
+                self.dialog(Dialog::Run(batch));
                 Ok(())
             }
             "verify-accept" => {
@@ -389,6 +397,7 @@ struct Batch {
     revision: Revision,
     checks: Vec<Check>,
     original: bool,
+    changes: BTreeMap<String, Vec<String>>,
     resume: Option<(String, usize, queue::State)>,
     permissions: Permissions,
 }
@@ -399,6 +408,7 @@ impl Batch {
             revision,
             checks,
             original,
+            changes: Default::default(),
             resume: None,
             permissions: Permissions {
                 publication,
@@ -408,16 +418,18 @@ impl Batch {
     }
     fn resume(db: &Db, b: &queue::Batch) -> Result<Self> {
         let rev = &b.request.revision;
-        let approved = &db.verification.get(&rev.project).ok_or(EXPIRED)?.checks;
         let checks = b
             .request
             .keys
             .get(b.next..)
             .ok_or(EXPIRED)?
             .iter()
-            .map(|k| approved.get(k).map(|s| s.check.clone()).ok_or(EXPIRED))
-            .collect::<std::result::Result<_, _>>()?;
+            .map(|k| b.request.selected(db, k).map(|s| s.check))
+            .collect::<Result<_>>()?;
         let mut batch = Self::new(rev.clone(), checks, b.request.original);
+        for (key, (_, paths)) in &b.request.comparisons {
+            batch.changes.insert(key.clone(), paths.clone());
+        }
         batch.resume = Some((b.id.clone(), b.next, b.state));
         Ok(batch)
     }
@@ -428,7 +440,12 @@ impl Batch {
                 .iter()
                 .find(|b| b.id == *id && b.next == *next && b.state == *state)
                 .ok_or(EXPIRED)?;
-            if Self::resume(db, b)?.checks != self.checks {
+            let fresh = Self::resume(db, b)?;
+            if fresh.revision != self.revision
+                || fresh.checks != self.checks
+                || fresh.changes != self.changes
+                || fresh.original != self.original
+            {
                 return Err(EXPIRED.into());
             }
         } else {
@@ -475,6 +492,22 @@ impl Batch {
         for check in &self.checks {
             f.line();
             command(f, check);
+            if self.original {
+                f.text("mono", format!("Original setup · {}", check.setup));
+                if let Some(paths) = self.changes.get(&check.key).filter(|p| !p.is_empty()) {
+                    f.text(
+                        "mono",
+                        format!(
+                            "Current setup · {}",
+                            db.verification[&rev.project].checks[&check.key].check.setup
+                        ),
+                    );
+                    f.text("warn","Approve the original test inputs once. Your saved requirements stay unchanged.");
+                    for path in paths {
+                        f.text("mono", format!("Changed test input · {path}"));
+                    }
+                }
+            }
         }
         let prepare = self
             .checks
@@ -516,6 +549,18 @@ impl Batch {
         }
     }
 }
+pub(super) fn publication_results(
+    f: &mut Frame,
+    db: &Db,
+    binding: &targets::Binding,
+) -> Result<()> {
+    for (selected, result) in binding.publication_results(db)? {
+        command(f, &selected.check);
+        evidence::outcome(f, result);
+    }
+    Ok(())
+}
+
 fn command(f: &mut Frame, c: &Check) {
     f.text(
         "byline",

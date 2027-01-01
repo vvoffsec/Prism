@@ -175,6 +175,7 @@ impl Source {
             keys,
             manual,
             original,
+            comparisons: Default::default(),
         }
     }
 }

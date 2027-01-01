@@ -362,6 +362,14 @@ fn evaluate(
 const FULL: Duration = Duration::from_secs(20 * 60);
 const QUICK: Duration = Duration::from_secs(5 * 60);
 
+fn deadline(kind: Kind) -> Duration {
+    match kind {
+        Kind::CargoFmt | Kind::CargoCheck | Kind::Blood => QUICK,
+        Kind::CargoTest => Duration::from_secs(45 * 60),
+        _ => FULL,
+    }
+}
+
 fn prepare(
     req: &Request,
     tools: &Tools,
@@ -501,10 +509,7 @@ fn attempt(
     }
     let mut cmd = tools.command(&source.join(&check.cwd), &root);
     cmd.args(&check.argv[1..]);
-    let limit = match check.kind {
-        Kind::CargoFmt | Kind::CargoCheck | Kind::Blood => QUICK,
-        _ => FULL,
-    };
+    let limit = deadline(check.kind);
     if !current() {
         return Err(Status::Interrupted);
     }

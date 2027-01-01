@@ -115,10 +115,10 @@ impl Profile {
             if name.trim().is_empty()
                 || group.paths.is_empty()
                 || group.checks.is_empty()
-                || (!unchanged && !group.paths.is_subset(&inventory.files))
+                || !group.paths.is_subset(&inventory.files)
                 || group.checks.iter().any(|k| !checks.contains_key(k))
             {
-                return Err("Select tracked paths and approved checks for each protection.".into());
+                return Err("Replace or retire missing paths and select approved checks for each protection.".into());
             }
             let stable = unchanged
                 && group
@@ -187,6 +187,51 @@ pub struct Proof {
     pub runtime: String,
 }
 impl Selected {
+    /// Comparing edited tests is safe to offer only when the selected
+    /// runner, file set, configuration and dependencies are unchanged.
+    pub(crate) fn comparison(&self, original: &Inventory) -> Option<(Check, Vec<String>)> {
+        let key = &self.check.key;
+        let check = original.runnable(key)?;
+        if check == &self.check {
+            return Some((check.clone(), Vec::new()));
+        }
+        let mut expected = self.check.clone();
+        expected.setup.clone_from(&check.setup);
+        let inputs = original.inputs.get(key)?;
+        if *check != expected || !inputs.keys().eq(self.inputs.keys()) {
+            return None;
+        }
+        let mut paths = Vec::new();
+        for (path, identity) in inputs {
+            if self.inputs[path] == *identity {
+                continue;
+            }
+            let relative = if check.cwd == "." {
+                path.as_str()
+            } else {
+                path.strip_prefix(&check.cwd)?.strip_prefix('/')?
+            };
+            let entry = match check.kind {
+                Kind::Node => check
+                    .argv
+                    .iter()
+                    .skip(2)
+                    .any(|arg| arg.strip_prefix("./").unwrap_or(arg) == relative),
+                Kind::Jest | Kind::Vitest | Kind::Playwright => {
+                    let file = relative.rsplit('/').next()?;
+                    (file.contains(".test.") || file.contains(".spec."))
+                        && !file.contains(".config.")
+                }
+                _ => false,
+            };
+            if !entry {
+                return None;
+            }
+            paths.push(path.clone());
+        }
+        (!paths.is_empty()).then(|| (check.clone(), paths))
+    }
+
     pub fn proof(&self, runtime: &str) -> Proof {
         let bytes =
             serde_json::to_vec(&self.check).expect("Check contains only serializable fields");
@@ -285,6 +330,7 @@ pub struct Decision {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reason {
     InvalidRevision,
+    MissingProtection(String, String),
     NoSuite,
     Changed(String),
     Missing(String),
@@ -328,7 +374,14 @@ impl Record {
             let entry = (run.revision.clone(), row.clone());
             row.outcome.identities = Vec::new();
             if run.original {
-                self.originals.insert(key.clone(), entry);
+                // Failed or interrupted attempts remain in history. They must
+                // never erase a comparable original and its unresolved review.
+                let comparable = |(rev, row): &(Revision, ResultRow)| {
+                    rev == &run.revision && row.clean() && !row.outcome.identities.is_empty()
+                };
+                if comparable(&entry) || !self.originals.get(key).is_some_and(comparable) {
+                    self.originals.insert(key.clone(), entry);
+                }
                 continue;
             }
             self.current.insert(key.clone(), entry);
@@ -411,6 +464,11 @@ impl Record {
             .any(|s| s.is_empty())
         {
             reasons.push(Reason::InvalidRevision);
+        }
+        for (group, protection) in &profile.protections {
+            for path in protection.paths.difference(&inventory.files) {
+                reasons.push(Reason::MissingProtection(group.clone(), path.clone()));
+            }
         }
         for failure in &self.failures {
             if failure.revision == *revision && failure.retry.is_none() {
@@ -719,6 +777,47 @@ pub(super) mod verification_state {
             [Reason::Failed("a".into()), Reason::NoSuite]
         );
     }
+    #[test]
+    fn closure_missing_member_blocks_even_after_review_until_replaced() {
+        use crate::review::diff::{File, Snapshot};
+        let (mut p, r, mut inv, m) = fixture();
+        let protection = |path: &str| {
+            BTreeMap::from([(
+                "g".into(),
+                Protection {
+                    paths: [path.into()].into(),
+                    checks: ["a".into()].into(),
+                },
+            )])
+        };
+        p.apply(&inv, &["a"], protection("helper")).unwrap();
+        let mut rec = Record::default();
+        rec.record(run(&p, &r, Status::Passed));
+        let old = p.decision(&r, Issue::Protection("g".into()), "reviewed");
+        rec.acknowledge(old.clone());
+        inv.files.remove("helper");
+        for stage in [Stage::Baseline, Stage::Publication] {
+            assert!(!rec.gate(&p, &r, stage, &inv, &m, &[old.clone()]).is_empty());
+        }
+        assert!(p.apply(&inv, &["a"], protection("helper")).is_err());
+        p.apply(&inv, &["a"], protection("new")).unwrap();
+        let snapshot = Snapshot {
+            files: vec![File {
+                path: "new".into(),
+                patch: "@@ -1 +1 @@\n-old\n+new".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let review = crate::verification::audit::inspect(&p, &r, &rec, &snapshot);
+        let reasons = rec.gate(&p, &r, Stage::Publication, &inv, &m, &review.required);
+        assert_eq!(reasons, [Reason::Review(Issue::Protection("g".into()))]);
+        rec.acknowledge(review.required[0].clone());
+        assert!(rec
+            .gate(&p, &r, Stage::Publication, &inv, &m, &review.required)
+            .is_empty());
+    }
+
     #[test]
     fn protection_requires_tracked_paths_and_selected_checks() {
         let (mut p, r, i, _) = fixture();

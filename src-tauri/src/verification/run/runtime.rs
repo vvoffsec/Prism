@@ -153,7 +153,14 @@ impl Tools {
         files.push(exe.clone());
         let mut hash = Sha256::new();
         hash.update(b"private-offline-v1");
-        hash.update(check.setup.as_bytes());
+        // Setup is separately bound in the exact definition proof. Keep
+        // runner identity comparable across one-time test edits.
+        if !matches!(
+            check.kind,
+            Kind::Node | Kind::Jest | Kind::Vitest | Kind::Playwright
+        ) {
+            hash.update(check.setup.as_bytes());
+        }
         if let Some(inputs) = blood_inputs {
             hash.update(inputs)
         }

@@ -643,6 +643,8 @@ fn verify_project(mut w: Window) -> Result<Window> {
     w.submit("panel:", "", "@escape");
     let failed = w.complete("verify-inspect");
     assert!(failed.data.contains("Exit 1") && !failed.buttons.contains("verify-accept"));
+    let excerpt = w.db().verification[&p.id].records[&job.id].diagnostics[".:Node"].clone();
+    assert!(!excerpt.is_empty() && failed.data.contains(&excerpt));
     w.drive("@narrow", "");
     w.drive("@top", "");
     w.drive("", "verification-failed-light");
@@ -690,6 +692,9 @@ fn verify_project(mut w: Window) -> Result<Window> {
     })?;
     let expired = w.complete("verify-inspect");
     assert!(expired.data.contains("session excerpt expired"));
+    assert!(!w.db().verification[&p.id].records[&job.id]
+        .diagnostics
+        .contains_key(".:Node"));
     assert_eq!(w.db().verification[&p.id].records[&job.id].history.len(), 1);
     fs::write(dir.join("ready.txt"), "ready").map_err(err)?;
     w.click("verify-run:0");

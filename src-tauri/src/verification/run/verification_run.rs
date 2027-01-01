@@ -127,6 +127,40 @@ fn verification_queue_final_check_blocks_launch_after_materialization() {
     assert!(report.outcome.code.is_none());
 }
 #[test]
+fn closure_unchanged_entry_points_block_before_launch_on_both_commits() {
+    for original in [false, true] {
+        for call in [
+            "fetch('https://invalid.invalid')",
+            "process.env.PRISM_NETWORK = '1'",
+            "process.env.PRISM_PAID = 'yes'",
+            "process.env.PRISM_PANEL_LIVE = '1'",
+            "require('node:https').get(url)",
+        ] {
+            let mut f= Fixture::node(&format!("require('node:fs').writeFileSync('sentinel','ran'); require('node:test')('ok',()=>{{}}); if(false){{{call}}}"));
+            f.check.blocked = None;
+            let report = execute(Request {
+                original,
+                ..f.request()
+            });
+            assert_eq!(report.outcome.status, Status::Setup, "{call}");
+            assert!(report.outcome.code.is_none() && !f.path().join("source/sentinel").exists());
+        }
+        let f = Fixture::node(
+            "const test=require('node:test'); test('safe',{skip:!!process.env.PRISM_LIVE},()=>{})",
+        );
+        assert_eq!(
+            execute(Request {
+                original,
+                ..f.request()
+            })
+            .outcome
+            .status,
+            Status::Passed
+        );
+    }
+}
+
+#[test]
 fn node_runs_commit_without_ignored_or_dirty_files() {
     let f=Fixture::node("require('node:test')('private',()=>{if(require('fs').existsSync('ignored')||process.env['PRISM_'+'LIVE']||process.env.npm_config_offline!=='true')throw Error()})");
     fs::write(f.repo.join("ignored"), "secret").unwrap();
@@ -197,7 +231,7 @@ fn changed_definition_revision_or_source_cannot_pass() {
 
 #[test]
 fn timeout_and_stop_keep_private_work() {
-    let f = Fixture::node("setInterval(()=>{},1000)");
+    let f = Fixture::node("require('node:test');setInterval(()=>{},1000)");
     f.stop.store(true, Ordering::Release);
     assert_eq!(execute(f.request()).outcome.status, Status::Interrupted);
     f.stop.store(false, Ordering::Release);
@@ -217,7 +251,7 @@ fn storage_fails_closed_for_unknown_space_and_replaced_folders() {
     assert!(storage::allowed(Some(1), true));
     assert!(storage::allowed(Some(2 << 30), false));
     for child in [true, false] {
-        let f = Fixture::node("throw Error()");
+        let f = Fixture::node("require('node:test');throw Error()");
         let outside = f.root.path().join("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("sentinel"), "keep").unwrap();
@@ -520,6 +554,18 @@ fn every_playwright_suite_and_spec_must_belong_to_the_check() {
 }
 
 #[test]
+fn closure_only_full_cargo_receives_longer_deadline() {
+    for (kind, minutes) in [
+        (Kind::CargoTest, 45),
+        (Kind::CargoCheck, 5),
+        (Kind::Playwright, 20),
+        (Kind::NativeBuild, 20),
+    ] {
+        assert_eq!(deadline(kind), Duration::from_secs(minutes * 60));
+    }
+}
+
+#[test]
 fn missing_blood_cache_pauses_before_native_script() {
     let f = Fixture::new(
         Kind::NativeBuild,
@@ -527,7 +573,7 @@ fn missing_blood_cache_pauses_before_native_script() {
             ("desktop/package.blood", "Package { name: \"fixture\" }"),
             (
                 "desktop/package.lock",
-                r#"Lock { deps: [LockedDep { hash: "blake3:0000000000000000000000000000000000000000000000000000000000000000" }] }"#,
+                r#"Lock { deps: [LockedDep { hash: "blake3:9b63e2e72b735391924212712d9264400f9f985aee7670727241412f19fac1b1" }, LockedDep { hash: "blake3:0000000000000000000000000000000000000000000000000000000000000000" }] }"#,
             ),
             (
                 "desktop/build.ps1",

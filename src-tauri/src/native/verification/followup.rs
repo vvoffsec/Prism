@@ -41,6 +41,11 @@ fn verification_followup_rename_keeps_both_names_private_from_siblings() {
 }
 
 impl Draft {
+    pub(super) fn matches(&mut self, v: &View, index: usize) -> bool {
+        self.preview = None;
+        self.bound.matches(v, index)
+    }
+
     pub(super) fn page(&self) -> &'static str {
         if self.preview.is_some() {
             "verify-send"
@@ -260,10 +265,19 @@ impl Desk {
     pub(super) fn open_followup(&mut self, db: &Db, i: usize) -> Result<()> {
         let v = self.shown(db)?;
         let key = v.checks.keys().nth(i).ok_or(EXPIRED)?;
+        let bound = Followup::bind(&v, db, key)?;
+        if self
+            .verification
+            .drafts
+            .get_mut(&i)
+            .is_some_and(|d| !d.bound.refresh_draft(&bound))
+        {
+            self.verification.drafts.remove(&i);
+        }
         if let std::collections::btree_map::Entry::Vacant(entry) = self.verification.drafts.entry(i)
         {
             let mut draft = Draft {
-                bound: Followup::bind(&v, db, key)?,
+                bound,
                 recipient: None,
                 message: String::new(),
                 paths: BTreeSet::new(),

@@ -21,6 +21,8 @@ pub(crate) struct Followup {
     pub key: String,
     pub workers: Vec<Contributor>,
     revision: Revision,
+    result: super::super::state::ResultRow,
+    excerpt: Option<String>,
     serial: u64,
     policy: u64,
     sharing: Sharing,
@@ -34,6 +36,21 @@ impl View {
 }
 
 impl Followup {
+    pub(crate) fn matches(&self, view: &View, index: usize) -> bool {
+        self.revision == view.source.revision
+            && view.checks.keys().nth(index) == Some(&self.key)
+            && view.failure(&self.key).is_some()
+            && view.record.current[&self.key].1 == self.result
+            && view.record.diagnostics.get(&self.key) == self.excerpt.as_ref()
+    }
+
+    // Only an unsent draft can follow an unrelated history update. Its
+    // preview is discarded and must be confirmed against the new binding.
+    pub(crate) fn refresh_draft(&mut self, fresh: &Self) -> bool {
+        self.serial = fresh.serial;
+        self == fresh
+    }
+
     pub(crate) fn bind(view: &View, db: &Db, key: &str) -> Result<Self> {
         let r = &view.source.revision;
         let record = db
@@ -91,6 +108,8 @@ impl Followup {
             key: key.into(),
             workers,
             revision: r.clone(),
+            result: view.record.current[key].1.clone(),
+            excerpt: view.record.diagnostics.get(key).cloned(),
             serial: record.serial,
             policy: db.project(&r.project)?.routing.revision,
             sharing,

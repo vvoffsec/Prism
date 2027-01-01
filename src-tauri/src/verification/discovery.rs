@@ -33,12 +33,47 @@ fn framework_test(name: &str) -> bool {
         })
 }
 
+fn js_entry(path: &str) -> bool {
+    let name = split(path).1;
+    framework_test(name)
+        || (matches!(
+            name.rsplit('.').next(),
+            Some("js" | "cjs" | "mjs" | "ts" | "cts" | "mts" | "jsx" | "tsx" | "json")
+        ) && (name.contains(".config.")
+            || name.to_lowercase().contains("setup")
+            || name.to_lowercase().contains("teardown")
+            || path.split('/').any(|s| s == "__tests__")))
+}
+
+fn uses_node_test(source: &str) -> bool {
+    let compact = source
+        .split_whitespace()
+        .collect::<String>()
+        .replace('"', "'");
+    [
+        "from'node:test'",
+        "require('node:test')",
+        "import('node:test')",
+    ]
+    .iter()
+    .any(|s| compact.contains(s))
+}
+
 fn inspect(path: &str) -> bool {
     let name = split(path).1;
     matches!(
         name,
-        "Cargo.toml" | "package.json" | "package.blood" | "sample.test.ps1"
-    ) || framework_test(name)
+        "Cargo.toml"
+            | "package.json"
+            | "package.blood"
+            | "sample.test.ps1"
+            | "sample.ps1"
+            | "build.ps1"
+            | "prepare.ps1"
+    ) || js_entry(path)
+        || path.ends_with(".rs")
+        || path.starts_with(".cargo/")
+        || path.contains("/.cargo/")
 }
 
 fn metadata(g: Git, tree: &Tree) -> Result<BTreeMap<String, String>> {
@@ -140,6 +175,35 @@ pub fn scan(repo: &Path, head: &str, stop: &AtomicBool) -> Result<Inventory> {
         }
     }
     inv.cargo(&cargo, &tree)?;
+    // Git supplied the exact bounded blobs, including unchanged entries.
+    // Check each once, then attribute a rejection only to relevant adapters.
+    let blocked = files
+        .iter()
+        .filter(|(path, source)| {
+            let name = split(path).1;
+            !matches!(name, "package.json" | "Cargo.toml" | "package.blood")
+                && audit::unsafe_entry(path, source)
+        })
+        .map(|(path, _)| (path, inv.owner(path)))
+        .collect::<Vec<_>>();
+    for check in &mut inv.checks {
+        if check.blocked.is_none() {
+            let inputs = &inv.inputs[&check.key];
+            if let Some((path, _)) = blocked.iter().find(|(path, owner)| {
+                inputs.contains_key(*path)
+                    || (check.kind == Kind::CargoTest
+                        && path.ends_with(".rs")
+                        && owner.is_some_and(|dir| check.scope.iter().any(|root| root == dir)))
+            }) {
+                check.blocked = Some(format!(
+                    "Review focused, live, paid or download hooks in {path} before running."
+                ));
+            }
+        }
+        if check.blocked.is_some() {
+            inv.suggested.remove(&check.key);
+        }
+    }
     inv.checks
         .sort_by_key(|c| (c.stage == Stage::Publication, c.kind == Kind::Node));
     if inv.checks.len() > 256 {
@@ -279,15 +343,18 @@ impl Inventory {
         }
         let mut tests = vec![];
         let mut inputs = vec![];
-        let mut blocked = None;
-        let mut node_blocked = None;
+        let mut excluded = Vec::new();
         for path in tree.keys().filter(|p| self.owner(p) == Some(root)) {
             let name = split(path).1;
             if node_test(name) {
-                tests.push(path.clone());
+                if files.get(path).is_some_and(|s| uses_node_test(s)) {
+                    tests.push(path.clone());
+                } else {
+                    excluded.push(path.as_str());
+                }
             }
-            if (inspect(path)
-                && !matches!(name, "Cargo.toml" | "package.blood" | "sample.test.ps1"))
+            if js_entry(path)
+                || name == "package.json"
                 || matches!(
                     name,
                     ".npmrc"
@@ -304,28 +371,9 @@ impl Inventory {
             {
                 inputs.push(path.clone());
             }
-            if framework_test(name)
-                && files.get(path).is_some_and(|s| {
-                    [
-                        ".only(",
-                        ".only (",
-                        "--test-only",
-                        "--ignored",
-                        "playwright install",
-                        "npx ",
-                        "PRISM_LIVE",
-                        "--live",
-                        "--paid",
-                    ]
-                    .iter()
-                    .any(|bad| s.contains(bad))
-                })
-            {
-                blocked = Some("Review focused, live or installation test entry points.".into());
-                if node_test(name) {
-                    node_blocked = blocked.clone();
-                }
-            }
+        }
+        if !excluded.is_empty() {
+            self.roots.get_mut(root).unwrap().notes.push(format!("No node:test import · Excluded from node --test. Review framework coverage for {}.",excluded.join(", ")));
         }
         if !tests.is_empty() {
             let mut argv = args("node --test");
@@ -346,6 +394,8 @@ impl Inventory {
                     "tests/live/report.test.mjs".into(),
                     "tests/live/report.mjs".into(),
                 ]
+            } else if !excluded.is_empty() {
+                tests.clone()
             } else {
                 vec![root.into()]
             };
@@ -353,7 +403,7 @@ impl Inventory {
                 .iter()
                 .filter(|path| {
                     let name = split(path).1;
-                    node_test(name)
+                    tests.contains(path)
                         || matches!(
                             name,
                             "package.json"
@@ -376,8 +426,7 @@ impl Inventory {
                 root == ".",
                 &node_inputs,
                 tree,
-            )
-            .blocked = node_blocked;
+            );
         }
         for (dep, kind, cmd) in [
             (
@@ -415,7 +464,16 @@ impl Inventory {
                 } else {
                     Preparation::Manual
                 };
-                check.blocked = blocked.clone();
+                if !lock {
+                    check.blocked = Some(
+                        "Track package-lock.json in this package for offline preparation.".into(),
+                    );
+                } else if kind == Kind::Jest
+                    && audit::unsafe_entry("package.json", &pkg["jest"].to_string())
+                {
+                    check.blocked =
+                        Some("Review focused or unsafe Jest setup in package.json.".into());
+                }
             }
         }
         if root == "." && tree.contains_key("tests/live/sample.test.ps1") {
@@ -687,6 +745,30 @@ mod nested_discovery {
     }
 
     #[test]
+    fn closure_prism_offline_fixtures_are_not_active_hooks() {
+        for (path, code) in [
+            (
+                "src-tauri/src/verification/audit.rs",
+                include_str!("audit.rs"),
+            ),
+            (
+                "src-tauri/src/verification/run/verification_run.rs",
+                include_str!("run/verification_run.rs"),
+            ),
+            (
+                "src-tauri/src/verification/discovery.rs",
+                include_str!("discovery.rs"),
+            ),
+            (
+                "tests/live/report.test.mjs",
+                include_str!("../../../tests/live/report.test.mjs"),
+            ),
+        ] {
+            assert!(!audit::unsafe_entry(path, code), "{path}");
+        }
+    }
+
+    #[test]
     fn sampler_and_playwright_changes_leave_node_unchanged() {
         let dir = fixture();
         let repo = dir.path();
@@ -714,7 +796,7 @@ mod nested_discovery {
         for (path, data) in [
             ("package.json", r#"{"scripts":{"test":"cargo test --manifest-path src-tauri/Cargo.toml","pretest":"echo hit > sentinel","extra":"npx playwright install"},"devDependencies":{"@playwright/test":"1"}}"#),
             ("package-lock.json", "{}"),
-            ("tests/live/report.test.mjs", "test()"),
+            ("tests/live/report.test.mjs", "import test from 'node:test'; test()"),
             ("tests/live/sample.test.ps1", ""),
             ("src-tauri/Cargo.toml", "[package]\nname='prism'\nversion='1.0.0'\n[target.'cfg(windows)'.dependencies]\na={path='disposition'}\nb={path='webview-memory',optional=true}"),
             ("src-tauri/Cargo.lock", ""),
@@ -743,6 +825,92 @@ mod nested_discovery {
 
     fn read(repo: &Path) -> Inventory {
         scan(repo, "HEAD", &AtomicBool::new(false)).unwrap()
+    }
+
+    #[test]
+    fn closure_framework_files_and_missing_lock_are_explained() {
+        let dir = fixture();
+        let repo = dir.path();
+        write(
+            repo,
+            "package.json",
+            r#"{"devDependencies":{"jest":"1","vitest":"1","@playwright/test":"1"}}"#,
+        );
+        write(
+            repo,
+            "tests/live/report.test.mjs",
+            "import test from 'node:test'; test('ok',()=>{})",
+        );
+        write(
+            repo,
+            "jest.test.js",
+            "test('jest',()=>expect(true).toBe(true))",
+        );
+        write(repo, "v.test.js", "import { test } from 'vitest';");
+        write(
+            repo,
+            "p.test.js",
+            "const {test}=require('@playwright/test')",
+        );
+        fs::remove_file(repo.join("package-lock.json")).unwrap();
+        commit(repo);
+        let inv = read(repo);
+        let node = inv.runnable(".:Node").unwrap();
+        assert!(inv.suggested.contains(&node.key));
+        assert_eq!(node.argv, ["node", "--test", "tests/live/report.test.mjs"]);
+        assert!(inv.roots["."].notes.iter().any(|n| n.contains("node:test")));
+        for key in [".:Playwright", ".:Jest", ".:Vitest"] {
+            let c = inv.checks.iter().find(|c| c.key == key).unwrap();
+            assert!(!inv.suggested.contains(key) && inv.runnable(key).is_none());
+            assert!(c.blocked.as_deref().unwrap().contains("package-lock.json"));
+        }
+    }
+
+    #[test]
+    fn closure_filters_and_config_hooks_block_frameworks() {
+        let dir = fixture();
+        let repo = dir.path();
+        for code in [
+            "export default {grep:/narrow/}",
+            "export default {grepInvert:/skip/}",
+            "export default {test:{testNamePattern:'one'}}",
+            "fetch('https://invalid.invalid')",
+            "process.env.PRISM_PAID = '1'",
+        ] {
+            write(repo, "nested/vitest.config.ts", code);
+            commit(repo);
+            let inv = read(repo);
+            assert!(inv.runnable("nested:Vitest").is_none(), "{code}");
+            assert!(inv.runnable(".:Node").is_some());
+        }
+    }
+
+    #[test]
+    fn closure_rust_entry_points_keep_fixtures_and_guarded_reads() {
+        let dir = fixture();
+        let repo = dir.path();
+        let path = "kev/tests/entry.rs";
+        write(
+            repo,
+            path,
+            r#"#[test] fn safe() { let _ = std::env::var("PRISM_PANEL_LIVE"); let fixture="fetch(url)"; }"#,
+        );
+        commit(repo);
+        assert!(read(repo).runnable("kev:CargoTest").is_some());
+        write(
+            repo,
+            path,
+            r#"#[test] fn live() {std::env::set_var("PRISM_PANEL_LIVE", "1");}"#,
+        );
+        commit(repo);
+        assert!(read(repo).runnable("kev:CargoTest").is_none());
+        write(
+            repo,
+            "kev/build.rs",
+            r#"fn main(){ std::process::Command::new("curl").arg("https://invalid.invalid").output(); }"#,
+        );
+        commit(repo);
+        assert!(read(repo).runnable("kev:CargoCheck").is_none());
     }
 
     #[test]
@@ -966,7 +1134,7 @@ mod nested_discovery {
         write(
             repo,
             "tests/live/report.test.mjs",
-            "test.only('x', () => {})",
+            "import test from 'node:test'; test.only('x', () => {})",
         );
         commit(repo);
         let new = read(repo);

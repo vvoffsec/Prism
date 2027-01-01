@@ -18,7 +18,7 @@ fn finish(core: &Host, desk: &mut Desk) -> Frame {
     }
     render(core, desk)
 }
-fn perform(core: &Host, d: &mut Desk, op: &str) -> Frame {
+pub(super) fn perform(core: &Host, d: &mut Desk, op: &str) -> Frame {
     click(core, d, op);
     let f = finish(core, d);
     assert!(d.message.is_empty(), "{op} · {}", d.message);
@@ -280,6 +280,90 @@ fn failures_retry_history_storage_resume_and_stop_do_not_send_or_reset_drafts() 
     let db = core.db.lock().unwrap();
     assert!(db.batches.is_empty());
     assert_eq!(db.job(&d.thread)?.event, before);
+    drop(db);
+    core.change(|db| {
+        db.update(&d.thread, "Accepted", "accepted")?
+            .accepted_revision = Some(s.revision.head.clone());
+        Ok(())
+    })?;
+    let accepted = render(core, &d);
+    assert!(accepted.buttons.contains("verify-recent"));
+    let history = perform(core, &mut d, "verify-recent");
+    assert!(history.buttons.contains("verify-history:0"));
+    assert!(
+        !history.buttons.contains("verify-again") && !history.buttons.contains("verify-accept")
+    );
+    Ok(())
+}
+
+#[test]
+fn closure_original_preview_and_comparison_bind_edited_node_test() -> Result<()> {
+    const PATH: &str = "tests/live/report.test.mjs";
+    let f=Fixture::with_files(&[&[PATH],&["b.txt"]], &[("package.json","{}"),(PATH,"import test from 'node:test';\ntest('retained',()=>{});\ntest('private original title',()=>{});\n")])?;
+    let core = &f.core;
+    f.write(
+        0,
+        PATH,
+        "import test from 'node:test';\ntest('retained',()=>{});\n",
+    );
+    git::run(&f.wt(0), &["commit", "-am", "edit"])?;
+    let mut d = integration_view::desk(&f);
+    d.open(&d.project.clone(), &f.workers[0]);
+    let original = discovery::scan(&f.repo, &f.base, &RUN)?;
+    let current = discovery::scan(&f.wt(0), "HEAD", &RUN)?;
+    let key = ".:Node";
+    core.change(|db| {
+        db.verification.entry(d.project.clone()).or_default().apply(
+            &current,
+            &[key],
+            Default::default(),
+        )
+    })?;
+    let inspect =
+        || crate::verification::targets::inspect(core, Target::Worker, &f.workers[0], &RUN);
+    let settle = || {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !core.db.lock().unwrap().batches.is_empty() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    crate::verification::targets::check_again(core, Target::Worker, &f.workers[0], &RUN)?;
+    settle();
+    let frame = perform(core, &mut d, "verify-inspect");
+    assert!(frame.buttons.contains("verify-review:0"));
+    click(core, &mut d, "expand:check-0");
+    let preview = perform(core, &mut d, "verify-original:0");
+    assert!(preview.data.contains(&original.checks[0].setup));
+    assert!(preview.data.contains(PATH) && preview.data.contains(&current.checks[0].setup));
+    perform(core, &mut d, "verify-run-now");
+    settle();
+    let v = inspect()?;
+    assert_eq!(v.record.current[key].1.outcome.passed, 1);
+    assert_eq!(v.record.originals[key].1.outcome.passed, 2);
+    assert_ne!(
+        v.record.current[key].1.proof.definition,
+        v.record.originals[key].1.proof.definition
+    );
+    assert_eq!(v.checks[key].check, current.checks[0]);
+    assert_eq!(v.inspection.required.len(), 1);
+    assert_eq!(
+        v.inspection.comparison[key],
+        crate::verification::audit::Comparison::Missing(1)
+    );
+    perform(core, &mut d, "verify-inspect");
+    let review = perform(core, &mut d, "verify-review:0");
+    assert!(review.data.contains("tests/live/report.test.mjs:3"));
+    perform(core, &mut d, "verify-confirm");
+    assert_eq!(
+        inspect()?.inspection.comparison[key],
+        crate::verification::audit::Comparison::Reviewed
+    );
+    assert!(
+        !serde_json::to_string(&core.db.lock().unwrap().verification)
+            .unwrap()
+            .contains("private original title")
+    );
     Ok(())
 }
 
@@ -355,9 +439,9 @@ fn fixes_setup_deltas_survive_a_restart_and_name_deleted_paths() -> Result<()> {
         &[&["a.txt"], &["b.txt"]],
         &[
             ("package.json", "{}"),
-            ("a.test.js", "original"),
+            ("a.test.js", "require('node:test')('original',()=>{})"),
             (".nvmrc", "22"),
-            ("b.test.js", "same"),
+            ("b.test.js", "require('node:test')('same',()=>{})"),
         ],
     )?;
     let core = &f.core;
@@ -369,7 +453,11 @@ fn fixes_setup_deltas_survive_a_restart_and_name_deleted_paths() -> Result<()> {
         *p = serde_json::from_slice(&serde_json::to_vec(p).map_err(err)?).map_err(err)?;
         Ok(())
     })?;
-    fs::write(f.repo.join("a.test.js"), "modified").map_err(err)?;
+    fs::write(
+        f.repo.join("a.test.js"),
+        "require('node:test')('modified',()=>{})",
+    )
+    .map_err(err)?;
     fs::write(f.repo.join("package-lock.json"), "{}").map_err(err)?;
     fs::remove_file(f.repo.join(".nvmrc")).map_err(err)?;
     git::run(

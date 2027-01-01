@@ -143,6 +143,7 @@ impl Desk {
         for reason in reasons {
             let reason = match reason {
                 Reason::InvalidRevision => "Revision could not be verified.".into(),
+                Reason::MissingProtection(name, path) => format!("{name} · Missing {path}. Review setup on this revision to replace the path or retire the protection."),
                 Reason::NoSuite => "Select a runnable test suite before publication.".into(),
                 Reason::Failed(key) => {
                     format!("{key} failed. Retry the entire failed suite or change the revision.")
@@ -271,7 +272,7 @@ impl Desk {
                         )
                     }
                     if let Some((_, row)) = v.record.originals.get(key).filter(|(r, _)| r == rev) {
-                        f.text("note", "Original commit · Comparison only");
+                        f.text("note", "Original commit · Comparison only. See Recent runs for later attempts.");
                         outcome(f, &row.outcome)
                     }
                     if let Some(c) = v.inspection.comparison.get(key) {
@@ -283,7 +284,8 @@ impl Desk {
                                 Comparison::Reviewed => "Matches your review".into(),
                                 Comparison::Missing(n) => format!("{n} original tests missing"),
                             },
-                        )
+                        );
+                        missing(f, &v, key);
                     }
                     if recorded
                         && v.record.current[key].1.outcome.status == Status::Setup
@@ -356,6 +358,13 @@ pub(super) fn issue(i: &Issue) -> String {
         Issue::Gap(s) => format!("Missing coverage · {s}"),
         Issue::Protection(s) => format!("Protected changes · {s}"),
         Issue::TestChange(s) => format!("Test coverage changed · {s}"),
+    }
+}
+pub(super) fn missing(f: &mut Frame, v: &View, key: &str) {
+    if let Some(paths) = v.inspection.missing.get(key) {
+        for path in paths {
+            f.text("mono", path);
+        }
     }
 }
 pub(super) fn outcome(f: &mut Frame, o: &Outcome) {

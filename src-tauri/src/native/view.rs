@@ -117,6 +117,15 @@ impl Frame {
             "expand:completion",
             &format!("Completion\x1f{status}"),
         );
+        if j.state == "Accepted"
+            && db
+                .verification
+                .get(&p.id)
+                .and_then(|profile| profile.records.get(&j.id))
+                .is_some_and(|record| !record.history.is_empty())
+        {
+            self.button("verify-recent", "Recent runs");
+        }
         if !open {
             return Ok(());
         }

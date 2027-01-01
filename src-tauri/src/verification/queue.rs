@@ -36,6 +36,10 @@ pub struct Request {
     pub keys: Vec<String>,
     pub manual: bool,
     pub original: bool,
+    // Only setup deltas for an explicitly reviewed original. Never applied
+    // to the standing profile, automatic checks or current results.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) comparisons: std::collections::BTreeMap<String, (String, Vec<String>)>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
@@ -60,6 +64,22 @@ pub struct Batch {
 }
 
 impl Request {
+    pub(crate) fn selected(&self, db: &Db, key: &str) -> Result<super::state::Selected> {
+        let mut selected = db
+            .verification
+            .get(&self.revision.project)
+            .and_then(|profile| profile.checks.get(key))
+            .ok_or("Check removed.")?
+            .clone();
+        if let Some((setup, _)) = self.comparisons.get(key) {
+            if !self.original || !self.manual {
+                return Err("Confirm the original comparison first.".into());
+            }
+            selected.check.setup.clone_from(setup);
+        }
+        Ok(selected)
+    }
+
     pub(super) fn validate_publication(&self, db: &Db, owner: Option<&str>) -> Result<()> {
         if self.stamp != Stamp::read_owned(db, Target::Candidate, &self.revision.target, owner)? {
             return Err("Publication source changed.".into());
@@ -359,12 +379,31 @@ fn execute_with_space(
         req.validate(&db, b.next, &b.permissions)?;
         let rev = &req.revision;
         let key = req.keys.get(b.next).ok_or("Missing verification step.")?;
-        let selected = db.verification[&rev.project].checks[key].clone();
+        let selected = req.selected(&db, key)?;
         drop(db);
         if stop.load(Ordering::Acquire) {
             return Err("Stopped.".into());
         }
         let source = req.inspect(core, stop)?;
+        if req.original {
+            let original = super::discovery::scan(&source.repo, &rev.base, stop)?;
+            let db = core.db.lock().map_err(err)?;
+            let (check, paths) = db
+                .verification
+                .get(&rev.project)
+                .and_then(|p| p.checks.get(key))
+                .and_then(|s| s.comparison(&original))
+                .ok_or("Original setup changed.")?;
+            if selected.check != check
+                || req
+                    .comparisons
+                    .get(key)
+                    .map_or(&[][..], |(_, paths)| paths.as_slice())
+                    != paths
+            {
+                return Err("Inspect the original setup again.".into());
+            }
+        }
         if !b.space(free_space()) {
             return pause_for_space(core, id);
         }
