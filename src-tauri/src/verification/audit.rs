@@ -477,7 +477,7 @@ fn writes_opt_in(code: &str) -> bool {
             let after = code[i + name.len()..].trim_start_matches(['\'', '"', ']']);
             before.ends_with("set_var(")
                 || before.ends_with("setenvironmentvariable(")
-                || before.ends_with("set-itemenv:")
+                || (before.contains("set-item") && before.contains("env:"))
                 || (after.starts_with('=') && !after.starts_with("=="))
                 || ["||=", "??=", "&&=", "+="]
                     .iter()
@@ -1074,6 +1074,24 @@ mod verification_audit {
             }],
             ..Default::default()
         }
+    }
+    #[test]
+    fn powershell_live_setter_blocks_named_paths_in_any_order() {
+        for line in [
+            "+Set-Item -Path Env:PRISM_PANEL_LIVE -Value 1",
+            "+Set-Item -Value 1 -LiteralPath 'Env:PRISM_PANEL_LIVE'",
+            "+Set-Item Env:PRISM_LIVE 1",
+        ] {
+            assert!(
+                guard(&patch("tests/live/acceptance.ps1", line)).is_err(),
+                "{line}"
+            );
+        }
+        assert!(guard(&patch(
+            "tests/live/acceptance.ps1",
+            "+Get-Item -Path Env:PRISM_PANEL_LIVE"
+        ))
+        .is_ok());
     }
     #[test]
     fn opt_in_reads_and_comparisons_preserve_guards() {
