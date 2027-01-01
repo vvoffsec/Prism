@@ -21,6 +21,9 @@ pub struct Protection {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selected {
     pub check: Check,
+    /// Git mode and blob ID only. Older profiles have the aggregate stamp.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, String>,
     // Only tracked file scopes can also cover their deepest owner.
     file_owners: BTreeSet<String>,
     pub generation: u64,
@@ -94,6 +97,7 @@ impl Profile {
                 key.to_owned(),
                 Selected {
                     check: check.clone(),
+                    inputs: inventory.inputs.get(key).cloned().unwrap_or_default(),
                     file_owners: check
                         .scope
                         .iter()

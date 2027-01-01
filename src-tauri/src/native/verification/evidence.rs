@@ -193,17 +193,19 @@ impl Desk {
             }
             for (i, (key, s)) in rows {
                 let current = v.current(key);
+                let manual = v.manual_result(key);
+                let recorded = current || manual;
                 let failed = failure(&v, key);
                 let retry = v.record.failures.iter().find(|r| {
                     r.revision == *rev
                         && r.first.proof.key == *key
                         && r.retry.is_some()
-                        && current
+                        && recorded
                         && r.first.proof.definition == v.record.current[key].1.proof.definition
                 });
-                let status = if v.conditional.contains(key) {
+                let status = if v.conditional.contains(key) && !manual {
                     "Manual only".into()
-                } else if !current {
+                } else if !recorded {
                     "Unchecked".into()
                 } else if retry.is_some() && !failed {
                     "Passed on retry".into()
@@ -211,20 +213,27 @@ impl Desk {
                     let o = &v.record.current[key].1.outcome;
                     format!("{:?} · {} ms", o.status, o.elapsed_ms)
                 };
+                let prefix = if manual { "Manual · " } else { "" };
                 let toggle = format!("check-{i}");
                 let open = failed != self.expanded.contains(&toggle);
                 f.button(
                     &format!("expand:{toggle}"),
-                    &format!("{} · {status}", clip(key, 34)),
+                    &format!("{} · {prefix}{status}", clip(key, 34)),
                 );
                 if let Some(reason) = v.unavailable.get(key) {
                     f.text("warn", reason)
                 }
                 if open {
                     command(f, &s.check);
-                    if current {
+                    if manual {
+                        f.text(
+                            "note",
+                            "Optional on this revision. Tool environment not rechecked.",
+                        );
+                    }
+                    if recorded {
                         outcome(f, &v.record.current[key].1.outcome);
-                        if failed {
+                        if current && failed {
                             f.text(
                                 "note",
                                 v.record
@@ -259,7 +268,7 @@ impl Desk {
                             },
                         )
                     }
-                    if current
+                    if recorded
                         && v.record.current[key].1.outcome.status == Status::Setup
                         && v.record.current[key].1.outcome.failed == 0
                     {
@@ -272,7 +281,7 @@ impl Desk {
                     f.row(&[
                         (
                             &format!("verify-run:{i}"),
-                            if current {
+                            if recorded {
                                 "Rerun full check…"
                             } else {
                                 "Run check…"
@@ -322,7 +331,8 @@ fn batch(f: &mut Frame, b: &queue::Batch) {
     );
 }
 fn failure(v: &View, key: &str) -> bool {
-    v.current(key) && v.record.current[key].1.outcome.status != Status::Passed
+    (v.current(key) || v.manual_result(key))
+        && v.record.current[key].1.outcome.status != Status::Passed
 }
 pub(super) fn issue(i: &Issue) -> String {
     match i {

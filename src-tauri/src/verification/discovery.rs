@@ -145,6 +145,18 @@ pub fn scan(repo: &Path, head: &str, stop: &AtomicBool) -> Result<Inventory> {
     if inv.checks.len() > 256 {
         return Err("Too many verification checks.".into());
     }
+    // Bound the per-check setup identities saved with standing approval,
+    // including repeated inputs shared by workspace checks.
+    if inv
+        .inputs
+        .values()
+        .flatten()
+        .map(|(path, id)| path.len() + id.len())
+        .sum::<usize>()
+        > 512 * 1024
+    {
+        return Err("Too many setup files for verification.".into());
+    }
     Ok(inv)
 }
 
@@ -167,15 +179,18 @@ impl Inventory {
         tree: &Tree,
     ) -> &mut Check {
         let mut hash = Sha256::new();
+        let mut identities = BTreeMap::new();
         for path in inputs {
             let entry = &tree[path];
-            hash.update(format!("{path}\0{} {}\n", entry.mode, entry.blob));
+            let identity = format!("{} {}", entry.mode, entry.blob);
+            hash.update(format!("{path}\0{identity}\n"));
+            identities.insert(path.clone(), identity);
         }
         let key = format!("{root}:{kind:?}");
         if suggest {
             self.suggested.insert(key.clone());
         }
-        self.inputs.insert(key.clone(), inputs.to_vec());
+        self.inputs.insert(key.clone(), identities);
         self.checks.push(Check {
             key,
             version: 1,

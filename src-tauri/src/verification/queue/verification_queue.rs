@@ -466,3 +466,58 @@ fn stale_launch_or_duplicate_does_not_reassign_controls() -> Result<()> {
     assert!(!control.stop.load(Ordering::Acquire));
     Ok(())
 }
+
+#[test]
+fn verification_ui_resume_checks_only_remaining_permissions() -> Result<()> {
+    let mut d = db();
+    let check = &mut d
+        .verification
+        .get_mut("p")
+        .unwrap()
+        .checks
+        .get_mut("a")
+        .unwrap()
+        .check;
+    check.preparation = Preparation::NpmOffline;
+    check.stage = Stage::Publication;
+    let req = request(&d, "p", true);
+    let id = insert(
+        &mut d,
+        req,
+        Permissions {
+            prepare: true,
+            publication: true,
+            low_space: false,
+        },
+    )?;
+    pause_queued(&mut d);
+    assert!(requeue(&mut d, &id, Permissions::default()).is_err());
+    requeue(
+        &mut d,
+        &id,
+        Permissions {
+            prepare: true,
+            publication: true,
+            low_space: false,
+        },
+    )?;
+    claim(&mut d, &id)?;
+    let pass = ResultRow {
+        proof: d.verification["p"].checks["a"].proof("jest"),
+        outcome: Outcome {
+            status: Status::Passed,
+            passed: 1,
+            ..Default::default()
+        },
+    };
+    record(&mut d, &id, pass.clone())?;
+    d.batches[0].pause(State::LowSpace);
+    d.verifying.remove("p");
+    requeue(&mut d, &id, Permissions::default())?;
+    claim(&mut d, &id)?;
+    let b = &d.batches[0];
+    assert_eq!(b.request.keys[b.next], "b");
+    assert!(!b.permissions.prepare && !b.permissions.publication);
+    assert_eq!(d.verification["p"].records["p"].current["a"].1, pass);
+    Ok(())
+}

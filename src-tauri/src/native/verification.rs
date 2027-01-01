@@ -21,23 +21,25 @@ const EXPIRED: &str = "Verification changed. Inspect the revision again.";
 const PERMISSIONS: &str = "Project code runs with your Windows permissions outside the agent sandbox and can access the network. A private checkout only isolates files.";
 const PREPARE: &str = "npm ci --offline --ignore-scripts --no-audit --no-fund";
 
-#[derive(Default)]
 pub(super) struct Returns {
-    worker: Option<thread::JoinHandle<()>>,
+    notify: mpsc::SyncSender<()>,
     stop: Arc<AtomicBool>,
 }
 impl Returns {
-    pub(super) fn dispatch(&mut self, core: &Host) {
-        if self.worker.as_ref().is_some_and(|h| !h.is_finished()) {
-            return;
-        }
-        let core = core.clone();
-        let stop = self.stop.clone();
-        self.worker = Some(thread::spawn(move || {
-            if let Err(e) = targets::on_return(&core, &stop) {
-                let _ = core.app.emit("fault", e);
+    pub(super) fn new(probe: impl Fn(&AtomicBool) + Send + 'static) -> Self {
+        // Keep one wakeup if the user returns during a slow inspection.
+        let (notify, events) = mpsc::sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = stop.clone();
+        thread::spawn(move || {
+            while events.recv().is_ok() && !worker.load(Ordering::Acquire) {
+                probe(&worker)
             }
-        }));
+        });
+        Self { notify, stop }
+    }
+    pub(super) fn dispatch(&self) {
+        let _ = self.notify.try_send(());
     }
 }
 impl Drop for Returns {
@@ -315,6 +317,7 @@ impl Desk {
                 let v = self.shown(db)?;
                 self.verify_work(core, "Rechecking the revision…", move |core, stop| {
                     targets::accept(core, &v, stop)?;
+                    crate::artifacts::cleanup::after_accept(core, &v.source.revision.target)?;
                     Ok(Update::Done)
                 })
             }

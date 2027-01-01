@@ -66,9 +66,9 @@ impl Request {
         }
         Ok(())
     }
-    fn validate(&self, db: &Db, permissions: &Permissions) -> Result<()> {
+    fn validate(&self, db: &Db, next: usize, permissions: &Permissions) -> Result<()> {
         self.stamp.validate(db, &self.revision)?;
-        if self.keys.is_empty()
+        if next >= self.keys.len()
             || self.keys.iter().collect::<BTreeSet<_>>().len() != self.keys.len()
             || (!self.manual
                 && (self.original
@@ -79,7 +79,9 @@ impl Request {
             return Err("Choose distinct checks and confirm one-time permissions.".into());
         }
         let profile = &db.verification[&self.revision.project];
-        for key in &self.keys {
+        // A recovered batch retains the completed prefix for history. The
+        // resume preview grants permissions only for its unfinished steps.
+        for key in &self.keys[next..] {
             let selected = profile.checks.get(key).ok_or("Check removed.")?;
             if selected.check.stage == Stage::Publication && !permissions.publication
                 || selected.check.preparation == Preparation::NpmOffline && !permissions.prepare
@@ -113,7 +115,7 @@ pub(super) fn insert(
     mut request: Request,
     permissions: Permissions,
 ) -> Result<String> {
-    request.validate(db, &permissions)?;
+    request.validate(db, 0, &permissions)?;
     // A click cannot convert an in-flight automatic run into a manual retry.
     // Submit only the additional commands, retaining the original consent.
     for b in &db.batches {
@@ -165,7 +167,7 @@ fn requeue(db: &mut Db, id: &str, permissions: Permissions) -> Result<()> {
     }
     let mut request = b.request.clone();
     request.manual = true;
-    request.validate(db, &permissions)?;
+    request.validate(db, b.next, &permissions)?;
     let b = &mut db.batches[i];
     b.request = request;
     b.state = State::Queued;
@@ -225,7 +227,7 @@ fn claim(db: &mut Db, id: &str) -> Result<()> {
     if b.state != State::Queued {
         return Err("Already admitted.".into());
     }
-    b.request.validate(db, &b.permissions)?;
+    b.request.validate(db, b.next, &b.permissions)?;
     let project = &b.request.revision.project;
     db.check_verification_slot(db.project(project)?)?;
     db.verifying.insert(project.clone(), id.into());
@@ -354,7 +356,7 @@ fn execute_with_space(
         let db = core.db.lock().map_err(err)?;
         let b = db.batches[running(&db, id)?].clone();
         let req = &b.request;
-        req.validate(&db, &b.permissions)?;
+        req.validate(&db, b.next, &b.permissions)?;
         let rev = &req.revision;
         let key = req.keys.get(b.next).ok_or("Missing verification step.")?;
         let selected = db.verification[&rev.project].checks[key].clone();
@@ -369,7 +371,7 @@ fn execute_with_space(
         let proof = selected.proof("");
         let receipt = Receipt::reserve(&core.dir)?;
         core.change(|db| {
-            req.validate(db, &b.permissions)?;
+            req.validate(db, b.next, &b.permissions)?;
             if stop.load(Ordering::Acquire) {
                 return Err("Stopped.".into());
             }
@@ -392,7 +394,8 @@ fn execute_with_space(
             &|| {
                 req.inspect(core, stop).is_ok()
                     && core.db.lock().is_ok_and(|db| {
-                        running(&db, id).is_ok() && req.validate(&db, &b.permissions).is_ok()
+                        running(&db, id).is_ok()
+                            && req.validate(&db, b.next, &b.permissions).is_ok()
                     })
             },
         );
@@ -412,7 +415,7 @@ fn execute_with_space(
         };
         let done = core.change_retaining_failure(row.failed(), |db| {
             let i = running(db, id)?;
-            let stale = !fresh || req.validate(db, &b.permissions).is_err();
+            let stale = !fresh || req.validate(db, b.next, &b.permissions).is_err();
             let stopped = stop.load(Ordering::Acquire) || row.outcome.status == Status::Interrupted;
             if (stopped || stale) && row.outcome.status == Status::Passed {
                 row.outcome.status = Status::Interrupted;
@@ -472,7 +475,7 @@ pub(crate) fn launch(core: &Host, id: &str) -> Result<()> {
         if b.state != State::Queued {
             return Err("Request is no longer queued.".into());
         }
-        if b.request.validate(db, &b.permissions).is_err() {
+        if b.request.validate(db, b.next, &b.permissions).is_err() {
             db.batches[i].pause(State::Stale);
             return Ok(false);
         }

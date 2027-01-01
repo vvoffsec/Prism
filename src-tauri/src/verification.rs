@@ -67,7 +67,7 @@ pub struct Inventory {
     pub roots: BTreeMap<String, Root>,
     pub checks: Vec<Check>,
     pub suggested: BTreeSet<String>,
-    pub inputs: BTreeMap<String, Vec<String>>,
+    pub inputs: BTreeMap<String, BTreeMap<String, String>>,
     files: BTreeSet<String>,
 }
 

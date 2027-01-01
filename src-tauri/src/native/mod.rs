@@ -295,7 +295,7 @@ fn serve(core: &Host, child: &mut std::process::Child) -> Result<()> {
     };
     let mut f = Frame::default();
     let mut refresh = true;
-    let mut returning = verification::Returns::default();
+    let mut returning = None;
     let mut due = Instant::now();
     let mut expiry = Instant::now() + Duration::from_secs(60);
     #[cfg(feature = "live-fixtures")]
@@ -340,7 +340,18 @@ fn serve(core: &Host, child: &mut std::process::Child) -> Result<()> {
             Ok(msg) => {
                 if msg == "@return" {
                     if scheduler {
-                        returning.dispatch(core);
+                        returning
+                            .get_or_insert_with(|| {
+                                let core = core.clone();
+                                verification::Returns::new(move |stop| {
+                                    if let Err(e) =
+                                        crate::verification::targets::on_return(&core, stop)
+                                    {
+                                        let _ = core.app.emit("fault", e);
+                                    }
+                                })
+                            })
+                            .dispatch();
                     }
                     continue;
                 }

@@ -183,8 +183,27 @@ impl Editor {
                     .as_ref()
                     .and_then(|p| p.checks.get(&c.key));
                 let changed = prior.is_some_and(|s| s.check != *c);
-                if changed {
-                    f.text("warn","Setup or command changed. Review the new definition before granting standing trust.")
+                if let Some(old) = prior.filter(|_| changed) {
+                    f.text("warn","Setup or command changed. Review the new definition before granting standing trust.");
+                    if old.inputs.is_empty() {
+                        f.text(
+                            "note",
+                            "Only a setup stamp was saved. Review every current input.",
+                        );
+                    } else if let Some(inputs) = inv.inputs.get(&c.key) {
+                        for (path, id) in inputs {
+                            match old.inputs.get(path) {
+                                None => f.text("mono", format!("Added · {path}")),
+                                Some(previous) if previous != id => {
+                                    f.text("mono", format!("Changed · {path}"))
+                                }
+                                _ => {}
+                            }
+                        }
+                        for path in old.inputs.keys().filter(|p| !inputs.contains_key(*p)) {
+                            f.text("mono", format!("Removed · {path}"));
+                        }
+                    }
                 }
                 if self.preview || changed {
                     let generation = prior.filter(|s| s.check == *c).map_or_else(
@@ -208,7 +227,13 @@ impl Editor {
                         f.text("mono", PREPARE)
                     }
                     if let Some(inputs) = inv.inputs.get(&c.key) {
-                        f.text("note", format!("Setup inputs · {}", inputs.join(", ")));
+                        f.text(
+                            "note",
+                            format!(
+                                "Setup inputs · {}",
+                                inputs.keys().cloned().collect::<Vec<_>>().join(", ")
+                            ),
+                        );
                     }
                 }
                 if !self.preview && inv.runnable(&c.key).is_some() {

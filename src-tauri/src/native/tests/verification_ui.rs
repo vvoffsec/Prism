@@ -347,3 +347,184 @@ fn drawer_keeps_the_feed_scroll_and_focus_route_on_a_narrow_layout() {
     click(&core, &mut d, "panel:");
     assert_eq!(render(&core, &d).data.split('\0').nth(3), Some(feed));
 }
+
+#[test]
+fn fixes_setup_deltas_survive_a_restart_and_name_deleted_paths() -> Result<()> {
+    let f = Fixture::with_files(
+        &[&["a.txt"], &["b.txt"]],
+        &[
+            ("package.json", "{}"),
+            ("a.test.js", "original"),
+            (".nvmrc", "22"),
+            ("b.test.js", "same"),
+        ],
+    )?;
+    let core = &f.core;
+    let mut d = integration_view::desk(&f);
+    let inv = discovery::scan(&f.repo, &f.base, &RUN)?;
+    core.change(|db| {
+        let p = db.verification.entry(d.project.clone()).or_default();
+        p.apply(&inv, &[".:Node"], Default::default())?;
+        *p = serde_json::from_slice(&serde_json::to_vec(p).map_err(err)?).map_err(err)?;
+        Ok(())
+    })?;
+    fs::write(f.repo.join("a.test.js"), "modified").map_err(err)?;
+    fs::write(f.repo.join("package-lock.json"), "{}").map_err(err)?;
+    fs::remove_file(f.repo.join(".nvmrc")).map_err(err)?;
+    git::run(
+        &f.repo,
+        &["add", "a.test.js", "package-lock.json", ".nvmrc"],
+    )?;
+    git::run(&f.repo, &["commit", "-m", "setup"])?;
+    click(core, &mut d, "panel:settings");
+    perform(core, &mut d, "verify-scan");
+    let preview = perform(core, &mut d, "verify-preview");
+    assert!(preview.data.contains("Changed · a.test.js"));
+    assert!(preview.data.contains("Added · package-lock.json"));
+    assert!(preview.data.contains("Removed · .nvmrc"));
+    assert!(!preview.data.contains("Changed · b.test.js"));
+    Ok(())
+}
+
+#[test]
+fn fixes_manual_blood_results_visible_without_requiring_the_tool() -> Result<()> {
+    let f = Fixture::with_files(
+        &[&["a.txt"], &["b.txt"]],
+        &[("desktop/package.blood", "Package {}")],
+    )?;
+    let mut d = integration_view::desk(&f);
+    d.open(&d.project.clone(), &f.workers[0]);
+    let core = &f.core;
+    f.write(0, "a.txt", "host change\n");
+    git::run(&f.wt(0), &["commit", "-am", "change"])?;
+    let inv = discovery::scan(&f.repo, &f.base, &RUN)?;
+    let key = "desktop:Blood";
+    core.change(|db| {
+        db.verification.entry(d.project.clone()).or_default().apply(
+            &inv,
+            &[key],
+            Default::default(),
+        )
+    })?;
+    let source = queue::Source::inspect(core, Target::Worker, &d.thread, &RUN)?;
+    for status in [Status::Failed, Status::Passed] {
+        core.change(|db| {
+            let p = db.verification.get_mut(&d.project).unwrap();
+            let proof = p.checks[key].proof("earlier blood runtime");
+            let rec = p.records.entry(d.thread.clone()).or_default();
+            rec.record(Run {
+                revision: source.revision.clone(),
+                original: false,
+                manual: true,
+                at: now(),
+                results: vec![ResultRow {
+                    proof,
+                    outcome: Outcome {
+                        status,
+                        elapsed_ms: 234,
+                        code: Some(if status == Status::Failed { 17 } else { 0 }),
+                        ..Default::default()
+                    },
+                }],
+            });
+            rec.diagnostics
+                .insert(key.into(), "stale session message".into());
+            Ok(())
+        })?;
+        let frame = perform(core, &mut d, "verify-inspect");
+        let v = d.verification.shown.as_ref().unwrap();
+        assert!(!v.unavailable.contains_key(key));
+        assert!(!frame.data.contains("stale session message"));
+        if status == Status::Failed {
+            assert!(frame.data.contains("Manual · Failed") && frame.data.contains("Exit 17"));
+        } else {
+            assert!(frame.data.contains("Manual · Passed on retry"));
+            assert!(v.reasons.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn fixes_verified_acceptance_quarantines_eligible_sealed_scratch() -> Result<()> {
+    let f = Fixture::pair()?;
+    let core = &f.core;
+    let mut d = integration_view::desk(&f);
+    d.open(&d.project.clone(), &f.workers[0]);
+    git::run(&f.wt(0), &["commit", "-am", "accepted"])?;
+    let obs = crate::artifacts::Observation::start(&core.dir, &f.wt(0));
+    let scratch = obs.report.scratch.clone().unwrap();
+    fs::write(scratch.join("test.tmp"), "scratch").map_err(err)?;
+    let report = obs.finish(true);
+    assert!(!report.cleanup.seal.is_empty());
+    let snapshot = crate::review::diff::checked(&f.wt(0), &f.base)?;
+    core.change(|db| {
+        db.projects[0].auto_quarantine = true;
+        db.verification.entry(d.project.clone()).or_default();
+        let j = db.jobs.iter_mut().find(|j| j.id == d.thread).unwrap();
+        j.route.model = "gpt-6-luna".into();
+        j.route.local = false;
+        j.observations.push(report);
+        db.jobs.push(Job {
+            id: id(),
+            project: d.project.clone(),
+            parent: d.thread.clone(),
+            state: "Answered".into(),
+            route: Route {
+                model: crate::quota::CLAUDE.into(),
+                ..Default::default()
+            },
+            base: f.base.clone(),
+            approved: true,
+            review: Some(crate::review::Record {
+                snapshot: snapshot.id,
+                files: vec!["a.txt".into()],
+                author_publisher: "OpenAI".into(),
+                reviewer_publisher: "Anthropic".into(),
+                disposition: "Approved".into(),
+                decided: Some(now()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        Ok(())
+    })?;
+    perform(core, &mut d, "verify-inspect");
+    perform(core, &mut d, "verify-accept");
+    let db = core.db.lock().unwrap();
+    let j = db.job(&d.thread)?;
+    assert_eq!(j.state, "Accepted");
+    let r = j.observations.last().unwrap();
+    crate::artifacts::cleanup::eligible(&db, j, r)?;
+    assert_eq!(
+        r.cleanup.location,
+        crate::artifacts::cleanup::Location::Quarantined,
+        "{}",
+        r.cleanup.problem
+    );
+    assert!(!scratch.exists());
+    Ok(())
+}
+
+#[test]
+fn fixes_returns_during_an_inspection_coalesce_one_more_probe() {
+    let (started, rx) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let returns = super::super::verification::Returns::new(move |_| {
+        started.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+    });
+    returns.dispatch();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    for _ in 0..4 {
+        returns.dispatch()
+    }
+    release.send(()).unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    release.send(()).unwrap();
+    drop(returns);
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+}

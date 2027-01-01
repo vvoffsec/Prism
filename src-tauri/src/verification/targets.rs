@@ -252,6 +252,18 @@ impl View {
                 })
         })
     }
+    /// A manual desktop result can be read without requiring a native tool
+    /// probe on a host-only patch. It never supplies current runtime proof.
+    pub(crate) fn manual_result(&self, key: &str) -> bool {
+        self.conditional.contains(key)
+            && self.record.current.get(key).is_some_and(|(rev, row)| {
+                rev == &self.source.revision
+                    && self.checks.get(key).is_some_and(|selected| {
+                        self.inventory.runnable(key) == Some(&selected.check)
+                            && row.proof == selected.proof(&row.proof.runtime)
+                    })
+            })
+    }
     pub(crate) fn validate(&self, db: &Db, stop: &AtomicBool) -> Result<()> {
         if stop.load(Ordering::Acquire) {
             return Err("Stopped.".into());
