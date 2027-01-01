@@ -25,14 +25,20 @@ fn node_test(name: &str) -> bool {
         .any(|ext| name.ends_with(&format!(".test.{ext}")))
 }
 
+fn framework_test(name: &str) -> bool {
+    node_test(name)
+        || name.contains(".spec.")
+        || name.rsplit_once('.').is_some_and(|(stem, ext)| {
+            stem.ends_with(".test") && matches!(ext, "jsx" | "ts" | "tsx" | "cts" | "mts")
+        })
+}
+
 fn inspect(path: &str) -> bool {
     let name = split(path).1;
     matches!(
         name,
         "Cargo.toml" | "package.json" | "package.blood" | "sample.test.ps1"
-    ) || node_test(name)
-        || name.contains(".spec.")
-        || name.contains(".test.ts")
+    ) || framework_test(name)
 }
 
 fn metadata(g: Git, tree: &Tree) -> Result<BTreeMap<String, String>> {
@@ -115,14 +121,7 @@ pub fn scan(repo: &Path, head: &str, stop: &AtomicBool) -> Result<Inventory> {
         let (root, name) = split(path);
         match name {
             "Cargo.toml" => match text.parse::<toml::Table>() {
-                Ok(table)
-                    if table
-                        .get("package")
-                        .and_then(|p| p.get("name"))
-                        .and_then(|v| v.as_str())
-                        .is_some()
-                        || table.get("workspace").is_some_and(|w| w.is_table()) =>
-                {
+                Ok(table) if valid_manifest(&table) => {
                     cargo.insert(root.to_owned(), table);
                 }
                 _ => inv.invalid(root),
@@ -290,7 +289,7 @@ impl Inventory {
             {
                 inputs.push(path.clone());
             }
-            if (node_test(name) || name.contains(".spec.") || name.contains(".test.ts"))
+            if framework_test(name)
                 && files.get(path).is_some_and(|s| {
                     [
                         ".only(",
@@ -445,6 +444,25 @@ fn resolve(root: &str, path: &str) -> Result<String> {
         }
     }
     Ok(dir)
+}
+
+// Invalid metadata excludes only its own manifest. Path resolution below
+// still rejects entries that would escape the repository.
+fn valid_manifest(table: &toml::Table) -> bool {
+    if let Some(ws) = table.get("workspace") {
+        return ws.is_table()
+            && ["members", "exclude"].iter().all(|key| {
+                ws.get(*key).is_none_or(|value| {
+                    value
+                        .as_array()
+                        .is_some_and(|items| items.iter().all(|item| item.is_str()))
+                })
+            });
+    }
+    table
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .is_some_and(|v| v.is_str())
 }
 
 fn members(
@@ -710,6 +728,55 @@ mod nested_discovery {
 
     fn read(repo: &Path) -> Inventory {
         scan(repo, "HEAD", &AtomicBool::new(false)).unwrap()
+    }
+
+    #[test]
+    fn focused_jsx_affects_only_its_framework_checks() {
+        let dir = fixture();
+        let repo = dir.path();
+        let path = "nested/Button.test.jsx";
+        write(repo, path, "test('button', () => {})");
+        commit(repo);
+        let old = read(repo);
+        write(repo, path, "test.only('button', () => {})");
+        commit(repo);
+        let new = read(repo);
+        for kind in [Kind::Jest, Kind::Vitest] {
+            let before = old.checks.iter().find(|c| c.kind == kind).unwrap();
+            let after = new.checks.iter().find(|c| c.key == before.key).unwrap();
+            assert!(before.blocked.is_none());
+            assert!(after.blocked.is_some());
+            assert_ne!(before.setup, after.setup);
+        }
+        for other in old
+            .checks
+            .iter()
+            .filter(|c| !matches!(c.kind, Kind::Jest | Kind::Vitest))
+        {
+            assert!(new.checks.contains(other));
+        }
+    }
+
+    #[test]
+    fn malformed_workspace_is_a_local_gap_but_escape_is_rejected() {
+        let dir = fixture();
+        let repo = dir.path();
+        let old = read(repo);
+        let path = "ws/Cargo.toml";
+        write(repo, path, "[workspace]\nmembers='bad'");
+        commit(repo);
+        let new = read(repo);
+        assert!(new.roots["ws"].malformed);
+        assert_eq!(new.suggested.len(), 4);
+        assert_eq!(new.suggested, old.suggested);
+        assert_eq!(old.gaps(&new, &[path], &new.checks), ["ws"]);
+        assert!(!new
+            .checks
+            .iter()
+            .any(|c| c.scope.contains(&"ws".to_owned())));
+        write(repo, path, "[workspace]\nmembers=['../../outside']");
+        commit(repo);
+        assert!(scan(repo, "HEAD", &AtomicBool::new(false)).is_err());
     }
 
     #[test]
