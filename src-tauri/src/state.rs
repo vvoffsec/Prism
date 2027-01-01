@@ -306,6 +306,8 @@ pub struct Release {
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Db {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub verification: HashMap<String, crate::verification::state::Profile>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub candidates: HashMap<String, crate::integration::Candidate>,
     // Live candidate ID -> operation ID. A saved intent is never a live reservation.
     #[serde(skip)]
@@ -427,6 +429,12 @@ impl Db {
         let mut db: Self = serde_json::from_slice(&fs::read(path).map_err(err)?).map_err(err)?;
         if db.version != 1 {
             return Err("Unsupported state version. Data left intact.".into());
+        }
+        #[cfg(feature = "webview")]
+        if !db.verification.is_empty() {
+            return Err(
+                "Open this verification profile in the native desktop. Data left intact.".into(),
+            );
         }
         crate::integration::operations::recover(&mut db);
         for j in &mut db.jobs {
