@@ -49,7 +49,39 @@ fn contains(root: &str, path: &str) -> bool {
     root == "." || path == root || path.strip_prefix(root).is_some_and(|p| p.starts_with('/'))
 }
 
+fn runner_config(path: &str) -> Option<Kind> {
+    let name = path.rsplit('/').next()?;
+    match name.split_once(".config.")?.0 {
+        "jest" | "babel" => Some(Kind::Jest),
+        "vitest" | "vite" => Some(Kind::Vitest),
+        "playwright" => Some(Kind::Playwright),
+        "node" => Some(Kind::Node),
+        _ => None,
+    }
+}
+
 impl Check {
+    // Project coverage is broader than the literal argv entries Node runs.
+    fn node_entry(&self, path: &str) -> bool {
+        if self.kind != Kind::Node {
+            return false;
+        }
+        let relative = if self.cwd == "." {
+            path
+        } else if let Some(relative) = path
+            .strip_prefix(&self.cwd)
+            .and_then(|s| s.strip_prefix('/'))
+        {
+            relative
+        } else {
+            return false;
+        };
+        self.argv
+            .iter()
+            .skip(2)
+            .any(|arg| arg.strip_prefix("./").unwrap_or(arg) == relative)
+    }
+
     pub fn applies(&self, path: &str) -> bool {
         self.scope.iter().any(|root| contains(root, path))
     }

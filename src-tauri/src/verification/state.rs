@@ -206,20 +206,12 @@ impl Selected {
             if self.inputs[path] == *identity {
                 continue;
             }
-            let relative = if check.cwd == "." {
-                path.as_str()
-            } else {
-                path.strip_prefix(&check.cwd)?.strip_prefix('/')?
-            };
             let entry = match check.kind {
-                Kind::Node => check
-                    .argv
-                    .iter()
-                    .skip(2)
-                    .any(|arg| arg.strip_prefix("./").unwrap_or(arg) == relative),
+                Kind::Node => check.node_entry(path),
                 Kind::Jest | Kind::Vitest | Kind::Playwright => {
-                    let file = relative.rsplit('/').next()?;
-                    (file.contains(".test.") || file.contains(".spec."))
+                    let file = path.rsplit('/').next()?;
+                    super::contains(&check.cwd, path)
+                        && (file.contains(".test.") || file.contains(".spec."))
                         && !file.contains(".config.")
                 }
                 _ => false,

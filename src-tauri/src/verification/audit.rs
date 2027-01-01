@@ -651,6 +651,15 @@ pub(super) fn unsafe_entry(path: &str, source: &str) -> bool {
             .collect::<String>()
             .to_ascii_lowercase()
     } else {
+        // A semicolon-free preceding statement must not hide a focused test
+        // when whitespace is compacted for the other recognizers.
+        if source.lines().any(|line| {
+            line.trim_start()
+                .strip_prefix("fit")
+                .is_some_and(|tail| tail.trim_start().starts_with('('))
+        }) {
+            return true;
+        }
         compact(source)
     };
     if rust {
@@ -671,7 +680,9 @@ pub(super) fn unsafe_entry(path: &str, source: &str) -> bool {
         }
         code = rust_code(&code);
     }
-    if path.contains(".config.") || path.ends_with("package.json") {
+    if super::runner_config(path).is_some() || path.ends_with("package.json") {
+        // A declared suite is part of setup and reviewed when it changes.
+        // A run narrowed by an active focus filter cannot be relied on.
         let config = code.replace(['\'', '"'], "");
         if any(
             &config,
@@ -681,15 +692,9 @@ pub(super) fn unsafe_entry(path: &str, source: &str) -> bool {
                 "testnamepattern:",
                 "testpathpattern:",
                 "testpathpatterns:",
-                "testmatch:",
-                "testignore:",
-                "testpathignorepatterns:",
-                "testregex:",
                 "onlychanged:true",
                 "onlyfailures:true",
                 "shard:",
-                "include:",
-                "exclude:",
             ],
         ) {
             return true;
@@ -738,7 +743,7 @@ pub fn guard(snapshot: &Snapshot) -> crate::Result<()> {
                 continue;
             }
             let mut code = compact(&line[1..]);
-            if path.ends_with(".rs") {
+            if old.is_none() && path.ends_with(".rs") {
                 code = rust_code(&code);
             }
             let blocked = match (old, new) {
@@ -849,8 +854,21 @@ pub fn inspect_with_original(
             }
         }
         let mut test = paths().any(|p| test_path(p));
-        let runner = paths().any(|p| p.contains(".config.") || p.ends_with("package.json"));
+        let runner = paths().find_map(|p| super::runner_config(p));
         let mut review = test && (f.renamed_from.is_some() || f.label.starts_with("Deleted"));
+        if runner.is_some() || f.path.ends_with("package.json") {
+            let config = compact(&f.patch).replace(['\'', '"'], "");
+            review |= any(
+                &config,
+                &[
+                    "testmatch:",
+                    "testregex:",
+                    "testignore:",
+                    "testpathignorepatterns:",
+                ],
+            ) || (runner == Some(Kind::Vitest)
+                && any(&config, &["include:", "exclude:"]));
+        }
         for (old, new, line) in f.lines() {
             if old.is_some() == new.is_some() {
                 continue;
@@ -883,8 +901,7 @@ pub fn inspect_with_original(
             review |= old.is_some() && assertion
                 || new.is_some()
                     && ((code.contains("#[cfg_attr(") && any(&code, &["ignore", "should_panic"]))
-                        || ((test || runner)
-                            && any(&code, &["exclude:", "include:", "testnamepattern:"]))
+                        || (test && any(&code, &["exclude:", "include:", "testnamepattern:"]))
                         || any(
                             &code,
                             &[
@@ -920,7 +937,8 @@ pub fn inspect_with_original(
                         | Kind::Playwright
                         | Kind::Vitest
                         | Kind::Sampler
-                ) && paths().any(|p| selected.check.applies(p))
+                ) && runner.is_none_or(|kind| kind == selected.check.kind)
+                    && paths().any(|p| selected.check.applies(p))
                 {
                     scoped = true;
                     keys.insert(key.clone());
@@ -1021,9 +1039,7 @@ pub fn inspect_with_original(
                     for &id in &missing {
                         if let Some((path, line)) =
                             removed.get(id).copied().flatten().filter(|(path, _)| {
-                                selected.check.kind == Kind::Node
-                                    && selected.check.applies(path)
-                                    && result.required.contains(&change)
+                                selected.check.node_entry(path) && result.required.contains(&change)
                             })
                         {
                             locations.push(format!("Original · {path}:{line}"));
@@ -1319,6 +1335,58 @@ mod verification_audit {
     }
 
     #[test]
+    fn residual_deleted_rust_opt_in_guards_block_before_launch() {
+        for removed in [
+            r#"-if var_os("PRISM_PAID").is_none() { return; }"#,
+            "-if std::env::var_os(\n-    \"PRISM_NETWORK\",\n-).is_none() { return; }",
+        ] {
+            assert!(
+                guard(&patch("tests/live.rs", removed)).is_err(),
+                "{removed}"
+            );
+        }
+    }
+
+    #[test]
+    fn residual_scope_changes_require_only_the_affected_runner() {
+        let (mut profile, rev, mut inv, _) = super::super::state::verification_state::fixture();
+        inv.checks[0].kind = Kind::Jest;
+        inv.checks[1].kind = Kind::Vitest;
+        profile
+            .apply(&inv, &["a", "b"], Default::default())
+            .unwrap();
+        for (path, line, key) in [
+            ("jest.config.js", "-testMatch: ['all']", "a"),
+            ("jest.config.js", "+testRegex: 'narrow'", "a"),
+            ("vitest.config.ts", "+test: { include: ['unit/**'] }", "b"),
+            (
+                "vitest.config.ts",
+                "-test: { exclude: ['integration/**'] }",
+                "b",
+            ),
+        ] {
+            let review = inspect(&profile, &rev, &Record::default(), &patch(path, line));
+            assert_eq!(
+                review
+                    .required
+                    .iter()
+                    .map(|d| d.issue.clone())
+                    .collect::<Vec<_>>(),
+                [Issue::TestChange(key.into())],
+                "{path} {line}"
+            );
+        }
+        assert!(inspect(
+            &profile,
+            &rev,
+            &Record::default(),
+            &patch("eslint.config.js", "+include: ['src/**']")
+        )
+        .required
+        .is_empty());
+    }
+
+    #[test]
     fn closure_rust_live_arguments_and_removed_guards_do_not_hide_in_literals() {
         let source = r#"fn probe(){std::process::Command::new("cargo").args(["test","--include-ignored"]).output();}"#;
         assert!(unsafe_entry("tests/case.rs", source));
@@ -1402,7 +1470,13 @@ mod verification_audit {
 
     #[test]
     fn closure_literal_deletion_matches_only_the_reviewed_identity() {
-        let (p, rev, _, _) = super::super::state::verification_state::fixture();
+        let (mut p, rev, _, _) = super::super::state::verification_state::fixture();
+        p.checks
+            .get_mut("a")
+            .unwrap()
+            .check
+            .argv
+            .push("case.test.js".into());
         let snap = patch("case.test.js", "-test('a', () => {});");
         let mut rec = Record::default();
         let row = |name: &str| {
@@ -1422,6 +1496,14 @@ mod verification_audit {
         let matched = inspect(&p, &rev, &rec, &snap);
         assert_eq!(matched.comparison["a"], Comparison::Reviewed);
         assert_eq!(matched.required, changed);
+        let mut unrelated = patch("examples/demo.js", "-test('a', () => {});");
+        unrelated.id = "different patch".into();
+        let prior = inspect(&p, &rev, &Record::default(), &unrelated).required;
+        rec.acknowledge(prior[0].clone());
+        let missing = inspect(&p, &rev, &rec, &unrelated);
+        assert_eq!(missing.comparison["a"], Comparison::Missing(1));
+        assert_eq!(missing.required.len(), 2);
+        assert!(!missing.missing["a"][0].contains("examples/demo.js"));
         rec.originals.insert("a".into(), row("unrelated"));
         let extra = inspect(&p, &rev, &rec, &snap);
         assert_eq!(extra.comparison["a"], Comparison::Missing(1));

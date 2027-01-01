@@ -39,7 +39,7 @@ fn js_entry(path: &str) -> bool {
         || (matches!(
             name.rsplit('.').next(),
             Some("js" | "cjs" | "mjs" | "ts" | "cts" | "mts" | "jsx" | "tsx" | "json")
-        ) && (name.contains(".config.")
+        ) && (runner_config(path).is_some()
             || name.to_lowercase().contains("setup")
             || name.to_lowercase().contains("teardown")
             || path.split('/').any(|s| s == "__tests__")))
@@ -366,7 +366,6 @@ impl Inventory {
                         | ".nvmrc"
                         | ".node-version"
                 )
-                || name.contains(".config.")
                 || name.to_lowercase().contains("setup")
             {
                 inputs.push(path.clone());
@@ -450,13 +449,18 @@ impl Inventory {
                 .any(|d| pkg[*d][dep].is_string())
             {
                 let lock = tree.contains_key(&join(root, "package-lock.json"));
+                let runner_inputs = inputs
+                    .iter()
+                    .filter(|path| runner_config(path).is_none_or(|owner| owner == kind))
+                    .cloned()
+                    .collect::<Vec<_>>();
                 let check = self.add(
                     root,
                     kind,
                     args(cmd),
                     vec![root.into()],
                     false,
-                    &inputs,
+                    &runner_inputs,
                     tree,
                 );
                 check.preparation = if lock {
@@ -864,6 +868,89 @@ mod nested_discovery {
             assert!(!inv.suggested.contains(key) && inv.runnable(key).is_none());
             assert!(c.blocked.as_deref().unwrap().contains("package-lock.json"));
         }
+    }
+
+    #[test]
+    fn residual_preexisting_semicolon_free_fit_blocks_the_suite() {
+        let dir = fixture();
+        let repo = dir.path();
+        write(
+            repo,
+            "nested/page.test.js",
+            "const x=1\n fit ('one',()=>{})\nit('two',()=>{})",
+        );
+        commit(repo);
+        let inv = read(repo);
+        assert!(inv.runnable("nested:Jest").is_none());
+    }
+
+    #[test]
+    fn residual_declared_suites_keep_distinct_runner_configuration() {
+        let dir = fixture();
+        let repo = dir.path();
+        write(
+            repo,
+            "nested/package.json",
+            r#"{"devDependencies":{"jest":"1","vitest":"1","@playwright/test":"1"}}"#,
+        );
+        write(
+            repo,
+            "nested/jest.config.js",
+            "module.exports={testRegex:'unit/.*'}",
+        );
+        write(
+            repo,
+            "nested/playwright.config.ts",
+            "export default {testMatch:['smoke/*.spec.ts']}",
+        );
+        write(repo,"nested/vitest.config.ts","export default {plugins:[plugin({include:'src/**'})], test:{include:['unit/**'],exclude:['slow/**']}}");
+        write(
+            repo,
+            "nested/eslint.config.js",
+            "export default {include:['src/**']}",
+        );
+        commit(repo);
+        let before = read(repo);
+        for key in ["nested:Jest", "nested:Vitest", "nested:Playwright"] {
+            assert!(before.runnable(key).is_some(), "{key}");
+        }
+        write(
+            repo,
+            "nested/eslint.config.js",
+            "export default {include:['elsewhere/**']}",
+        );
+        write(
+            repo,
+            "nested/vitest.config.ts",
+            "export default {test:{testNamePattern:'one'}}",
+        );
+        commit(repo);
+        let focused = read(repo);
+        assert!(focused.runnable("nested:Vitest").is_none());
+        for key in ["nested:Jest", "nested:Playwright"] {
+            assert_eq!(focused.runnable(key), before.runnable(key), "{key}");
+        }
+        write(
+            repo,
+            "nested/vitest.config.ts",
+            "export default {test:{include:['other/**']}}",
+        );
+        write(
+            repo,
+            "nested/playwright.config.ts",
+            "export default {grep:/demo/}",
+        );
+        commit(repo);
+        let edited = read(repo);
+        assert!(edited.runnable("nested:Playwright").is_none());
+        assert_ne!(
+            before.runnable("nested:Vitest").unwrap().setup,
+            edited.runnable("nested:Vitest").unwrap().setup
+        );
+        assert_eq!(
+            edited.runnable("nested:Jest"),
+            before.runnable("nested:Jest")
+        );
     }
 
     #[test]
