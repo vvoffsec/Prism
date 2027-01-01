@@ -10,6 +10,36 @@ pub(super) struct Draft {
     preview: Option<String>,
 }
 
+// The old name of a rename is a changed path too. Only a path outside
+// the entire change set may be included as an untouched contract.
+fn include_location(
+    files: &[crate::review::diff::File],
+    own: &BTreeSet<usize>,
+    path: &str,
+) -> bool {
+    !files.iter().enumerate().any(|(i, file)| {
+        !own.contains(&i) && (file.path == path || file.renamed_from.as_deref() == Some(path))
+    })
+}
+
+#[test]
+fn verification_followup_rename_keeps_both_names_private_from_siblings() {
+    let files = [crate::review::diff::File {
+        path: "new.txt".into(),
+        renamed_from: Some("old.txt".into()),
+        ..Default::default()
+    }];
+    for path in ["old.txt", "new.txt"] {
+        assert!(!include_location(&files, &BTreeSet::new(), path));
+        assert!(include_location(&files, &[0].into(), path));
+    }
+    assert!(include_location(
+        &files,
+        &BTreeSet::new(),
+        "contract.test.js"
+    ));
+}
+
 impl Draft {
     pub(super) fn page(&self) -> &'static str {
         if self.preview.is_some() {
@@ -43,7 +73,11 @@ impl Draft {
         if let Some(code) = result.code {
             message.push_str(&format!(" · Exit {code}"));
         }
-        if let Some((path, line)) = &result.location {
+        if let Some((path, line)) = result
+            .location
+            .as_ref()
+            .filter(|(path, _)| include_location(&v.source.snapshot.files, &worker.files, path))
+        {
             message.push_str(&format!(" at {path}:{line}"));
         }
         message.push_str(". Your changed files");
@@ -63,10 +97,19 @@ impl Draft {
         let key = &self.bound.key;
         v.record.diagnostics.get(key).filter(|_| v.current(key))
     }
+    fn related_path(&self, v: &View, i: usize) -> String {
+        let file = &v.source.snapshot.files[i];
+        if let Some((path, line)) = &v.record.current[&self.bound.key].1.outcome.location {
+            if file.path == *path || file.renamed_from.as_ref() == Some(path) {
+                return format!("{path}:{line}");
+            }
+        }
+        file.path.clone()
+    }
     fn prepare(&self, v: &View, db: &Db, index: usize) -> Result<String> {
         let mut text = self.message.clone();
         for i in &self.paths {
-            let path = &v.source.snapshot.files[*i].path;
+            let path = self.related_path(v, *i);
             text.push_str(&format!("\nRelated path · {path}"));
         }
         if self.excerpt {
@@ -174,12 +217,12 @@ impl Draft {
                 f.line();
                 f.text("byline", "Other changed paths");
                 f.text("note", "Only the paths you choose will be appended.");
-                for (i, file) in files
+                for (i, _) in files
                     .iter()
                     .enumerate()
                     .filter(|(i, _)| !worker.files.contains(i))
                 {
-                    f.text("mono", &file.path);
+                    f.text("mono", self.related_path(&v, i));
                     f.button(
                         &format!("verify-path:{i}"),
                         if self.paths.contains(&i) {
