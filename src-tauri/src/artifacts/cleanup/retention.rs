@@ -36,11 +36,11 @@ impl Policy {
 }
 
 #[derive(Default)]
-pub(super) struct Handles {
+pub(crate) struct Handles {
     pub files: Vec<File>,
     pub dirs: Vec<File>,
 }
-pub(super) fn pin_directory(dir: &Path) -> Result<File> {
+pub(crate) fn pin_directory(dir: &Path) -> Result<File> {
     if !ordinary(dir) {
         return Err("Quarantine folder changed.".into());
     }
@@ -63,7 +63,7 @@ pub(super) fn pin_directory(dir: &Path) -> Result<File> {
     Ok(h)
 }
 impl Handles {
-    fn remove(self) -> Result<()> {
+    pub(crate) fn remove(self) -> Result<()> {
         // No path-based delete, wildcard, recursive fallback or forced unlock.
         // Mark the entire batch before closing files. Cancel earlier marks on
         // failure. Any interrupted/partial operation needs human inspection.

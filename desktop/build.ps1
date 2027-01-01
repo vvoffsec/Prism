@@ -1,7 +1,8 @@
 #requires -Version 7
-param([switch]$Fixture,[switch]$Run,[switch]$UIOnly,[switch]$HostOnly)
+param([switch]$Fixture,[switch]$Run,[switch]$UIOnly,[switch]$HostOnly,[switch]$Offline)
 $ErrorActionPreference='Stop'
 if(!$IsWindows){throw 'Prism requires Windows x64.'}
+if($Offline -and (!$UIOnly -or $Run -or $Fixture -or $HostOnly)){throw 'Offline verification requires UI-only mode without launch.'}
 $root=Split-Path $PSScriptRoot
 $target="$root/src-tauri/target"
 $tool="$root/blood.local"
@@ -14,6 +15,7 @@ try {
     $null=New-Item -ItemType Directory -Force -Path $out
     if(!$HostOnly){
         if(!(Test-Path "$env:BLOOD_CACHE_DIR/v1/pkgs/9b63e2e72b735391924212712d9264400f9f985aee7670727241412f19fac1b1")){
+            if($Offline){throw 'Missing Blood packages in the offline cache.'}
             blood pkg fetch
             if($LASTEXITCODE){throw 'Blood dependencies unavailable.'}
         }

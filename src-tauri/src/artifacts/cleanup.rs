@@ -49,7 +49,7 @@ pub struct Record {
     pub automatic: Option<String>,
 }
 
-fn pin(dir: &Path) -> Result<File> {
+pub(crate) fn pin(dir: &Path) -> Result<File> {
     if !ordinary(dir) {
         return Err("Directory moved or redirected.".into());
     }
@@ -68,7 +68,7 @@ fn pin(dir: &Path) -> Result<File> {
     Ok(f)
 }
 
-fn key(file: &File) -> Result<(u64, u64)> {
+pub(crate) fn key(file: &File) -> Result<(u64, u64)> {
     let i = information(file).map_err(err)?;
     if i.file_index() == 0 {
         return Err("File identity unavailable.".into());

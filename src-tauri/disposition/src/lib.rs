@@ -96,3 +96,27 @@ pub fn rename_new(file: &File, dest: &std::path::Path) -> io::Result<()> {
         Ok(())
     }
 }
+
+/// Available to this user on the volume containing the private profile.
+pub fn available_bytes(path: &std::path::Path) -> io::Result<u64> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if !path.is_absolute() || name.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    name.push(0);
+    let mut available = 0;
+    // SAFETY: a terminated UTF-16 directory name and a live output pointer.
+    if unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            name.as_ptr(),
+            &mut available,
+            null_mut(),
+            null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(available)
+}
