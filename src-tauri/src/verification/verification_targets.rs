@@ -406,3 +406,32 @@ fn profile_save_blocks_open_legacy_failures_and_revalidates_approval() -> Result
     assert!(d.verification[&project].records.is_empty());
     Ok(())
 }
+
+// Synchronize an external writer between the expensive proof scan and
+// authorization. Only the test's own thread observes this barrier.
+thread_local! {
+ pub(super) static AFTER_PROBES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+#[test]
+fn late_edit_after_tool_checks_prevents_authorization() -> Result<()> {
+    let f = Fixture::pair()?;
+    let id = &f.workers[0];
+    git::run(&f.wt(0), &["commit", "-am", "worker"])?;
+    f.core.change(|d| {
+        d.verification.entry(d.projects[0].id.clone()).or_default();
+        Ok(())
+    })?;
+    let shown = inspect(&f.core, Target::Worker, id, &RUN)?;
+    assert!(shown.requirements.is_ok() && shown.reasons.is_empty());
+    let file = f.wt(0).join("a.txt");
+    AFTER_PROBES.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move || {
+            std::fs::write(file, "late edit\n").unwrap();
+        }))
+    });
+    let result = accept(&f.core, &shown, &RUN);
+    assert!(AFTER_PROBES.with(|slot| slot.borrow().is_none()));
+    assert!(result.is_err());
+    assert_eq!(f.core.db.lock().unwrap().job(id)?.state, "Review");
+    Ok(())
+}

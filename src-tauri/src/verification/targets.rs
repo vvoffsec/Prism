@@ -206,6 +206,12 @@ fn inspect_owned(
     };
     let reasons = gate(Stage::Baseline);
     let publication = gate(Stage::Publication);
+    #[cfg(test)]
+    super::verification_targets::AFTER_PROBES.with(|slot| {
+        if let Some(f) = slot.take() {
+            f()
+        }
+    });
     if stop.load(Ordering::Acquire) {
         return Err("Inspection stopped.".into());
     }
@@ -259,7 +265,18 @@ impl View {
         if fresh.binding != self.binding {
             return Err(CHANGED.into());
         }
+        fresh.recheck_source(core, stop, None)?;
         Ok(fresh)
+    }
+    // Inventory and executable inspection can be slow. Compare the full live
+    // checkout again before consuming a decision, outside the checkout lock.
+    fn recheck_source(&self, core: &Core, stop: &AtomicBool, owner: Option<&str>) -> Result<()> {
+        let r = &self.source.revision;
+        let latest = Source::inspect_owned(core, r.kind, &r.target, stop, owner)?;
+        if latest.request(Vec::new(), false, false) != self.binding.request {
+            return Err(CHANGED.into());
+        }
+        Ok(())
     }
     fn ready(&self) -> Result<()> {
         if !self.pending().is_empty() {
@@ -482,7 +499,11 @@ pub fn accept(core: &Host, shown: &View, stop: &AtomicBool) -> Result<()> {
     let fresh = shown.refresh(core, stop)?;
     fresh.ready()?;
     {
-        let _guard = core.git.lock().map_err(err)?;
+        // A blocking wait would let the just-observed worktree go stale.
+        let _guard = core
+            .git
+            .try_lock()
+            .map_err(|_| "Checkout busy. Inspect and accept again.")?;
         core.change(|db| {
             fresh.validate(db, stop)?;
             let mut next = evidence(&fresh.source);
@@ -682,6 +703,7 @@ pub(crate) fn publication(
     }
     let view = inspect_owned(core, Target::Candidate, &c.id, stop, owner)?;
     view.ready()?;
+    view.recheck_source(core, stop, owner)?;
     Ok((view.source.snapshot, Some(view.binding)))
 }
 pub(crate) fn validate_publication(
