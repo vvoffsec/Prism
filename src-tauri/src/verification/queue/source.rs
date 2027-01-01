@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::atomic::AtomicBool};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Stamp {
+pub(in crate::verification) struct Stamp {
     pub(super) project: String,
     root: PathBuf,
     common: PathBuf,
@@ -24,7 +24,10 @@ pub(super) struct Stamp {
     completion: u64,
 }
 impl Stamp {
-    pub(super) fn read(db: &Db, kind: Target, id: &str) -> Result<Self> {
+    pub(in crate::verification) fn read(db: &Db, kind: Target, id: &str) -> Result<Self> {
+        Self::read_owned(db, kind, id, None)
+    }
+    pub(super) fn read_owned(db: &Db, kind: Target, id: &str, owner: Option<&str>) -> Result<Self> {
         let (project, event) = match kind {
             Target::Worker => {
                 let j = db.job(id)?;
@@ -40,7 +43,7 @@ impl Stamp {
                     || c.phase != Phase::Inspectable
                     || c.intent.is_some()
                     || c.checkout.is_none()
-                    || db.integrating.contains_key(id)
+                    || db.integrating.get(id).map(String::as_str) != owner
                 {
                     return Err("Inspect the combined checkout before verification.".into());
                 }
@@ -65,7 +68,7 @@ impl Stamp {
             completion: p.completion_policy_revision,
         })
     }
-    pub(super) fn validate(&self, db: &Db, rev: &Revision) -> Result<()> {
+    pub(in crate::verification) fn validate(&self, db: &Db, rev: &Revision) -> Result<()> {
         if self.project != rev.project || *self != Self::read(db, rev.kind, &rev.target)? {
             return Err("Verification settings or source changed. Inspect again.".into());
         }
@@ -81,8 +84,17 @@ pub struct Source {
 }
 impl Source {
     pub fn inspect(core: &Core, kind: Target, id: &str, stop: &AtomicBool) -> Result<Self> {
+        Self::inspect_owned(core, kind, id, stop, None)
+    }
+    pub(in crate::verification) fn inspect_owned(
+        core: &Core,
+        kind: Target,
+        id: &str,
+        stop: &AtomicBool,
+        owner: Option<&str>,
+    ) -> Result<Self> {
         let db = core.db.lock().map_err(err)?;
-        let stamp = Stamp::read(&db, kind, id)?;
+        let stamp = Stamp::read_owned(&db, kind, id, owner)?;
         let (repo, base, head, tree, contributors, snapshot) = match kind {
             Target::Worker => {
                 let j = db.job(id)?.clone();
@@ -140,8 +152,18 @@ impl Source {
             repo,
             stamp,
         };
-        source.validate(&*core.db.lock().map_err(err)?)?;
+        source.validate_owned(&*core.db.lock().map_err(err)?, owner)?;
         Ok(source)
+    }
+    pub(in crate::verification) fn validate_owned(
+        &self,
+        db: &Db,
+        owner: Option<&str>,
+    ) -> Result<()> {
+        if self.stamp != Stamp::read_owned(db, self.revision.kind, &self.revision.target, owner)? {
+            return Err("Verification source changed.".into());
+        }
+        Ok(())
     }
     pub fn validate(&self, db: &Db) -> Result<()> {
         self.stamp.validate(db, &self.revision)

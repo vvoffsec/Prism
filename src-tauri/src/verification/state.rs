@@ -36,6 +36,15 @@ impl Inventory {
 }
 
 impl Profile {
+    pub(super) fn settings(&self) -> Self {
+        Self {
+            policy: self.policy,
+            checks: self.checks.clone(),
+            protections: self.protections.clone(),
+            group_generations: self.group_generations.clone(),
+            records: Default::default(),
+        }
+    }
     fn applicable_policy(&self, issue: &Issue) -> Vec<u64> {
         match issue {
             Issue::Protection(name) => self
@@ -282,6 +291,10 @@ pub enum Reason {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default)]
+    pub(crate) serial: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) observed_head: String,
     #[serde(skip)]
     pub diagnostics: BTreeMap<String, String>,
     pub history: VecDeque<Run>,
@@ -296,6 +309,7 @@ pub struct Record {
 
 impl Record {
     pub fn record(&mut self, mut run: Run) {
+        self.serial = self.serial.saturating_add(1);
         // Only a revalidated target run supersedes evidence. Keep unresolved
         // failures even across a revert to an earlier head.
         if !run.original && !run.results.is_empty() {
@@ -343,6 +357,7 @@ impl Record {
         }) {
             return false;
         }
+        self.serial = self.serial.saturating_add(1);
         self.corrections.insert(key.into(), revision.clone());
         self.current.remove(key);
         true
@@ -352,13 +367,19 @@ impl Record {
         if d.evidence.is_empty() || self.decisions.contains(&d) {
             return false;
         }
+        self.serial = self.serial.saturating_add(1);
         self.decisions.push(d);
         true
     }
     pub fn undo(&mut self, d: &Decision) -> bool {
         let n = self.decisions.len();
         self.decisions.retain(|stored| stored != d);
-        self.decisions.len() != n
+        if self.decisions.len() != n {
+            self.serial = self.serial.saturating_add(1);
+            true
+        } else {
+            false
+        }
     }
 
     /// Call with a fresh inventory, runtime digests and all current inspection

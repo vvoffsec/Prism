@@ -525,6 +525,33 @@ pub(crate) fn apply(core: Host, action: Action) -> Result<String> {
                 core.pump()?;
                 return Ok(String::new());
             }
+            if matches!(action, Accept { .. } | CheckPatch { .. })
+                && core
+                    .db
+                    .lock()
+                    .map_err(err)?
+                    .verification
+                    .contains_key(&p.id)
+            {
+                drop(_git);
+                #[cfg(not(feature = "webview"))]
+                if matches!(action, CheckPatch { .. }) {
+                    let core = core.clone();
+                    let id = id.clone();
+                    std::thread::Builder::new()
+                        .spawn(move || {
+                            let _ = crate::verification::targets::check_again(
+                                &core,
+                                crate::verification::state::Target::Worker,
+                                &id,
+                                &std::sync::atomic::AtomicBool::new(false),
+                            );
+                        })
+                        .map_err(err)?;
+                    return Ok(String::new());
+                }
+                return Err("Inspect the current project checks before accepting.".into());
+            }
             let wt = core.wt(id)?;
             if git::identity(&p.root)?.1 != p.common {
                 return Err("Repository identity changed.".into());

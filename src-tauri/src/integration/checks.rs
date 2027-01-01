@@ -298,6 +298,7 @@ pub(crate) mod integration_checks {
                 ("left.cjs", "module.exports=false\n"),
                 ("right.cjs", "module.exports=false\n"),
                 ("contract.test.cjs", contract),
+                ("package.json", "{}"),
             ],
         )?;
         f.write(0, "left.cjs", "module.exports=true\n");

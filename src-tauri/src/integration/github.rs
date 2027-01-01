@@ -1,6 +1,7 @@
 //! A publication preview is a local, immutable snapshot. Only the two public
 //! ref names and the selected repository go to the GitHub CLI.
-use super::{checks, findings, Candidate};
+use super::{findings, Candidate};
+use crate::verification::targets;
 use crate::{
     core::Core,
     err,
@@ -79,6 +80,7 @@ pub struct Details {
     pub patches: Vec<(String, String)>,
     pub omissions: Vec<String>,
     readers: Vec<(String, u64)>,
+    pub(super) verification: Option<targets::Binding>,
 }
 
 impl std::ops::Deref for Publication {
@@ -409,6 +411,18 @@ pub(crate) fn preview_with(
     transport: &dyn Transport,
     stop: &AtomicBool,
 ) -> Result<Publication> {
+    preview_owned(core, c, target, draft, step, transport, stop, None)
+}
+fn preview_owned(
+    core: &Core,
+    c: &Candidate,
+    target: &Target,
+    draft: &Draft,
+    step: Step,
+    transport: &dyn Transport,
+    stop: &AtomicBool,
+    owner: Option<&str>,
+) -> Result<Publication> {
     draft.validate()?;
     if super::publish::next(c)? != step {
         return Err("Review the current publication step.".into());
@@ -428,11 +442,11 @@ pub(crate) fn preview_with(
         if target.branch != c.original_branch(&db)? || target.branch == checkout.branch {
             return Err("Select the published original task branch explicitly.".into());
         }
-        findings::gate(&db, c)?;
+        findings::requirements(&db, c)?;
     }
     let g = Git::new(&c.root, stop);
     let (fetch, push) = urls(g, &target.remote)?;
-    let snapshot = checks::inspect(core, c, stop)?;
+    let (snapshot, verification) = targets::publication(core, c, owner, stop)?;
     let (account_id, repository, repository_id) = check_remote(
         transport,
         stop,
@@ -451,7 +465,7 @@ pub(crate) fn preview_with(
         if db.closing || stop.load(Ordering::Acquire) {
             return Err("Publication check cancelled.".into());
         }
-        findings::gate(&db, c)?;
+        targets::validate_publication(&db, c, verification.as_ref(), owner)?;
         let omissions = findings::list(&db, c)?
             .into_iter()
             .filter(|r| r.status == findings::Status::Excluded)
@@ -489,6 +503,7 @@ pub(crate) fn preview_with(
             .collect(),
         omissions,
         readers,
+        verification,
     }));
     super::publish::check_binding(&publication)?;
     Ok(publication)
@@ -505,8 +520,18 @@ pub(crate) fn verify_with(
     transport: &dyn Transport,
     stop: &AtomicBool,
 ) -> Result<()> {
+    verify_owned(core, preview, step, transport, stop, None)
+}
+pub(super) fn verify_owned(
+    core: &Core,
+    preview: &Publication,
+    step: Step,
+    transport: &dyn Transport,
+    stop: &AtomicBool,
+    owner: Option<&str>,
+) -> Result<()> {
     if step != preview.step
-        || &preview_with(
+        || &preview_owned(
             core,
             &preview.candidate,
             &preview.target,
@@ -514,6 +539,7 @@ pub(crate) fn verify_with(
             step,
             transport,
             stop,
+            owner,
         )? != preview
     {
         return Err("The publication preview changed. Review it again.".into());

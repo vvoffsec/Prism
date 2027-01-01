@@ -375,7 +375,14 @@ fn worker_and_original_preserve_events_and_reject_hidden_edits() -> Result<()> {
 #[test]
 fn combined_run_preserves_uncommitted_contributors() -> Result<()> {
     let f = fixture_project()?;
+    // Exercise queue execution in isolation from completion dispatch.
+    let profiles = f.core.change(|d| Ok(std::mem::take(&mut d.verification)))?;
     let c = combine(&f, &f.capture(&f.preview()?)?)?;
+    f.core.change(|d| {
+        d.verification = profiles;
+        Ok(())
+    })?;
+    assert!(f.core.db.lock().unwrap().batches.is_empty());
     let inspect = || Source::inspect(&f.core, Target::Candidate, &c.id, &AtomicBool::new(false));
     dispatch(&f, &inspect()?, false)?;
     c.validate_sources(&f.core.db.lock().unwrap())?;

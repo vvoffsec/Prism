@@ -227,6 +227,18 @@ mod native {
 
     pub fn decide(db: &mut Db, id: &str, expected: u64, decision: Decision) -> Result<()> {
         let c = db.candidates.get(id).ok_or("Missing combination.")?;
+        if db.verification.contains_key(&c.project) {
+            return Err("Review the current verification evidence first.".into());
+        }
+        decide_inspected(db, id, expected, decision)
+    }
+    pub(crate) fn decide_inspected(
+        db: &mut Db,
+        id: &str,
+        expected: u64,
+        decision: Decision,
+    ) -> Result<()> {
+        let c = db.candidates.get(id).ok_or("Missing combination.")?;
         if c.id != id
             || c.revision != expected
             || c.intent.is_some()
@@ -435,10 +447,18 @@ mod native {
 
     // This is a saved-state gate. Also inspect all live checkouts before each write.
     pub fn gate(db: &Db, c: &Candidate) -> Result<()> {
+        if db.verification.contains_key(&c.project) {
+            return Err("Review project verification before publication.".into());
+        }
+        requirements(db, c)
+    }
+    pub fn requirements(db: &Db, c: &Candidate) -> Result<()> {
         if db.candidates.get(&c.id) != Some(c) || c.sharing != Sharing::NeedsApproval {
             return Err("Combination changed or sharing is restricted.".into());
         }
-        checks::passed(c, db.project(&c.project)?)?;
+        if !db.verification.contains_key(&c.project) {
+            checks::passed(c, db.project(&c.project)?)?;
+        }
         let rows = list(db, c)?;
         let files = &c.checkout.as_ref().unwrap().files;
         if files.is_empty()

@@ -36,6 +36,10 @@ impl Suite {
 pub struct Evidence {
     pub at: u64,
     pub snapshot: String,
+    /// Digest of base, paths, bytes and patch metadata. Unlike snapshot it
+    /// treats an untracked file committed as a normal addition as unchanged.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pending_digest: String,
     pub head: String,
     pub committed: bool,
     pub files: Vec<String>,
@@ -85,6 +89,11 @@ pub(crate) fn inspect(p: &Project, j: &Job, wt: &Path) -> Result<Evidence> {
         head,
         committed,
         snapshot: snap.id,
+        pending_digest: if committed {
+            String::new()
+        } else {
+            snap.content
+        },
         files: snap.files.into_iter().map(|file| file.path).collect(),
         ..Default::default()
     })
@@ -149,6 +158,19 @@ impl Evidence {
             && self.files == other.files
     }
     pub fn gate(&self, db: &Db, p: &Project, j: &Job) -> Result<Vec<String>> {
+        let profile = db.verification.contains_key(&j.project);
+        if profile && j.accepted_revision.is_none() {
+            return Err("Review the project verification results before accepting.".into());
+        }
+        self.requirements(db, p, j, !profile)
+    }
+    pub(crate) fn requirements(
+        &self,
+        db: &Db,
+        p: &Project,
+        j: &Job,
+        legacy: bool,
+    ) -> Result<Vec<String>> {
         if !j.fix_paths.is_empty() && self.files.iter().any(|path| !j.fix_paths.contains(path)) {
             return Err("This fix changed files outside the reviewed scope. Revert those edits before acceptance.".into());
         }
@@ -161,13 +183,13 @@ impl Evidence {
         if !self.committed {
             return Err("Commit changes in this worktree, then check the final revision.".into());
         }
-        if self.suite != Suite::Off && self.exit != Some(0) && p.suite == Suite::Off {
+        if legacy && self.suite != Suite::Off && self.exit != Some(0) && p.suite == Suite::Off {
             return Err(format!(
                 "Tests did not pass on this revision. Re-enable {} and rerun, or revise the patch.",
                 self.suite.label()
             ));
         }
-        if p.suite != Suite::Off && (self.suite != p.suite || self.exit != Some(0)) {
+        if legacy && p.suite != Suite::Off && (self.suite != p.suite || self.exit != Some(0)) {
             return Err(format!(
                 "Required test command has not passed · {}",
                 p.suite.label()
@@ -245,6 +267,9 @@ pub fn refresh(core: &Host, j: &Job, p: &Project, wt: &Path, accept: bool) -> Re
             Some("New revision checked. Inspect the refreshed evidence before accepting.".into());
     }
     core.change(|d| {
+        if d.verification.contains_key(&j.project) {
+            return Err("Use the project verification review.".into());
+        }
         let job = d.job(&j.id)?;
         if job.state != "Review" || job.archived || job.event != j.event {
             return Err("Task changed. Try again.".into());
@@ -418,7 +443,7 @@ pub fn start_suite(core: &Host, id: &str, suite: Suite, snapshot: &str, head: &s
     let (j, p) = {
         let db = core.db.lock().map_err(err)?;
         let j = db.job(id)?;
-        if j.state != "Review" || j.archived {
+        if db.verification.contains_key(&j.project) || j.state != "Review" || j.archived {
             return Err("Wait for an available slot and a finished patch.".into());
         }
         let p = db.project(&j.project)?;
@@ -448,6 +473,9 @@ pub fn start_suite(core: &Host, id: &str, suite: Suite, snapshot: &str, head: &s
         return Err("Private test storage is unavailable.".into());
     }
     core.change(|d| {
+        if d.verification.contains_key(&p.id) {
+            return Err("Use project verification.".into());
+        }
         d.check_verification_slot(d.project(&p.id)?)?;
         if d.job(id)?.state != "Review" || d.job(id)?.archived || d.project(&p.id)?.suite != suite {
             return Err("Test request changed.".into());

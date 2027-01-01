@@ -595,6 +595,7 @@ pub enum Comparison {
 }
 #[derive(Default)]
 pub struct Inspection {
+    pub changed_tests: BTreeMap<String, BTreeSet<String>>,
     pub required: Vec<Decision>,
     pub advisory: Vec<String>,
     pub comparison: BTreeMap<String, Comparison>,
@@ -686,6 +687,7 @@ pub fn inspect(
                     );
         }
         if review {
+            let keys = result.changed_tests.entry(f.path.clone()).or_default();
             let mut scoped = false;
             for (key, selected) in &profile.checks {
                 if matches!(
@@ -699,10 +701,12 @@ pub fn inspect(
                 ) && paths().any(|p| selected.check.applies(p))
                 {
                     scoped = true;
+                    keys.insert(key.clone());
                     changes.insert(key.as_str());
                 }
             }
             if !scoped {
+                keys.insert(String::new());
                 changes.insert("");
             }
         } else if test {

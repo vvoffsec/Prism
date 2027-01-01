@@ -82,11 +82,12 @@ mod native {
         err, git,
         integration::{
             capture::object_id,
-            checks, findings,
             github::{self, Installed, Publication, Transport},
             operations, Candidate,
         },
-        state, Result,
+        state,
+        verification::targets,
+        Result,
     };
     use serde_json::Value;
     use std::{
@@ -432,8 +433,9 @@ mod native {
         core: &Core,
         c: &Candidate,
         cancel: &AtomicBool,
-        run: impl FnOnce(&AtomicBool) -> Result<T>,
+        run: impl FnOnce(&AtomicBool, &str) -> Result<T>,
     ) -> Result<T> {
+        let token = state::id();
         let control = chat::controls().0;
         let stop = control.stop.clone();
         {
@@ -449,7 +451,7 @@ mod native {
             {
                 return Err(CHANGED.into());
             }
-            db.integrating.insert(c.id.clone(), state::id());
+            db.integrating.insert(c.id.clone(), token.clone());
             active.insert(c.id.clone(), control);
         }
         // The UI's navigation cancellation and Core::stop/close must both
@@ -468,7 +470,7 @@ mod native {
                     }
                 }
             });
-            let result = run(&stop);
+            let result = run(&stop, &token);
             drop(tx);
             result
         });
@@ -497,7 +499,7 @@ mod native {
             .cloned()
             .ok_or(CHANGED)?;
         let mut r = c.publication.as_deref().cloned().ok_or(CHANGED)?;
-        reserved(core, &c, cancel, |stop| {
+        reserved(core, &c, cancel, |stop, _| {
             r.outcome = observe(&mut r, transport, stop).unwrap_or(Outcome::Unknown);
             save(core, &c, &r)?;
             Ok(r.outcome)
@@ -524,7 +526,7 @@ mod native {
             return Err(CHANGED.into());
         }
         check_binding(p)?;
-        reserved(core, c, cancel, |stop| {
+        reserved(core, c, cancel, |stop, owner| {
             let mut r = Receipt {
                 target: p.target.clone(),
                 destination: p.destination.clone(),
@@ -540,7 +542,7 @@ mod native {
                 created_url: None,
                 pr: None,
             };
-            github::verify_with(core, p, step, transport, stop)?;
+            github::verify_owned(core, p, step, transport, stop, Some(owner))?;
             if step == Step::OpenDraft {
                 r.outcome = observe(&mut r, transport, stop).unwrap_or(Outcome::Unknown);
                 if r.outcome != Outcome::Absent {
@@ -555,7 +557,10 @@ mod native {
             }
             // Recheck every live source and the exact registered checkout
             // after potentially slow GitHub reads, before saving consent.
-            checks::inspect(core, c, stop)?;
+            let (_, verification) = targets::publication(core, c, Some(owner), stop)?;
+            if verification != p.verification {
+                return Err(CHANGED.into());
+            }
             if github::urls(git::Git::new(&c.root, stop), &p.target.remote)?
                 != (p.destination.fetch.clone(), p.destination.push.clone())
             {
@@ -567,7 +572,7 @@ mod native {
                 if db.closing || stop.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) {
                     return Err(PAUSED.into());
                 }
-                findings::gate(db, c)?;
+                targets::validate_publication(db, c, p.verification.as_ref(), Some(owner))?;
                 if !p.current_readers(db) {
                     return Err(CHANGED.into());
                 }

@@ -179,7 +179,7 @@ impl Core {
         }
         Ok(())
     }
-    fn run(&self, mut job: Job, pipes: chat::Pipes) -> Result<()> {
+    fn run(self: &Arc<Self>, mut job: Job, pipes: chat::Pipes) -> Result<()> {
         let id = &job.id;
         let mut wt = self.wt(id)?;
         let (p, context) = {
@@ -449,7 +449,7 @@ impl Core {
             };
             let evidence = (outcome.is_ok() && !p.direct && !changes.is_empty())
                 .then(|| crate::completion::automatic(&p, &job, &wt));
-            self.change(|db| {
+            let _dispatch = self.change(|db| {
                 let j = if outcome.is_err() {
                     db.jobs
                         .iter_mut()
@@ -474,8 +474,15 @@ impl Core {
                     .filter(|r| r.attempt == report.attempt)
                     .ok_or("Observation changed during this task.")?;
                 *pending = report;
+                #[cfg(not(feature = "webview"))]
+                return Ok(crate::verification::targets::Trigger::worker(db, id));
+                #[cfg(feature = "webview")]
                 Ok(())
             })?;
+            #[cfg(not(feature = "webview"))]
+            if let Some(trigger) = _dispatch {
+                trigger.dispatch(self, &stop);
+            }
             if outcome.as_ref().err().map(String::as_str) == Some(crate::quota::CAPPED)
                 && !job.route.local
             {

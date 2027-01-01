@@ -196,6 +196,9 @@ mod native {
                     Phase::Combining
                 }
                 (Operation::Test(command), Phase::Inspectable) => {
+                    if db.verification.contains_key(&c.project) {
+                        return Err("Use project verification.".into());
+                    }
                     db.check_verification_slot(db.project(&c.project)?)?;
                     checks::validate_command(c, command)?;
                     Phase::Inspectable
@@ -233,6 +236,7 @@ mod native {
         let mut active = core.active.lock().map_err(err)?;
         let control = active.get(id).ok_or("Integration is no longer active.")?;
         let mut owns = false;
+        let mut dispatch = None;
         let saved = core.change(|db| {
             let c = db.candidates.get(id).ok_or("Missing integration.")?;
             if db.integrating.get(id) != Some(&intent.id) || c.intent.as_ref() != Some(intent) {
@@ -293,6 +297,9 @@ mod native {
                 .or_else(|| c.conflict.as_ref().map(|x| x.detail.clone()))
                 .unwrap_or_default();
             db.integrating.remove(id);
+            if matches!(intent.op, Operation::Build) && phase == Phase::Inspectable {
+                dispatch = crate::verification::targets::Trigger::candidate(db, id);
+            }
             Ok(outcome)
         });
         if !owns {
@@ -306,7 +313,11 @@ mod native {
         drop(active);
         drop(queue);
         core.resume_queue();
-        saved?
+        saved??;
+        if let Some(trigger) = dispatch {
+            trigger.dispatch(core, &std::sync::atomic::AtomicBool::new(false));
+        }
+        Ok(())
     }
 }
 

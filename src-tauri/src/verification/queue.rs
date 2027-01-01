@@ -16,7 +16,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 pub use source::Source;
-use source::Stamp;
+pub(super) use source::Stamp;
 use std::{
     collections::BTreeSet,
     sync::atomic::{AtomicBool, Ordering},
@@ -60,6 +60,12 @@ pub struct Batch {
 }
 
 impl Request {
+    pub(super) fn validate_publication(&self, db: &Db, owner: Option<&str>) -> Result<()> {
+        if self.stamp != Stamp::read_owned(db, Target::Candidate, &self.revision.target, owner)? {
+            return Err("Publication source changed.".into());
+        }
+        Ok(())
+    }
     fn validate(&self, db: &Db, permissions: &Permissions) -> Result<()> {
         self.stamp.validate(db, &self.revision)?;
         if self.keys.is_empty()
@@ -102,7 +108,11 @@ impl Batch {
     }
 }
 
-fn insert(db: &mut Db, mut request: Request, permissions: Permissions) -> Result<String> {
+pub(super) fn insert(
+    db: &mut Db,
+    mut request: Request,
+    permissions: Permissions,
+) -> Result<String> {
     request.validate(db, &permissions)?;
     // A click cannot convert an in-flight automatic run into a manual retry.
     // Submit only the additional commands, retaining the original consent.

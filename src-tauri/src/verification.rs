@@ -118,3 +118,7 @@ pub mod run;
 pub mod state;
 #[cfg(not(feature = "webview"))]
 pub mod storage;
+#[cfg(not(feature = "webview"))]
+pub mod targets;
+#[cfg(all(test, not(feature = "webview")))]
+mod verification_targets;
