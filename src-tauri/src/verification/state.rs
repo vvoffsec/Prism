@@ -223,6 +223,9 @@ pub struct ResultRow {
 }
 
 impl ResultRow {
+    pub(super) fn failed(&self) -> bool {
+        matches!(self.outcome.status, Status::Failed | Status::Flaky) || self.outcome.failed > 0
+    }
     fn clean(&self) -> bool {
         self.outcome.status == Status::Passed
             && self.outcome.failed == 0
@@ -314,9 +317,7 @@ impl Record {
             let existing = self.failures.iter_mut().find(|f| {
                 f.revision == run.revision && f.first.proof.definition == row.proof.definition
             });
-            if matches!(row.outcome.status, Status::Failed | Status::Flaky)
-                || row.outcome.failed > 0
-            {
+            if row.failed() {
                 if let Some(f) = existing {
                     f.retry = None;
                 } else {

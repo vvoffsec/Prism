@@ -112,7 +112,12 @@ fn insert(db: &mut Db, mut request: Request, permissions: Permissions) -> Result
             && b.request.original == request.original
             && b.request.stamp == request.stamp
         {
-            request.keys.retain(|key| !b.request.keys.contains(key));
+            let pending = b
+                .request
+                .keys
+                .get(b.next..)
+                .ok_or("Invalid verification position.")?;
+            request.keys.retain(|key| !pending.contains(key));
             if request.keys.is_empty() {
                 return Ok(b.id.clone());
             }
@@ -316,6 +321,25 @@ pub fn recover(db: &mut Db) {
 }
 
 fn execute(core: &Host, id: &str, stop: &AtomicBool) -> Result<()> {
+    execute_with_space(core, id, stop, &|| storage::free_space(&core.dir))
+}
+
+fn pause_for_space(core: &Host, id: &str) -> Result<()> {
+    core.change(|db| {
+        let i = running(db, id)?;
+        let b = &mut db.batches[i];
+        b.attempt = None;
+        b.pause(State::LowSpace);
+        db.verifying.remove(&b.request.revision.project);
+        Ok(())
+    })
+}
+fn execute_with_space(
+    core: &Host,
+    id: &str,
+    stop: &AtomicBool,
+    free_space: &dyn Fn() -> Option<u64>,
+) -> Result<()> {
     loop {
         let db = core.db.lock().map_err(err)?;
         let b = db.batches[running(&db, id)?].clone();
@@ -329,13 +353,8 @@ fn execute(core: &Host, id: &str, stop: &AtomicBool) -> Result<()> {
             return Err("Stopped.".into());
         }
         let source = req.inspect(core, stop)?;
-        if !b.space(storage::free_space(&core.dir)) {
-            return core.change(|db| {
-                let i = running(db, id)?;
-                db.batches[i].pause(State::LowSpace);
-                db.verifying.remove(&rev.project);
-                Ok(())
-            });
+        if !b.space(free_space()) {
+            return pause_for_space(core, id);
         }
         let proof = selected.proof("");
         let receipt = Receipt::reserve(&core.dir)?;
@@ -346,7 +365,7 @@ fn execute(core: &Host, id: &str, stop: &AtomicBool) -> Result<()> {
             }
             begin(db, id, receipt.clone(), proof)
         })?;
-        let mut report = run::execute_checked(
+        let report = run::execute_checked(
             run::Request {
                 repo: &source.repo,
                 home: &core.dir,
@@ -359,6 +378,7 @@ fn execute(core: &Host, id: &str, stop: &AtomicBool) -> Result<()> {
                 prepare: b.permissions.prepare,
                 low_space: b.permissions.low_space,
             },
+            free_space,
             &|| {
                 req.inspect(core, stop).is_ok()
                     && core.db.lock().is_ok_and(|db| {
@@ -366,6 +386,9 @@ fn execute(core: &Host, id: &str, stop: &AtomicBool) -> Result<()> {
                     })
             },
         );
+        if report.paused_for_space && !stop.load(Ordering::Acquire) {
+            return pause_for_space(core, id);
+        }
         // Passes were revalidated immediately before cleanup. Keep failures
         // on their original revision, but stop the batch on changed sources.
         let fresh = match report.outcome.status {
@@ -373,14 +396,16 @@ fn execute(core: &Host, id: &str, stop: &AtomicBool) -> Result<()> {
             Status::Interrupted => false,
             _ => req.inspect(core, stop).is_ok(),
         };
-        let proof = selected.proof(&report.runtime);
-        let done = core.change(|db| {
+        let mut row = ResultRow {
+            proof: selected.proof(&report.runtime),
+            outcome: report.outcome,
+        };
+        let done = core.change_retaining_failure(row.failed(), |db| {
             let i = running(db, id)?;
             let stale = !fresh || req.validate(db, &b.permissions).is_err();
-            let stopped =
-                stop.load(Ordering::Acquire) || report.outcome.status == Status::Interrupted;
-            if (stopped || stale) && report.outcome.status == Status::Passed {
-                report.outcome.status = Status::Interrupted;
+            let stopped = stop.load(Ordering::Acquire) || row.outcome.status == Status::Interrupted;
+            if (stopped || stale) && row.outcome.status == Status::Passed {
+                row.outcome.status = Status::Interrupted;
             }
             let rec = db
                 .verification
@@ -398,14 +423,7 @@ fn execute(core: &Host, id: &str, stop: &AtomicBool) -> Result<()> {
                     rec.diagnostics.insert(key.clone(), text);
                 }
             }
-            record(
-                db,
-                id,
-                ResultRow {
-                    proof,
-                    outcome: report.outcome,
-                },
-            )?;
+            record(db, id, row)?;
             let done = stopped || stale || db.batches[i].next == req.keys.len();
             if done {
                 db.batches.remove(i);

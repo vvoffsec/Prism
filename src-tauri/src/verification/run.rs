@@ -47,6 +47,7 @@ pub struct Request<'a> {
 
 #[derive(Debug)]
 pub struct Report {
+    pub paused_for_space: bool,
     pub outcome: Outcome,
     pub runtime: String,
     pub diagnostic: Option<String>,
@@ -463,6 +464,7 @@ fn inspect(req: &Request) -> Result<String> {
 fn attempt(
     req: &Request,
     report: &mut Report,
+    free_space: &dyn Fn() -> Option<u64>,
     current: &dyn Fn() -> bool,
 ) -> std::result::Result<(), Status> {
     let setup = |_: String| Status::Setup;
@@ -471,7 +473,8 @@ fn attempt(
     }
     let head = inspect(req).map_err(setup)?;
     let _pins = req.receipt.verify(req.home).map_err(setup)?;
-    if !storage::allowed(storage::free_space(req.home), req.low_space) {
+    if !storage::allowed(free_space(), req.low_space) {
+        report.paused_for_space = true;
         return Err(Status::Setup);
     }
     let root = req.receipt.path(req.home);
@@ -547,18 +550,24 @@ fn attempt(
 }
 
 pub fn execute(req: Request<'_>) -> Report {
-    execute_checked(req, &|| true)
+    let home = req.home;
+    execute_checked(req, &|| storage::free_space(home), &|| true)
 }
 
-pub(super) fn execute_checked(req: Request<'_>, current: &dyn Fn() -> bool) -> Report {
+pub(super) fn execute_checked(
+    req: Request<'_>,
+    free_space: &dyn Fn() -> Option<u64>,
+    current: &dyn Fn() -> bool,
+) -> Report {
     let start = Instant::now();
     let mut report = Report {
+        paused_for_space: false,
         outcome: Outcome::default(),
         runtime: String::new(),
         diagnostic: None,
         retained: true,
     };
-    let result = attempt(&req, &mut report, current);
+    let result = attempt(&req, &mut report, free_space, current);
     if let Err(status) = result {
         report.outcome.status = if req.stop.load(Ordering::Acquire) {
             Status::Interrupted

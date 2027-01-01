@@ -103,6 +103,29 @@ fn overlaps_are_not_relaunched_or_upgraded_to_manual_retries() -> Result<()> {
     Ok(())
 }
 #[test]
+fn completed_failure_can_retry_while_remaining_work_is_paused() -> Result<()> {
+    let mut d = db();
+    let id = add(&mut d, "p", false);
+    claim(&mut d, &id)?;
+    let row = ResultRow {
+        proof: d.verification["p"].checks["a"].proof("node"),
+        outcome: Outcome {
+            status: Status::Failed,
+            failed: 1,
+            ..Default::default()
+        },
+    };
+    record(&mut d, &id, row)?;
+    d.batches[0].pause(State::LowSpace);
+    d.verifying.remove("p");
+    let retry = add(&mut d, "p", true);
+    assert_ne!(retry, id);
+    assert_eq!(d.batches[1].request.keys, ["a"]);
+    assert_eq!(choose(&d, false), Some(retry));
+    Ok(())
+}
+
+#[test]
 fn legacy_testing_and_agents_share_limits() -> Result<()> {
     let mut d = db();
     let a = add(&mut d, "p", false);
@@ -189,12 +212,12 @@ fn restart_retains_partial_batch_and_child_owned_files() -> Result<()> {
     Ok(())
 }
 fn fixture_project() -> Result<Fixture> {
+    fixture_script("require('node:test')('ok',()=>{})")
+}
+fn fixture_script(script: &str) -> Result<Fixture> {
     let f = Fixture::with_files(
         &[&["a.txt"], &["b.txt"]],
-        &[
-            ("package.json", "{}"),
-            ("a.test.js", "require('node:test')('ok',()=>{})"),
-        ],
+        &[("package.json", "{}"), ("a.test.js", script)],
     )?;
     f.write(0, "a.txt", "change\n");
     f.write(1, "b.txt", "other\n");
@@ -212,6 +235,99 @@ fn fixture_project() -> Result<Fixture> {
             .apply(&inventory, &[key], Default::default())
     })?;
     Ok(f)
+}
+fn queued_worker(f: &Fixture) -> Result<(String, Revision)> {
+    git::run(&f.wt(0), &["commit", "-am", "fixture"])?;
+    let s = Source::inspect(
+        &f.core,
+        Target::Worker,
+        &f.workers[0],
+        &AtomicBool::new(false),
+    )?;
+    let id = f.core.change(|db| {
+        let keys = db.verification[&s.revision.project]
+            .checks
+            .keys()
+            .cloned()
+            .collect();
+        insert(db, s.request(keys, true, false), Permissions::default())
+    })?;
+    Ok((id, s.revision))
+}
+#[test]
+fn second_space_reading_pauses_without_advancing() -> Result<()> {
+    let f = fixture_project()?;
+    let (id, rev) = queued_worker(&f)?;
+    for second in [Some(10), None] {
+        f.core.change(|db| claim(db, &id))?;
+        let first = std::cell::Cell::new(true);
+        execute_with_space(&f.core, &id, &AtomicBool::new(false), &|| {
+            if first.replace(false) {
+                Some(3 << 30)
+            } else {
+                second
+            }
+        })?;
+        let saved = Db::open(&f.core.dir)?;
+        let b = &saved.batches[0];
+        assert_eq!(b.state, State::LowSpace);
+        assert_eq!(b.next, 0);
+        assert!(b.attempt.is_none());
+        assert!(saved.verification[&rev.project].records[&rev.target]
+            .history
+            .is_empty());
+        f.core.change(|db| {
+            assert!(db.verifying.is_empty());
+            requeue(
+                db,
+                &id,
+                Permissions {
+                    low_space: true,
+                    ..Default::default()
+                },
+            )
+        })?;
+    }
+    Ok(())
+}
+#[test]
+fn failed_completion_save_keeps_failure_through_recovery() -> Result<()> {
+    // The disposable fixture denies state replacement only after the actual
+    // runner starts. A second launch would append another line.
+    let f = fixture_script(
+        r#"
+        require('node:test')('fails',()=>{
+            const fs=require('fs')
+            fs.appendFileSync('../../launches','1')
+            fs.renameSync('../../state.json','../../old')
+            fs.mkdirSync('../../state.json')
+            throw Error('fixture')
+        })
+    "#,
+    )?;
+    let (id, rev) = queued_worker(&f)?;
+    f.core.pump()?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while f.core.active.lock().unwrap().contains_key(&id) {
+        assert!(std::time::Instant::now() < until);
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let path = f.core.dir.join("state.json");
+    assert!(path.is_dir());
+    fs::remove_dir(&path).map_err(err)?;
+    f.core.change(|db| {
+        let p = db.verification.get_mut(&rev.project).unwrap();
+        assert_eq!(p.records[&rev.target].failures.len(), 1);
+        p.apply(&Default::default(), &[], Default::default())
+    })?;
+    let saved = Db::open(&f.core.dir)?;
+    let rec = &saved.verification[&rev.project].records[&rev.target];
+    assert_eq!(rec.history.len(), 1);
+    assert_eq!(rec.failures[0].first.outcome.status, Status::Failed);
+    assert!(rec.failures[0].retry.is_none());
+    assert!(saved.batches.is_empty() && saved.verifying.is_empty());
+    assert_eq!(fs::read(f.core.dir.join("launches")).map_err(err)?, b"1");
+    Ok(())
 }
 fn dispatch(f: &Fixture, source: &Source, original: bool) -> Result<()> {
     let keys = f.core.db.lock().unwrap().verification[&source.revision.project]

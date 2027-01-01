@@ -27,16 +27,28 @@ pub struct Core {
 pub type Host = Arc<Core>;
 impl Core {
     pub fn change<T>(&self, f: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
+        self.change_retaining_failure(false, f)
+    }
+    // A failed check is an observation, unlike an action requiring a durable
+    // commit. Keep the block visible even if storage fails. The caller must
+    // still handle the error and retry saving before doing more work.
+    pub(crate) fn change_retaining_failure<T>(
+        &self,
+        observed_failure: bool,
+        f: impl FnOnce(&mut Db) -> Result<T>,
+    ) -> Result<T> {
         let mut db = self.db.lock().map_err(err)?;
         let mut staged = db.clone();
         staged.revision += 1;
         let value = f(&mut staged)?;
         staged.version = staged.storage_version();
-        staged.save(&self.dir)?;
-        *db = staged;
-        drop(db);
-        let _ = self.app.emit("changed", ());
-        Ok(value)
+        let saved = staged.save(&self.dir);
+        if saved.is_ok() || observed_failure {
+            *db = staged;
+            drop(db);
+            let _ = self.app.emit("changed", ());
+        }
+        saved.map(|_| value)
     }
     pub fn wt(&self, id: &str) -> Result<PathBuf> {
         validate_task_id(id)?;

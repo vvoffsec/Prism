@@ -111,7 +111,7 @@ impl Fixture {
 fn verification_queue_stale_completion_keeps_output() {
     let f = Fixture::node("require('node:test')('ok',()=>{})");
     let launched = std::cell::Cell::new(false);
-    let report = execute_checked(f.request(), &|| !launched.replace(true));
+    let report = execute_checked(f.request(), &|| Some(3 << 30), &|| !launched.replace(true));
     assert_eq!(report.outcome.code, Some(0));
     assert_eq!(report.outcome.status, Status::Interrupted);
     assert!(report.retained && f.path().join("source/a.test.js").is_file());
@@ -119,7 +119,7 @@ fn verification_queue_stale_completion_keeps_output() {
 #[test]
 fn verification_queue_final_check_blocks_launch_after_materialization() {
     let f = Fixture::node("require('node:test')('ok',()=>{})");
-    let report = execute_checked(f.request(), &|| {
+    let report = execute_checked(f.request(), &|| Some(3 << 30), &|| {
         assert!(f.path().join("source/a.test.js").is_file());
         false
     });
