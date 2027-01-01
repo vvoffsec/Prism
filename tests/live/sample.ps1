@@ -24,6 +24,8 @@ $detailsPath = Join-Path $dir "processes-$rootId.csv"
 $previous=@{}
 $clock=[Diagnostics.Stopwatch]::StartNew()
 while($clock.Elapsed.TotalSeconds -lt $Seconds){
+  # A signal arriving during this capture still needs a fresh snapshot.
+  $finalCapture=$Integration -and [IO.File]::Exists("$dir/integration-end.txt")
   # Raw PerfProc ElapsedTime is the process start FILETIME, not its age.
   if($ProcessCounter){
     # Read all counters at once so instance suffixes refer to the same process.
@@ -149,5 +151,10 @@ while($clock.Elapsed.TotalSeconds -lt $Seconds){
   if($Probe -and $sample.engineMiB -gt 0){$sample.workers=1; $sample.running=1}
   $details|Export-Csv -LiteralPath $detailsPath -Append
   [pscustomobject]$sample|Export-Csv -LiteralPath $path -Append
+  if($finalCapture){
+    [IO.File]::WriteAllText("$dir/integration-sampled.txt",$sample.time)
+    return
+  }
   Start-Sleep -Milliseconds 450
 }
+if($Integration){throw "Driver exited or sampling timed out before the final integration sample in $dir"}

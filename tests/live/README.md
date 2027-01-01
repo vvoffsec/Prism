@@ -40,6 +40,10 @@ $driver=Get-Content "$dir/driver.json" -Raw | ConvertFrom-Json
 node tests/live/report.mjs "$dir/load-$($driver.pid).csv" --integration (Get-Content "$dir/integration-idle.txt" -Raw).Trim()
 ```
 
+After the full 85-second hold, the driver writes `integration-end.txt` and keeps the window open. The sampler saves any in-flight sample and takes one more snapshot after seeing the signal. It writes that last CSV timestamp to `integration-sampled.txt` before the driver closes the window. All rows count toward the activity check from the idle marker onward.
+
+If the end file is missing, check the driver output for an interrupted hold. If the acknowledgment is missing, check the sampler output and both CSVs. Early driver exit, sampler timeout or no acknowledgment within 15 seconds fails the fixture even if replaying a partial CSV passes.
+
 ## Phase 4M interrupted review
 
 Use the qualified engine, weights and evidence paths described below. The first command sends one review to the local model only and blocks synthesis. It checks the same strict ballot and correction lines used in the full test. The second command spends hosted allowance. It permits one reviewer at a time, then one GPT-6 Luna synthesis. It does not commit the patch or run fixes.

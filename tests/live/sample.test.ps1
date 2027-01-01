@@ -126,7 +126,25 @@ try {
   $frames.Enqueue(@($root,$git))
   $frames.Enqueue(@($root,$ui))
   $frames.Enqueue(@($root,$ui,$console))
-  & "$PSScriptRoot/sample.ps1" -Seconds 5 -Integration
+  # Finish the hold during the penultimate capture. Require one more complete
+  # capture before teardown, even when the in-flight row already looks idle.
+  function Invoke-IntegrationSample {
+    function Get-CimInstance($ClassName,$Property,$ErrorAction) {
+      if($ClassName -eq 'Win32_PerfRawData_PerfProc_Process' -and $frames.Count){
+        if($frames.Count -eq 3){Set-Content "$profileDir/integration-end.txt" ''}
+        $frames.Dequeue()
+      }
+    }
+    $expected=(Import-Csv "$profileDir/load-10.csv").Count + $frames.Count
+    $frames.Enqueue(@($root)) # The window has closed.
+    & "$PSScriptRoot/sample.ps1" -Seconds 5 -Integration
+    $rows=Import-Csv "$profileDir/load-10.csv"
+    Assert-Equal $rows.Count $expected 'keep every row through final capture and stop before teardown'
+    Assert-Equal (Get-Content "$profileDir/integration-sampled.txt" -Raw) $rows[-1].time 'acknowledge final capture'
+    Remove-Item -LiteralPath "$profileDir/integration-end.txt","$profileDir/integration-sampled.txt"
+    $frames.Clear()
+  }
+  Invoke-IntegrationSample
   $integration=Import-Csv "$profileDir/load-10.csv"
   Assert-Equal $integration[-4].running 1 'Git child still active'
   Assert-Equal $integration[-3].running 1 'missing window'
@@ -135,18 +153,31 @@ try {
   Assert-Equal $integration[-1].appMiB 66 'window console counts towards memory'
   $frames.Enqueue(@($root,$ui,(New-PerfRow 61 10 450 codex 0)))
   $frames.Enqueue(@($root,$ui,(New-PerfRow 62 10 475 llama-server 0)))
-  & "$PSScriptRoot/sample.ps1" -Seconds 5 -Integration
+  Invoke-IntegrationSample
   $provider=Import-Csv "$profileDir/load-10.csv"
   Assert-Equal $provider[-2].workers 1 'CLI with zero resident pages'
   Assert-Equal $provider[-1].workers 1 'engine with zero resident pages'
   '{"jobs":[],"candidates":{"one":{"intent":{"op":"Capture"}}}}' | Set-Content "$profileDir/state.json"
   $frames.Enqueue(@($root,$ui))
-  & "$PSScriptRoot/sample.ps1" -Seconds 5 -Integration
+  $frames.Enqueue(@($root,$ui))
+  Invoke-IntegrationSample
   Assert-Equal (Import-Csv "$profileDir/load-10.csv")[-1].running 1 'active integration'
   '{"jobs":[],"candidates":{},"batches":[{"state":"Queued"}]}' | Set-Content "$profileDir/state.json"
   $frames.Enqueue(@($root,$ui))
-  & "$PSScriptRoot/sample.ps1" -Seconds 5 -Integration
+  $frames.Enqueue(@($root,$ui))
+  Invoke-IntegrationSample
   Assert-Equal (Import-Csv "$profileDir/load-10.csv")[-1].running 1 'pending verification without a child'
+  '{"jobs":[],"candidates":{}}' | Set-Content "$profileDir/state.json"
+  $frames.Enqueue(@($root,$ui,$git))
+  $frames.Enqueue(@($root))
+  Invoke-IntegrationSample
+  $late=Import-Csv "$profileDir/load-10.csv"
+  Assert-Equal $late[-2].running 1 'activity during end signal'
+  Assert-Equal $late[-1].running 1 'missing window on final capture'
+  $failed=$false
+  try { & "$PSScriptRoot/sample.ps1" -Seconds 5 -Integration } catch { $failed=$true }
+  Assert-Equal $failed $true 'driver exited without end signal'
+  Assert-Equal (Test-Path "$profileDir/integration-sampled.txt") $false 'no acknowledgment on failure'
   Write-Host 'Sampler checks passed.'
 } finally {
   $env:LOCALAPPDATA=$original

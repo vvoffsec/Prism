@@ -757,6 +757,15 @@ pub(super) fn run(measure: bool) -> Result<()> {
             .as_millis();
         fs::write(w.core.dir.join("integration-idle.txt"), marker.to_string()).map_err(err)?;
         w.idle();
+        // Keep the window alive until the sampler has saved a post-hold snapshot.
+        fs::write(w.core.dir.join("integration-end.txt"), "").map_err(err)?;
+        let sampled = w.core.dir.join("integration-sampled.txt");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !sampled.is_file() {
+            assert!(Instant::now() < deadline, "Idle sampler timed out");
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(w._child.0.try_wait().map_err(err)?.is_none(), "UI exited");
     }
     #[cfg(feature = "economy-tests")]
     assert!(panel::recovery::test_sends().is_empty());
