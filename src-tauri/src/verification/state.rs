@@ -21,6 +21,8 @@ pub struct Protection {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selected {
     pub check: Check,
+    // Only tracked file scopes can also cover their deepest owner.
+    file_owners: BTreeSet<String>,
     pub generation: u64,
 }
 
@@ -45,12 +47,7 @@ impl Profile {
             Issue::Gap(root) => self
                 .checks
                 .values()
-                .filter(|s| {
-                    s.check
-                        .scope
-                        .iter()
-                        .any(|scope| super::contains(root, scope))
-                })
+                .filter(|s| s.check.scope.contains(root) || s.file_owners.contains(root))
                 .map(|s| s.generation)
                 .collect(),
             Issue::TestChange(key) => self
@@ -88,6 +85,13 @@ impl Profile {
                 key.to_owned(),
                 Selected {
                     check: check.clone(),
+                    file_owners: check
+                        .scope
+                        .iter()
+                        .filter(|scope| inventory.files.contains(*scope))
+                        .filter_map(|path| inventory.owner(path))
+                        .map(str::to_owned)
+                        .collect(),
                     generation,
                 },
             );
@@ -705,8 +709,27 @@ mod verification_state {
         assert_eq!(p.records["t"].decisions, [d]);
     }
     #[test]
+    fn parent_gap_survives_selection_of_independent_nested_project() {
+        let (mut p, r, mut inv, _) = fixture();
+        inv.roots.insert(".".into(), Default::default());
+        inv.roots.insert("nested".into(), Default::default());
+        inv.files.insert("nested/test.js".into());
+        inv.checks[0].scope = vec!["helper".into()];
+        inv.checks[1].scope = vec!["nested".into(), "nested/test.js".into()];
+        p.apply(&inv, &["a"], BTreeMap::new()).unwrap();
+        let parent = p.decision(&r, Issue::Gap(".".into()), "stamp");
+        let nested = p.decision(&r, Issue::Gap("nested".into()), "stamp");
+        let rec = p.records.entry(r.target.clone()).or_default();
+        rec.acknowledge(parent.clone());
+        rec.acknowledge(nested);
+        p.apply(&inv, &["a", "b"], BTreeMap::new()).unwrap();
+        assert_eq!(p.records[&r.target].decisions, [parent]);
+    }
+    #[test]
     fn file_scope_add_remove_invalidates_only_its_gap() {
         let (mut p, r, mut inv, _) = fixture();
+        inv.roots.insert("nested".into(), Default::default());
+        inv.files.insert("nested/test.js".into());
         inv.checks[1].scope = vec!["nested/test.js".into()];
         let gap = p.decision(&r, Issue::Gap("nested".into()), "stamp");
         let other = p.decision(&r, Issue::Gap("sibling".into()), "stamp");
