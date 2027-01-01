@@ -463,6 +463,29 @@ fn any(text: &str, patterns: &[&str]) -> bool {
     patterns.iter().any(|s| text.contains(s))
 }
 
+const OPT_IN_VARIABLES: &[&str] = &[
+    "prism_panel_live",
+    "prism_live",
+    "prism_paid",
+    "prism_network",
+];
+
+fn writes_opt_in(code: &str) -> bool {
+    OPT_IN_VARIABLES.iter().any(|name| {
+        code.match_indices(name).any(|(i, _)| {
+            let before = code[..i].trim_end_matches(['\'', '"']);
+            let after = code[i + name.len()..].trim_start_matches(['\'', '"', ']']);
+            before.ends_with("set_var(")
+                || before.ends_with("setenvironmentvariable(")
+                || before.ends_with("set-itemenv:")
+                || (after.starts_with('=') && !after.starts_with("=="))
+                || ["||=", "??=", "&&=", "+="]
+                    .iter()
+                    .any(|op| after.starts_with(op))
+        })
+    })
+}
+
 /// Apply to the complete base-to-target diff before starting any adapter.
 /// This catches recognizable overrides, not arbitrary project code.
 pub fn guard(snapshot: &Snapshot) -> crate::Result<()> {
@@ -503,18 +526,9 @@ pub fn guard(snapshot: &Snapshot) -> crate::Result<()> {
                 continue;
             }
             let code = compact(line);
-            let opt_in_variable = any(
-                &code,
-                &[
-                    "prism_panel_live",
-                    "prism_live",
-                    "prism_paid",
-                    "prism_network",
-                ],
-            );
             let blocked = match (old, new) {
                 (Some(_), None) => {
-                    opt_in_variable
+                    any(&code, OPT_IN_VARIABLES)
                         || code.contains("#[ignore")
                         || (code.contains("#[cfg_attr(") && code.contains("ignore"))
                         || (entry
@@ -522,11 +536,7 @@ pub fn guard(snapshot: &Snapshot) -> crate::Result<()> {
                                 || (opt_in && any(&code, &[".skip(", "skip:true"]))))
                 }
                 (None, Some(_)) => {
-                    (opt_in_variable
-                        && any(
-                            &code,
-                            &["=", "set_var(", "setenvironmentvariable(", "set-item"],
-                        ))
+                    writes_opt_in(&code)
                         || code.starts_with("+fit(")
                         || any(
                             &code,
@@ -1063,6 +1073,25 @@ mod verification_audit {
                 ..Default::default()
             }],
             ..Default::default()
+        }
+    }
+    #[test]
+    fn opt_in_reads_and_comparisons_preserve_guards() {
+        for line in [
+            "+if (process.env.PRISM_LIVE !== '1') return",
+            "+const mode = process.env.PRISM_PANEL_LIVE",
+            "+if (process.env.PRISM_LIVE === '1') run()",
+            "+if (process.env['PRISM_PANEL_LIVE'] == 'local') run()",
+            "+let mode = std::env::var(\"PRISM_PANEL_LIVE\");",
+        ] {
+            assert!(guard(&patch("tests/live/test.js", line)).is_ok(), "{line}");
+        }
+        for line in [
+            "+process.env.PRISM_LIVE ||= '1'",
+            "+process.env['PRISM_PANEL_LIVE'] = '1'",
+            "+$env:PRISM_PANEL_LIVE = 'local'",
+        ] {
+            assert!(guard(&patch("tests/live/test.js", line)).is_err(), "{line}");
         }
     }
     #[test]
