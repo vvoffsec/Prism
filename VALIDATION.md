@@ -8,7 +8,7 @@ The [Windows procedure](tests/live/README.md#phase-4o-offline-project-checks-and
 
 On the Windows x64 checkout based on `b9a20d0`, the release build and instrumented Blood build succeeded with cached dependencies. The focused Orchard regression passed in 173.91 seconds under concurrent load. It used the worker completion trigger and two real Node invocations in separate private directories. A deliberately unavailable fixture flag made the first run fail. A manual retry with the flag available passed on the same worker commit. The regression checked that the failure blocked completion before retry and compared the branch names, revisions, index entries, file bytes and saved jobs, including a previously accepted job. This exercise starts with synthetic completed work and calls no provider.
 
-The deterministic Windows sampler test reproduced a queued verification batch being counted as idle when there was no child process. It passed after adding the batch check to integration sampling. The marker-based report tests cover invalid traces and the strict idle threshold. Measuring the application's working set still requires the open-window test.
+The deterministic Windows sampler test reproduced a queued verification batch being counted as idle when there was no child process. It passed after adding the batch check to integration sampling. The marker-based report tests cover invalid traces and the strict idle threshold.
 
 ### Earlier adapter measurements
 
@@ -26,9 +26,22 @@ These are individual checks on disposable snapshots during development. The harn
 
 The publication suite used locked, offline Cargo. Cleanup retained uncertain output. Stable Rust summaries establish a positive execution count but may lack individual test identities. The separate cached framework exercise used Vitest 3.2.4 and Playwright 1.66.1 with offline npm preparation and two files each. A missing browser produced a setup result. Jest lacked a cached package and had synthetic report coverage only.
 
-### Outstanding desktop evidence
+### Observed in the Windows release desktop
 
-No Phase 4O results are available yet for `panel_ui`, `panel_idle`, `integration_ui` or `integration_idle`. Keyboard behavior, screenshots, restart in the window and idle memory remain unverified. The Phase 4N measurements below belong to the earlier build. For the new idle gate the host writes a UTC marker after verification and cleanup. Sampling includes the Rust host, Blood UI and its console. Require 15 seconds to settle, a full idle minute, at least 30 samples, a mean strictly below 100 MiB, every idle sample below 200 MiB, gaps no larger than three seconds and no activity from the marker onward.
+On 1 January 2027 all four cases passed on the local Windows x64 release host with the instrumented Blood window. Each ran outside the sandbox in a fresh disposable offline profile with zero provider sends. At `5a45f3a`, `panel_ui` took 15.16 s, `panel_idle` 104.60 s and `integration_ui` 860.51 s. At `b756edd`, `integration_idle` took 452.45 s.
+
+The integration cases used synthetic reviews and worker edits, real Git worktrees and Node tests, a disposable bare remote and a simulated GitHub CLI. Alongside the two-fix partial result and four-fix failure, Orchard exercised automatic verification on a worker commit with private staged and unstaged edits. The first check failed and expired the open preview. The unsent diagnostic draft survived, a queued retry paused on restart and was cancelled, and a fresh retry passed on the same commit. Protected review left the worker ready for explicit acceptance. The fixture compared branch names, revisions, index entries, file bytes and saved jobs, including the previously accepted task.
+
+The run at `42c3401` exposed a duplicate warning, an internal root label and incorrect singular wording. After fixes at `5a45f3a`, inspection of all seven verification captures confirmed the history, failed and expired excerpt, stale preview, draft, cancellation, retry and protected review. Both failure views at 1000 × 660 showed one actionable warning and the readable command `node --test label.test.cjs`. The driver used simulated Tab and Enter for **Recent runs**, Escape for drawers and scripted button messages for other verification actions. Physical key mapping and screen readers were outside this exercise.
+
+| Offline case | Idle samples | Idle mean (MiB) | Idle peak (MiB) | Largest idle gap | Trace samples | Trace mean (MiB) | Trace peak (MiB) | Largest trace gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `panel_idle` | 82 | 64.2994950457317 | 66.87109375 | 0.937 s | 140 | 64.87067522321429 | 74.890625 | 1.004 s |
+| `integration_idle` | 108 | 64.97026909722223 | 65.00390625 | 0.628 s | 782 | 66.96409946451406 | 89.046875 | 1.388 s |
+
+The panel gate starts from the first sample without provider work and included brief Git activity. The integration gate allowed 15 seconds to settle after verification and cleanup, then measured a full minute against a minimum of 30 samples, a mean below 100 MiB and every sample below 200 MiB. The Rust host, Blood UI and console accounted for the entire integration idle working set. Two Node processes contributed to the active peak. All 461 panel and 3,651 integration process records matched the aggregate private bytes and process counts by timestamp. Neither trace contained an engine or provider sample. The integration trace showed no activity from its marker onward and stayed within the three-second gap limit. Sampling can miss processes between observations.
+
+At `5a45f3a`, the integration report rejected a host-only row 85.109 seconds after the marker during normal shutdown. The failed trace was preserved without edits. At `b756edd`, the fixture kept the window open until the sampler saved its final snapshot and acknowledged its timestamp. The fresh run passed the same report and its acknowledgment matched the last row at +85.441 seconds. The separate 15-second acknowledgment timeout path was not exercised.
 
 ## Phase 4N offline combination
 
