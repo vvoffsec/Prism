@@ -66,6 +66,16 @@ pub fn evaluate(
             std::str::from_utf8(output.stderr),
         ) {
             out.location = location(stderr, tracked).or_else(|| location(stdout, tracked));
+            if kind == Kind::Node
+                && stdout.lines().chain(stderr.lines()).any(|s| {
+                    matches!(
+                        s.trim(),
+                        "code: 'ERR_ASSERTION'" | "code: \"ERR_ASSERTION\"" | "code: ERR_ASSERTION"
+                    )
+                })
+            {
+                out.diagnostic_code = Some("ERR_ASSERTION".into());
+            }
             let complete = match kind {
                 Kind::Node => tap(stdout, &mut out),
                 Kind::CargoTest => rust(stdout, &mut out),
@@ -94,12 +104,14 @@ pub fn evaluate(
             } else if out.failed > 0 {
                 out.status = Status::Failed;
             } else if !output.success {
-                if matches!(
-                    kind,
-                    Kind::Node | Kind::Jest | Kind::Vitest | Kind::Playwright
-                ) && ["Error: Cannot find module ", "Error [ERR_MODULE_NOT_FOUND]"]
-                    .iter()
-                    .any(|s| stderr.lines().any(|line| line.starts_with(s)))
+                if stdout.trim().is_empty()
+                    && matches!(
+                        kind,
+                        Kind::Node | Kind::Jest | Kind::Vitest | Kind::Playwright
+                    )
+                    && ["Error: Cannot find module ", "Error [ERR_MODULE_NOT_FOUND]"]
+                        .iter()
+                        .any(|s| stderr.lines().any(|line| line.starts_with(s)))
                 {
                     out.status = Status::Setup;
                     message = "Missing package or browser";
@@ -130,6 +142,7 @@ pub fn evaluate(
                 .find_map(|line| line.strip_prefix("error[E")?.split_once("]:").map(|p| p.0))
                 .filter(|s| s.len() == 4 && s.bytes().all(|c| c.is_ascii_digit()))
             {
+                out.diagnostic_code = Some(format!("E{code}"));
                 return (out, Some(format!("Rust compiler error E{code}")));
             }
             message = if stderr.contains("assertion failed") {
@@ -343,10 +356,10 @@ fn playwright(v: &Value, out: &mut Outcome) -> Option<()> {
     if flagged(v) || !v["errors"].as_array()?.is_empty() {
         return None;
     }
-    fn walk(suite: &Value, out: &mut Outcome) -> Option<()> {
+    fn walk(suite: &Value, out: &mut Outcome, browsers: &mut u32) -> Option<()> {
         if let Some(children) = suite.get("suites") {
             for child in children.as_array()? {
-                walk(child, out)?;
+                walk(child, out, browsers)?;
             }
         }
         if let Some(specs) = suite.get("specs") {
@@ -356,7 +369,11 @@ fn playwright(v: &Value, out: &mut Outcome) -> Option<()> {
                 }
                 for test in spec["tests"].as_array()? {
                     let attempts = test["results"].as_array()?;
-                    if attempts.len() > 1 || test["status"] == "flaky" {
+                    let retry = match attempts.first().and_then(|a| a.get("retry")) {
+                        Some(n) => n.as_u64()?,
+                        None => 0,
+                    };
+                    if attempts.len() > 1 || retry > 0 || test["status"] == "flaky" {
                         out.status = Status::Flaky;
                         return None;
                     }
@@ -377,11 +394,17 @@ fn playwright(v: &Value, out: &mut Outcome) -> Option<()> {
                         }
                         "skipped" => out.skipped += 1,
                         "unexpected"
-                            if attempts.first()?["error"]["message"].as_str().is_some_and(
-                                |s| s.contains("browserType.launch: Executable doesn't exist at "),
-                            ) =>
+                            if attempts.first()?["status"] == "failed"
+                                && attempts.first()?["error"]["message"].as_str().is_some_and(
+                                    |s| {
+                                        s.contains(
+                                            "browserType.launch: Executable doesn't exist at ",
+                                        )
+                                    },
+                                ) =>
                         {
-                            out.status = Status::Setup
+                            *browsers += 1;
+                            out.failed += 1;
                         }
                         "unexpected" => out.failed += 1,
                         _ => return None,
@@ -391,11 +414,17 @@ fn playwright(v: &Value, out: &mut Outcome) -> Option<()> {
         }
         Some(())
     }
-    walk(v, out)?;
+    let mut browsers = 0;
+    walk(v, out, &mut browsers)?;
     (stats["expected"] == out.passed
         && stats["skipped"] == out.skipped
         && stats["unexpected"] == out.failed)
-        .then_some(())
+        .then_some(())?;
+    if browsers > 0 && out.failed == browsers {
+        out.status = Status::Setup;
+        out.failed = 0;
+    }
+    Some(())
 }
 
 pub fn defaults() -> BTreeMap<String, Protection> {
@@ -474,16 +503,31 @@ pub fn guard(snapshot: &Snapshot) -> crate::Result<()> {
                 continue;
             }
             let code = compact(line);
+            let opt_in_variable = any(
+                &code,
+                &[
+                    "prism_panel_live",
+                    "prism_live",
+                    "prism_paid",
+                    "prism_network",
+                ],
+            );
             let blocked = match (old, new) {
                 (Some(_), None) => {
-                    code.contains("#[ignore")
+                    opt_in_variable
+                        || code.contains("#[ignore")
                         || (code.contains("#[cfg_attr(") && code.contains("ignore"))
                         || (entry
                             && (code.contains("--offline")
                                 || (opt_in && any(&code, &[".skip(", "skip:true"]))))
                 }
                 (None, Some(_)) => {
-                    code.starts_with("+fit(")
+                    (opt_in_variable
+                        && any(
+                            &code,
+                            &["=", "set_var(", "setenvironmentvariable(", "set-item"],
+                        ))
+                        || code.starts_with("+fit(")
                         || any(
                             &code,
                             &[
@@ -499,12 +543,6 @@ pub fn guard(snapshot: &Snapshot) -> crate::Result<()> {
                                 "--live",
                                 "--paid",
                                 "--network",
-                                "prism_live=",
-                                "prism_paid=",
-                                "prism_network=",
-                                "set_var(\"prism_live",
-                                "set_var(\"prism_paid",
-                                "set_var(\"prism_network",
                                 "set_var(\"run_live",
                             ],
                         )
@@ -618,6 +656,9 @@ pub fn inspect(
                             ".skip(",
                             ".todo(",
                             ".failing(",
+                            ".fail(",
+                            "grep:",
+                            "grepinvert:",
                             ".fails(",
                             ".fixme(",
                             "#[ignore",
@@ -703,6 +744,9 @@ pub fn inspect(
                         &stamp,
                         &base.proof,
                         &base.outcome.identities,
+                        current.outcome.passed,
+                        current.outcome.skipped,
+                        &current.outcome.identities,
                         "missing identities",
                     ));
                     result.required.push(profile.decision(
@@ -834,6 +878,56 @@ mod verification_audit {
         assert!(guard(&patch("src/inline.rs", "-#[ignore]")).is_err());
     }
     #[test]
+    fn browser_setup_requires_every_failure_to_be_known() {
+        let missing = serde_json::json!({"status":"unexpected","results":[{"status":"failed","error":{"message":"browserType.launch: Executable doesn't exist at SECRET"}}]});
+        for second in [
+            serde_json::Value::Null,
+            serde_json::json!({"status":"unexpected","results":[]}),
+            serde_json::json!({"status":"unexpected","results":[{"status":"failed"}]}),
+        ] {
+            let mut tests = vec![missing.clone()];
+            if !second.is_null() {
+                tests.push(second);
+            }
+            let json = serde_json::json!({"errors":[],"stats":{"expected":0,"skipped":0,"unexpected":2,"flaky":0},"suites":[{"specs":[{"tests":tests}]}]});
+            let (out, _) = evaluate(
+                Kind::Playwright,
+                Output {
+                    stdout: json.to_string().as_bytes(),
+                    ..Default::default()
+                },
+                &BTreeSet::new(),
+            );
+            assert_eq!(out.status, Status::Failed);
+        }
+    }
+    #[test]
+    fn persistent_diagnostic_codes_are_allowlisted() {
+        for (kind, stdout, stderr, code) in [
+            (Kind::CargoCheck, "", "error[E0308]: SECRET", "E0308"),
+            (
+                Kind::Node,
+                "not ok 1\n  code: 'ERR_ASSERTION'\n  message: SECRET",
+                "",
+                "ERR_ASSERTION",
+            ),
+            (Kind::Node, "  code: 'ERR_SECRET'", "", ""),
+        ] {
+            let (out, _) = evaluate(
+                kind,
+                Output {
+                    stdout: stdout.as_bytes(),
+                    stderr: stderr.as_bytes(),
+                    ..Default::default()
+                },
+                &BTreeSet::new(),
+            );
+            let saved = serde_json::to_value(out).unwrap();
+            assert_eq!(saved["diagnostic_code"].as_str().unwrap_or_default(), code);
+            assert!(!saved.to_string().contains("SECRET"));
+        }
+    }
+    #[test]
     fn browser_setup_and_relative_diagnostics() {
         let json=br#"{"errors":[],"stats":{"expected":0,"skipped":0,"unexpected":1,"flaky":0},"suites":[{"specs":[{"tests":[{"status":"unexpected","results":[{"status":"failed","error":{"message":"browserType.launch: Executable doesn't exist at SECRET"}}]}]}]}]}"#;
         let (out, msg) = evaluate(
@@ -937,6 +1031,14 @@ mod verification_audit {
         let pw = r#"{"errors":[],"stats":{"expected":1,"skipped":0,"unexpected":0,"flaky":0},"suites":[{"specs":[{"id":"s","title":"test","tests":[{"projectId":"p","status":"expected","expectedStatus":"passed","results":[{"status":"passed"}]}]}]}]}"#;
         assert_eq!(read(Kind::Playwright, pw).status, Status::Passed);
         assert_eq!(
+            read(
+                Kind::Playwright,
+                &pw.replace("\"results\":[{", "\"results\":[{\"retry\":1,")
+            )
+            .status,
+            Status::Flaky
+        );
+        assert_eq!(
             read(Kind::Playwright, &pw.replace("passed", "failed")).status,
             Status::Incomplete
         );
@@ -965,6 +1067,19 @@ mod verification_audit {
     }
     #[test]
     fn entry_overrides_block_before_launch() {
+        for (path, line) in [
+            (
+                "tests/live/acceptance.ps1",
+                "+$s.Environment['PRISM_PANEL_LIVE']=if($LocalBallot){'local'}else{'1'}",
+            ),
+            (
+                "tests/test.rs",
+                "+std::env::set_var(\"PRISM_PANEL_LIVE\", \"1\");",
+            ),
+            ("tests/test.js", "-if (!process.env.PRISM_LIVE) return"),
+        ] {
+            assert!(guard(&patch(path, line)).is_err(), "{line}");
+        }
         for lines in [
             "-#[ignore = \"paid\"]",
             "+test.only ('a')",
@@ -1048,6 +1163,8 @@ mod verification_audit {
             "+test.skip('gone')",
             "+test.failing('x')",
             "+testMatch: ['just-this']",
+            "+test.fail()",
+            "+grep: /narrow/",
         ] {
             assert!(
                 !inspect(&p, &rev, &rec, &patch("a.test.js", lines))
@@ -1107,6 +1224,10 @@ mod verification_audit {
             .clear();
         assert_ne!(inspect(&p, &rev, &rec, &snap).required, first.required);
         assert!(!inspect(&p, &rev, &rec, &snap).required.is_empty());
+        let uncertain = inspect(&p, &rev, &rec, &snap).required;
+        rec.acknowledge(uncertain[0].clone());
+        rec.current.get_mut("a").unwrap().1.outcome.skipped += 1;
+        assert_ne!(inspect(&p, &rev, &rec, &snap).required, uncertain);
         assert_eq!(
             inspect(&p, &rev, &rec, &snap).comparison["a"],
             Comparison::Unavailable

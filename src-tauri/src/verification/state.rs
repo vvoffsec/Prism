@@ -208,6 +208,8 @@ pub struct Outcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<(String, u32)>,
     /// Digests of uniquely identified executed tests, never the test titles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
