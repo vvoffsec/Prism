@@ -31,6 +31,7 @@ impl Core {
         let mut staged = db.clone();
         staged.revision += 1;
         let value = f(&mut staged)?;
+        staged.version = staged.storage_version();
         staged.save(&self.dir)?;
         *db = staged;
         drop(db);

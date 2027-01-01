@@ -427,7 +427,7 @@ impl Db {
             });
         }
         let mut db: Self = serde_json::from_slice(&fs::read(path).map_err(err)?).map_err(err)?;
-        if db.version != 1 {
+        if !matches!(db.version, 1 | 2) {
             return Err("Unsupported state version. Data left intact.".into());
         }
         #[cfg(feature = "webview")]
@@ -495,10 +495,30 @@ impl Db {
         }
         Ok(db)
     }
+    pub(crate) fn storage_version(&self) -> u32 {
+        if self.version == 1 && !self.verification.is_empty() {
+            2
+        } else {
+            self.version
+        }
+    }
     pub fn save(&self, dir: &Path) -> Result<()> {
         let path = dir.join("state.json");
         let tmp = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
-        serde_json::to_writer(tmp.as_file(), self).map_err(err)?;
+        // Legacy hosts ignore unknown fields. Use a version they reject before
+        // they can recover jobs or overwrite verification data.
+        let upgraded;
+        let version = self.storage_version();
+        let state = if version != self.version {
+            upgraded = Self {
+                version,
+                ..self.clone()
+            };
+            &upgraded
+        } else {
+            self
+        };
+        serde_json::to_writer(tmp.as_file(), state).map_err(err)?;
         tmp.as_file().sync_all().map_err(err)?;
         if path.exists() {
             fs::copy(&path, dir.join("state.previous.json")).map_err(err)?;

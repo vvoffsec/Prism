@@ -45,7 +45,12 @@ impl Profile {
             Issue::Gap(root) => self
                 .checks
                 .values()
-                .filter(|s| s.check.scope.contains(root))
+                .filter(|s| {
+                    s.check
+                        .scope
+                        .iter()
+                        .any(|scope| super::contains(root, scope))
+                })
                 .map(|s| s.generation)
                 .collect(),
             Issue::TestChange(key) => self
@@ -273,6 +278,15 @@ pub struct Record {
 
 impl Record {
     pub fn record(&mut self, run: Run) {
+        // Only a revalidated target run supersedes evidence. Keep unresolved
+        // failures even across a revert to an earlier head.
+        if !run.original && !run.results.is_empty() {
+            self.failures
+                .retain(|f| f.revision == run.revision || f.retry.is_none());
+            self.decisions.retain(|d| d.revision == run.revision);
+            self.corrections.retain(|_, rev| *rev == run.revision);
+            self.current.retain(|_, (rev, _)| *rev == run.revision);
+        }
         for row in &run.results {
             let key = &row.proof.key;
             let entry = (run.revision.clone(), row.clone());
@@ -689,5 +703,96 @@ mod verification_state {
         )]);
         p.apply(&i, &["a"], g).unwrap();
         assert_eq!(p.records["t"].decisions, [d]);
+    }
+    #[test]
+    fn file_scope_add_remove_invalidates_only_its_gap() {
+        let (mut p, r, mut inv, _) = fixture();
+        inv.checks[1].scope = vec!["nested/test.js".into()];
+        let gap = p.decision(&r, Issue::Gap("nested".into()), "stamp");
+        let other = p.decision(&r, Issue::Gap("sibling".into()), "stamp");
+        let rec = p.records.entry(r.target.clone()).or_default();
+        rec.acknowledge(gap.clone());
+        rec.acknowledge(other.clone());
+        p.apply(&inv, &["a", "b"], BTreeMap::new()).unwrap();
+        p.apply(&inv, &["a"], BTreeMap::new()).unwrap();
+        assert_eq!(p.records[&r.target].decisions, [other]);
+    }
+
+    #[test]
+    fn opted_in_state_requires_new_host_on_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let mut db = Db::open(home.path()).unwrap();
+        db.save(home.path()).unwrap();
+        let read_version = || {
+            serde_json::from_slice::<serde_json::Value>(
+                &std::fs::read(home.path().join("state.json")).unwrap(),
+            )
+            .unwrap()["version"]
+                .clone()
+        };
+        assert_eq!(read_version(), 1);
+        db.verification.insert("p".into(), fixture().0);
+        db.save(home.path()).unwrap();
+        assert_eq!(read_version(), 2);
+        #[cfg(not(feature = "webview"))]
+        {
+            let saved = Db::open(home.path()).unwrap();
+            assert!(saved.verification["p"].checks.contains_key("a"));
+            saved.save(home.path()).unwrap();
+            assert_eq!(read_version(), 2);
+        }
+        #[cfg(feature = "webview")]
+        assert!(Db::open(home.path()).is_err());
+    }
+
+    #[test]
+    fn superseded_target_drops_obsolete_reviews_but_comparison_preserves_current_retry_and_receipt()
+    {
+        let (p, mut r, _, _) = fixture();
+        let mut rec = Record::default();
+        rec.receipts.insert("private".into());
+        for n in 0..12 {
+            r.head = n.to_string();
+            rec.record(run(&p, &r, Status::Failed));
+            rec.acknowledge(p.decision(&r, Issue::Gap("nested".into()), "stamp"));
+            let mut retry = run(&p, &r, Status::Passed);
+            retry.manual = true;
+            rec.record(retry);
+        }
+        let mut comparison = run(&p, &r, Status::Failed);
+        comparison.original = true;
+        for _ in 0..11 {
+            rec.record(comparison.clone());
+        }
+        assert_eq!(rec.failures.len(), 1);
+        assert!(rec.failures[0].retry.is_some());
+        assert_eq!(rec.decisions.len(), 1);
+        assert!(rec.receipts.contains("private"));
+    }
+    #[test]
+    #[cfg(not(any(feature = "webview", feature = "blood-host")))]
+    fn core_promotes_version_in_memory_and_reopens_after_last_project_removed() {
+        let home = tempfile::tempdir().unwrap();
+        let core = crate::core::Core {
+            dir: home.path().into(),
+            db: std::sync::Mutex::new(Db::open(home.path()).unwrap()),
+            app: Default::default(),
+            active: Default::default(),
+            queue: Default::default(),
+            git: Default::default(),
+            checking: Default::default(),
+        };
+        core.change(|db| {
+            db.verification.insert("p".into(), fixture().0);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(core.db.lock().unwrap().version, 2);
+        core.change(|db| {
+            db.verification.clear();
+            Ok(())
+        })
+        .unwrap();
+        assert!(Db::open(home.path()).unwrap().verification.is_empty());
     }
 }
