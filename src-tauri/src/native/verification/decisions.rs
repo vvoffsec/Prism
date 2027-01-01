@@ -38,7 +38,7 @@ impl Reader {
                         Issue::Protection(n) => {
                             if let Some(g) = v.protections.get(n) {
                                 for key in &g.checks {
-                                    f.text("note", format!("Protected check · {key}"))
+                                    f.text("note", format!("Protected check · {}", check_name(key)))
                                 }
                                 for p in &g.paths {
                                     if !v.inventory.has_file(p) {
@@ -94,7 +94,7 @@ impl Reader {
                 }
             }
             Change::CorrectSetup(k) => {
-                f.text("byline", k);
+                f.text("byline", check_name(k));
                 f.text(
                     "note",
                     "Record that you corrected setup. Required checks still need a clean rerun.",
@@ -167,7 +167,9 @@ impl Reader {
                         "mono",
                         format!(
                             "{} · Generation {} · {:?}",
-                            key, row.proof.generation, row.outcome.status
+                            check_name(key),
+                            row.proof.generation,
+                            row.outcome.status
                         ),
                     );
                     if !v.current(key) {

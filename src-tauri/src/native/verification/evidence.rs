@@ -85,7 +85,7 @@ impl Desk {
                     .iter()
                     .filter(|r| r.outcome.status != Status::Passed)
                 {
-                    f.text("warn", &row.proof.key);
+                    f.text("warn", check_name(&row.proof.key));
                     outcome(f, &row.outcome)
                 }
             } else if let Ok(j) = db.job(id) {
@@ -129,8 +129,8 @@ impl Desk {
         f.text(
             "note",
             format!(
-                "Git patch checks passed · {} paths · Original {}",
-                v.source.snapshot.files.len(),
+                "Git patch checks passed · {} · Original {}",
+                count(v.source.snapshot.files.len(), "path"),
                 clip(&rev.base, 10)
             ),
         );
@@ -140,18 +140,26 @@ impl Desk {
         if v.pending().is_empty() && reasons.is_empty() && v.requirements.is_ok() && !combined {
             f.button("*verify-accept", "Accept revision")
         }
+        let failures: BTreeSet<_> = reasons
+            .iter()
+            .filter_map(|reason| match reason {
+                Reason::Failed(key) => Some(key),
+                _ => None,
+            })
+            .collect();
         for reason in reasons {
             let reason = match reason {
                 Reason::InvalidRevision => "Revision could not be verified.".into(),
                 Reason::MissingProtection(name, path) => format!("{name} · Missing {path}. Review setup on this revision to replace the path or retire the protection."),
                 Reason::NoSuite => "Select a runnable test suite before publication.".into(),
                 Reason::Failed(key) => {
-                    format!("{key} failed. Retry the entire failed suite or change the revision.")
+                    format!("{} failed. Retry the entire failed suite or change the revision.", check_name(key))
                 }
-                Reason::Changed(key) => format!("{key} · Setup or runtime unavailable."),
-                Reason::Missing(key) => format!("{key} · Current evidence needed."),
+                Reason::Changed(key) => format!("{} · Setup or runtime unavailable.", check_name(key)),
+                Reason::Missing(key) => format!("{} · Current evidence needed.", check_name(key)),
+                Reason::Unsuccessful(key, Status::Failed) if failures.contains(key) => continue,
                 Reason::Unsuccessful(key, status) => {
-                    format!("{key} · {status:?}. Run the entire check again.")
+                    format!("{} · {status:?}. Run the entire check again.", check_name(key))
                 }
                 Reason::Review(_) => continue,
             };
@@ -219,7 +227,7 @@ impl Desk {
                 let open = failed != self.expanded.contains(&toggle);
                 f.button(
                     &format!("expand:{toggle}"),
-                    &format!("{} · {prefix}{status}", clip(key, 34)),
+                    &format!("{} · {prefix}{status}", clip(check_name(key), 34)),
                 );
                 if let Some(reason) = v.unavailable.get(key) {
                     f.text("warn", reason)
@@ -349,6 +357,9 @@ fn batch(f: &mut Frame, b: &queue::Batch) {
         },
     );
 }
+fn count(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
 fn failure(v: &View, key: &str) -> bool {
     (v.current(key) || v.manual_result(key))
         && v.record.current[key].1.outcome.status != Status::Passed
@@ -357,7 +368,7 @@ pub(super) fn issue(i: &Issue) -> String {
     match i {
         Issue::Gap(s) => format!("Missing coverage · {s}"),
         Issue::Protection(s) => format!("Protected changes · {s}"),
-        Issue::TestChange(s) => format!("Test coverage changed · {s}"),
+        Issue::TestChange(s) => format!("Test coverage changed · {}", check_name(s)),
     }
 }
 pub(super) fn missing(f: &mut Frame, v: &View, key: &str) {
@@ -429,7 +440,11 @@ pub(super) fn history(
             for row in &run.results {
                 f.text(
                     "byline",
-                    format!("{} · Generation {}", row.proof.key, row.proof.generation),
+                    format!(
+                        "{} · Generation {}",
+                        check_name(&row.proof.key),
+                        row.proof.generation
+                    ),
                 );
                 outcome(f, &row.outcome)
             }
@@ -443,8 +458,8 @@ pub(super) fn history(
                 f.text(
                     "note",
                     format!(
-                        "{} checks · {:?} · {} ms",
-                        run.results.len(),
+                        "{} · {:?} · {} ms",
+                        count(run.results.len(), "check"),
                         row.outcome.status,
                         run.results
                             .iter()

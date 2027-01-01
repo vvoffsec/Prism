@@ -71,7 +71,7 @@ impl Draft {
         let worker = self.bound.workers.get(index).ok_or(EXPIRED)?;
         let key = &self.bound.key;
         let result = v.failure(key).ok_or(EXPIRED)?;
-        let mut message = format!("Please investigate the {key} failure");
+        let mut message = format!("Please investigate why {} failed", check_name(key));
         if let Some(code) = &result.diagnostic_code {
             message.push_str(&format!(" ({code})"));
         }
@@ -159,7 +159,7 @@ impl Draft {
                 worker.route.model
             )
         };
-        f.text("byline", &self.bound.key);
+        f.text("byline", check_name(&self.bound.key));
         let result = &v.record.current[&self.bound.key].1.outcome;
         if self.preview.is_none() {
             evidence::outcome(f, result);

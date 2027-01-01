@@ -561,10 +561,39 @@ pub(super) fn publication_results(
     Ok(())
 }
 
+fn check_name(key: &str) -> &str {
+    match key {
+        ".:Node" => "Node tests",
+        ".:Jest" => "Jest tests",
+        ".:Vitest" => "Vitest tests",
+        ".:Playwright" => "Playwright tests",
+        ".:CargoFmt" => "Cargo formatting",
+        ".:CargoCheck" => "Cargo check",
+        ".:CargoTest" => "Cargo tests",
+        ".:Sampler" => "Sampler tests",
+        ".:Blood" => "Blood check",
+        ".:NativeBuild" => "Native build",
+        _ => key,
+    }
+}
+
+fn directory(path: &str) -> &str {
+    if path == "." {
+        "project root"
+    } else {
+        path
+    }
+}
+
 fn command(f: &mut Frame, c: &Check) {
     f.text(
         "byline",
-        format!("{} · {:?} · in {}", c.key, c.stage, c.cwd),
+        format!(
+            "{} · {:?} · in {}",
+            check_name(&c.key),
+            c.stage,
+            directory(&c.cwd)
+        ),
     );
     f.text(
         "mono",
@@ -580,7 +609,8 @@ fn command(f: &mut Frame, c: &Check) {
             .collect::<Vec<_>>()
             .join(" "),
     );
-    f.text("note", format!("Scope · {}", c.scope.join(", ")));
+    let scope = c.scope.iter().map(|s| directory(s)).collect::<Vec<_>>();
+    f.text("note", format!("Scope · {}", scope.join(", ")));
     match c.kind {
         Kind::CargoCheck => f.text("note", "Compiles test targets without running tests."),
         Kind::Blood | Kind::NativeBuild => f.text(

@@ -121,7 +121,8 @@ fn worker_draft_is_editable_private_and_expires_on_route_or_failure_change() -> 
     let before = state();
     let draft = perform(core, &mut d, "verify-follow:0");
     let text = &draft.inputs["verify-message"];
-    for value in [".:Node", "ERR_ASSERTION", "a.txt:7", "b.txt"] {
+    assert!(!draft.data.contains(".:Node"));
+    for value in ["Node tests", "ERR_ASSERTION", "a.txt:7", "b.txt"] {
         assert!(text.contains(value), "{text}");
     }
     assert!(draft.data.contains("expired") && !draft.buttons.contains("verify-excerpt"));

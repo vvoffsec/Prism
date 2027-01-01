@@ -259,7 +259,10 @@ impl Editor {
         {
             f.text(
                 "warn",
-                format!("Removing {key} · Previous failures still block this revision."),
+                format!(
+                    "Removing {} · Previous failures still block this revision.",
+                    check_name(key)
+                ),
             );
         }
         f.line();
@@ -273,7 +276,8 @@ impl Editor {
             f.text(
                 if covered { "byline" } else { "warn" },
                 format!(
-                    "{root} · {}",
+                    "{} · {}",
+                    directory(root),
                     if covered {
                         "In scope"
                     } else {
@@ -355,7 +359,8 @@ fn lines(set: &BTreeSet<String>) -> String {
 }
 fn group_details(f: &mut Frame, g: &Protection) {
     f.text("mono", lines(&g.paths));
-    f.text("note", format!("Checks · {}", lines(&g.checks)));
+    let checks = g.checks.iter().map(|k| check_name(k)).collect::<Vec<_>>();
+    f.text("note", format!("Checks · {}", checks.join("\n")));
 }
 impl Desk {
     pub(super) fn settings_action(&mut self, core: &Host, op: &str, arg: &str) -> Result<()> {

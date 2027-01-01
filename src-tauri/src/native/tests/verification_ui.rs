@@ -89,6 +89,7 @@ fn settings_preview_separates_standing_trust_from_retirement_and_rechecks_save()
     assert!(settings.data.contains("contract.test.js"));
     click(core, &mut d, "verify-group:0");
     let editor = render(core, &d);
+    assert_eq!(editor.inputs["verify-keys"], ".:Node");
     handle(
         &mut d,
         &editor,
@@ -103,6 +104,10 @@ fn settings_preview_separates_standing_trust_from_retirement_and_rechecks_save()
     let preview = perform(core, &mut d, "verify-preview");
     assert!(preview.data.contains("Windows permissions") && preview.data.contains("network"));
     assert!(preview.data.contains("node --test contract.test.js"));
+    assert!(preview
+        .data
+        .contains("Node tests · Baseline · in project root"));
+    assert!(!preview.data.contains(".:Node"));
     assert!(!preview.buttons.contains("verify-save"));
     let approved = perform(core, &mut d, "verify-consent:0");
     assert!(approved.buttons.contains("verify-save"));
@@ -143,6 +148,7 @@ fn review_all_changed_group_paths_and_reject_a_stale_confirmation() -> Result<()
     perform(core, &mut d, "verify-inspect");
     let first = perform(core, &mut d, "verify-review:0");
     assert!(first.data.contains("100.01"));
+    assert!(first.data.contains("Protected check · Node tests"));
     assert!(!first.buttons.contains("verify-confirm"));
     let last = perform(core, &mut d, "verify-next");
     assert!(last.data.contains("helper replacement"));
@@ -183,6 +189,31 @@ fn acknowledge_one_revision_gap_and_undo() -> Result<()> {
     assert!(acknowledged.buttons.contains("verify-undo:0"));
     let again = perform(core, &mut d, "verify-undo:0");
     assert!(again.buttons.contains("verify-review:0"));
+    Ok(())
+}
+
+#[test]
+fn retry_warning_only_combines_matching_failed_status() -> Result<()> {
+    use crate::verification::state::Reason;
+    let (f, mut d) = worker()?;
+    f.core.change(|db| {
+        db.verification.entry(d.project.clone()).or_default();
+        Ok(())
+    })?;
+    perform(&f.core, &mut d, "verify-inspect");
+    let v = Arc::get_mut(d.verification.shown.as_mut().unwrap()).unwrap();
+    v.reasons = vec![
+        Reason::Unsuccessful(".:Node".into(), Status::Failed),
+        Reason::Failed(".:Node".into()),
+        Reason::Unsuccessful("web:Node".into(), Status::Failed),
+        Reason::Unsuccessful(".:Node".into(), Status::Setup),
+    ];
+    let frame = render(&f.core, &d);
+    assert!(frame.data.contains("Blocked") && !frame.buttons.contains("verify-accept"));
+    assert_eq!(frame.data.matches("Run the entire check again").count(), 2);
+    assert!(frame.data.contains("Node tests failed. Retry"));
+    assert!(frame.data.contains("web:Node · Failed"));
+    assert!(frame.data.contains("Node tests · Setup"));
     Ok(())
 }
 
@@ -231,6 +262,8 @@ fn failures_retry_history_storage_resume_and_stop_do_not_send_or_reset_drafts() 
     let failed = perform(core, &mut d, "verify-inspect");
     assert!(failed.data.contains("Exit 101") && failed.data.contains("contract.test.js:7"));
     assert!(failed.data.contains("expired"));
+    assert!(failed.data.contains("2 paths · Original"));
+    assert!(!failed.data.contains(".:Node"));
     let field = format!("reply-{}", d.thread);
     assert!(failed.inputs.contains_key(&field));
     handle(
@@ -253,6 +286,8 @@ fn failures_retry_history_storage_resume_and_stop_do_not_send_or_reset_drafts() 
     click(core, &mut d, "verify-recent");
     let history = perform(core, &mut d, "verify-history:1");
     assert!(history.data.contains("Exit 101"));
+    assert!(history.data.contains("1 check · Passed"));
+    assert!(history.data.contains("Node tests · Generation"));
     assert!(!history.buttons.contains("verify-accept"));
     click(core, &mut d, "panel:");
     let storage = perform(core, &mut d, "panel:settings");
@@ -332,6 +367,7 @@ fn closure_original_preview_and_comparison_bind_edited_node_test() -> Result<()>
     settle();
     let frame = perform(core, &mut d, "verify-inspect");
     assert!(frame.buttons.contains("verify-review:0"));
+    assert!(frame.data.contains("1 path · Original"));
     click(core, &mut d, "expand:check-0");
     let preview = perform(core, &mut d, "verify-original:0");
     assert!(preview.data.contains(&original.checks[0].setup));
@@ -354,6 +390,7 @@ fn closure_original_preview_and_comparison_bind_edited_node_test() -> Result<()>
     perform(core, &mut d, "verify-inspect");
     let review = perform(core, &mut d, "verify-review:0");
     assert!(review.data.contains("tests/live/report.test.mjs:3"));
+    assert!(review.data.contains("Test coverage changed · Node tests"));
     perform(core, &mut d, "verify-confirm");
     assert_eq!(
         inspect()?.inspection.comparison[key],
